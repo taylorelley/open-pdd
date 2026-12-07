@@ -1,0 +1,71 @@
+name: verify
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verus proofs, evidence check and tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Verus release
+        uses: actions/cache@v4
+        with:
+          path: .verus
+          key: verus-${{ runner.os }}-${{ hashFiles('toolchain/verus.env') }}
+
+      - name: Install pinned Verus and its Rust toolchain
+        run: |
+          bash scripts/setup-verus.sh | tee setup.log
+          grep '^VERUS_HOME=' setup.log | cut -d= -f2 >> "$GITHUB_PATH"
+
+      - name: Verus version
+        run: verus --version
+
+      - name: Verify (Verus)
+        run: |
+          set -o pipefail
+          cargo verus verify -p flight-plan-validator 2>&1 | tee verus-output.txt
+
+      - name: Evidence check (traceability and trusted-code register)
+        run: python3 scripts/check_evidence.py examples/flight-plan-validator
+
+      - name: Tests (erased code built with standard stable rustc)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          cargo +stable test --workspace
+
+      - name: Keep verification record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-record
+          path: |
+            setup.log
+            verus-output.txt
+          if-no-files-found: warn
+
+  mutants:
+    name: Mutation check (spec catches planted bugs)
+    needs: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Verus release
+        uses: actions/cache@v4
+        with:
+          path: .verus
+          key: verus-${{ runner.os }}-${{ hashFiles('toolchain/verus.env') }}
+      - name: Install pinned Verus
+        run: |
+          bash scripts/setup-verus.sh | tee setup.log
+          grep '^VERUS_HOME=' setup.log | cut -d= -f2 >> "$GITHUB_PATH"
+      - name: Run mutants
+        run: python3 scripts/mutants.py examples/flight-plan-validator

@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["examples/flight-plan-validator"]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# Must match the Verus release pinned in toolchain/verus.env.
+vstd = "=0.0.0-2026-11-01-0251"
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)', 'cfg(verus_keep_ghost)', 'cfg(verus_keep_ghost_body)'] }
