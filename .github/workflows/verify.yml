@@ -36,10 +36,15 @@ jobs:
       - name: Verify (Verus)
         run: |
           set -o pipefail
-          cargo verus verify -p flight-plan-validator 2>&1 | tee verus-output.txt
+          for pkg in flight-plan-validator sector-handover; do
+            echo "=== $pkg" | tee -a verus-output.txt
+            cargo verus verify -p "$pkg" 2>&1 | tee -a verus-output.txt
+          done
 
       - name: Evidence check (traceability and trusted-code register)
-        run: python3 scripts/check_evidence.py examples/flight-plan-validator
+        run: |
+          python3 scripts/check_evidence.py examples/flight-plan-validator
+          python3 scripts/check_evidence.py examples/sector-handover
 
       - name: Tests (erased code built with standard stable rustc)
         run: |
@@ -71,5 +76,8 @@ jobs:
         run: |
           bash scripts/setup-verus.sh | tee setup.log
           grep '^VERUS_HOME=' setup.log | cut -d= -f2 >> "$GITHUB_PATH"
-      - name: Run mutants
+      - name: Run mutants (flight-plan-validator)
         run: python3 scripts/mutants.py examples/flight-plan-validator
+      - name: Run mutants (sector-handover)
+        if: success() || failure()
+        run: python3 scripts/mutants.py examples/sector-handover

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["examples/flight-plan-validator"]
+members = ["examples/flight-plan-validator", "examples/sector-handover"]
 
 [workspace.package]
 edition = "2021"
