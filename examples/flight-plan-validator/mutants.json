@@ -1,0 +1,27 @@
+{
+  "file": "src/verified.rs",
+  "verify_package": "flight-plan-validator",
+  "mutants": [
+    {"id": "M01", "req": "FPV-01", "what": "wrong weight for the first octal digit",
+     "from": "Some(d0 * 512 + d1 * 64", "to": "Some(d0 * 511 + d1 * 64"},
+    {"id": "M02", "req": "FPV-01", "what": "accept 8 and 9 as octal digits",
+     "from": "fn is_octal_byte(b: u8) -> (r: bool)\n    ensures\n        r == is_octal_digit(b),\n{\n    ASCII_0 <= b && b <= ASCII_7",
+     "to":   "fn is_octal_byte(b: u8) -> (r: bool)\n    ensures\n        r == is_octal_digit(b),\n{\n    ASCII_0 <= b && b <= ASCII_9"},
+    {"id": "M03", "req": "FPV-01", "what": "accept five-character codes",
+     "from": "    if s.len() != 4 {\n        return None;\n    }\n    if !(is_octal_byte", "to": "    if s.len() != 4 && s.len() != 5 {\n        return None;\n    }\n    if !(is_octal_byte"},
+    {"id": "M04", "req": "FPV-02", "what": "forget code 7600",
+     "from": "    code == SSR_7500 || code == SSR_7600 || code == SSR_7700\n}", "to": "    code == SSR_7500 || code == SSR_7700\n}"},
+    {"id": "M05", "req": "FPV-03", "what": "off-by-one on the flight level limit",
+     "from": "s[0] == ASCII_F && n <= MAX_FLIGHT_LEVEL", "to": "s[0] == ASCII_F && n <= MAX_FLIGHT_LEVEL + 1"},
+    {"id": "M06", "req": "FPV-03", "what": "swap flight level and altitude",
+     "from": "Some(CruisingLevel::Altitude(n))", "to": "Some(CruisingLevel::FlightLevel(n))"},
+    {"id": "M07", "req": "FPV-03a", "what": "accept level zero",
+     "from": "    if n == 0 {\n        None", "to": "    if n == 1000 {\n        None"},
+    {"id": "M08", "req": "FPV-04", "what": "accept one-character identifications",
+     "from": "if n < 2 || n > 7 {", "to": "if n < 1 || n > 7 {"},
+    {"id": "M09", "req": "FPV-04", "what": "check only the first character in the loop",
+     "from": "if !is_id_byte(s[i]) {", "to": "if !is_id_byte(s[0]) {"},
+    {"id": "M10", "req": "FPV-05", "what": "subtract without the digit check (possible underflow)",
+     "from": "    if !(is_decimal_byte(s[1]) && is_decimal_byte(s[2]) && is_decimal_byte(s[3])) {\n        return None;\n    }\n", "to": ""}
+  ]
+}

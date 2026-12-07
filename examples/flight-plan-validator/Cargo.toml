@@ -1,0 +1,16 @@
+[package]
+name = "flight-plan-validator"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "open-pdd example: verified validators for synthetic flight plan fields"
+publish = false
+
+[dependencies]
+vstd.workspace = true
+
+[package.metadata.verus]
+verify = true
+
+[lints]
+workspace = true
