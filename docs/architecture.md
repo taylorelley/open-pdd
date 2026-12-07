@@ -174,10 +174,12 @@ Proposed open-pdd profiles. These are our recommendations, not requirements of t
 |---|---|---|---|
 | AL1 | Not offered in the first releases. | Would need: a second, independent proof route for credited properties (Aeneas + Lean kernel-checked, or certified SMT answers), a property-preservation argument backed by a qualified compiler or object code analysis, and full independence. | MC/DC (DO-178C Level A equivalent) |
 | AL2 | Offered for the verified core, later. | Kani or a second back end as independent evidence for each credited property; independent R2 and R3 reviewers; certified SMT answers if available. | Decision coverage |
-| AL3 | Offered: primary target for the first DO-278A pilot. | TQL-5 qualified Verus and gates; independence where DO-278A requires it. | Statement coverage |
+| AL3 | Offered: primary target for the first DO-278A pilot. | TQL-5 qualified Verus and gates; independence where DO-278A requires it; an accepted source-to-object property-preservation argument (section 6.3). | Statement coverage |
 | AL4 | Offered. | As AL3; fewer code-level objectives to replace, so the benefit is mostly design verification and robustness. | Per DO-278A AL4 |
 | AL5 | Optional. Proofs add confidence; tests give the credit. | None beyond the plan. | None required beyond requirements-based testing **[verify]** |
 | AL6 | Not applicable. | | |
+
+**No formal credit without property preservation, at any AL.** Until the project's source-to-object argument (section 6.3) has been accepted, a requirement whose proof passes is labelled *proved (no credit)* and must also meet the full *tested* criteria for its AL. Finite object code tests alone do not carry a source-level proof down to the binary, so they are evidence for the argument, not a replacement for it.
 
 The recommendation to start at AL3 is deliberate: it is where formal methods replace the most manual work relative to the assurance story we can support today. AL1 and AL2 depend on open items in section 10.
 
@@ -218,8 +220,8 @@ DO-330 classifies tools by what could go wrong. Our understanding **[verify agai
 DO-333 credit taken at source level needs an argument that proved properties still hold in the executable object code **[verify]**. Our plan:
 
 1. Keep the verified core in a restricted Rust subset (code standard) that compiles in a predictable way.
-2. Test every requirement, proved or not, on the executable object code (stage 6, item 3). The proof gives completeness; the tests show the compiled code behaves the same on the cases run.
-3. Investigate building the erased Verus output with Ferrocene, and arguing the erasure is correct (open item from verifier-choice.md).
+2. Test every requirement, proved or not, on the executable object code (stage 6, item 3). These tests show the compiled code behaves as proved on the cases run; on their own they do not show the property holds for all inputs in the binary, so they support the argument rather than complete it.
+3. Close the gap from source to binary with one or more of: building the erased Verus output with a qualified compiler (Ferrocene) and arguing the erasure is correct (open item from verifier-choice.md); source-to-object code traceability analysis for the restricted subset, as used in DO-178C practice for compiled languages **[verify acceptability for DO-278A]**; or, for the most critical core, the Aeneas + Lean route, which proves plain Rust that ships unchanged. Until one is accepted, the rule in section 5 applies: no formal credit.
 4. For AL1 and AL2, consider the Aeneas + Lean back end for the most critical core, since it proves properties of plain Rust that ships unchanged.
 
 ### 6.4 The trusted shell and COTS
