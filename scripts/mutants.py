@@ -11,6 +11,14 @@ notice that bug, and the check fails.
 
 Also runs the unmutated code first and requires it to verify, so a broken
 toolchain cannot make every mutant look "caught".
+
+Spec mutants. A mutant may instead change the specification (for example
+the protocol a state machine follows) and list, in "expect_fail_in", the
+proof functions (safety lemmas) that must reject it. The mutant then counts
+as caught only if Verus reports an error located inside each named function.
+This shows the safety properties, not only the "code equals spec" contract,
+would notice a wrong specification. Errors are mapped to functions by the
+file and line Verus reports, so name the function whose clause should fail.
 """
 
 import json
@@ -31,6 +39,25 @@ def verify(workdir: pathlib.Path, package: str) -> tuple[bool, str]:
         cwd=workdir, capture_output=True, text=True,
     )
     return proc.returncode == 0, proc.stdout + proc.stderr
+
+
+FN_RE = re.compile(r"\bfn\s+(\w+)")
+LOC_RE = re.compile(r"-->\s+(\S+?):(\d+):\d+")
+
+
+def failing_functions(out: str, text: str, rel_file: str) -> set[str]:
+    """Names of the functions in `text` that contain an error Verus reported."""
+    lines = text.splitlines()
+    names = set()
+    for path, line in LOC_RE.findall(out):
+        if not path.endswith(rel_file):
+            continue
+        for n in range(min(int(line), len(lines)) - 1, -1, -1):
+            m = FN_RE.search(lines[n])
+            if m:
+                names.add(m.group(1))
+                break
+    return names
 
 
 def main() -> int:
@@ -57,7 +84,8 @@ def main() -> int:
             if original.count(m["from"]) != 1:
                 print(f"{m['id']}: mutation text must occur exactly once in {spec['file']}")
                 return 1
-            target.write_text(original.replace(m["from"], m["to"]))
+            mutated = original.replace(m["from"], m["to"])
+            target.write_text(mutated)
             ok, out = verify(work, package)
             # Count a mutant as caught only if Verus ran and reported a
             # verification error, not if the mutant merely broke the build.
@@ -65,6 +93,14 @@ def main() -> int:
             if ok:
                 status = "SURVIVED"
                 survivors.append(m["id"])
+            elif proof_failed and m.get("expect_fail_in"):
+                failed = failing_functions(out, mutated, spec["file"])
+                missing = [f for f in m["expect_fail_in"] if f not in failed]
+                if missing:
+                    status = "NOT CAUGHT BY " + ", ".join(missing) + f" (errors in: {', '.join(sorted(failed)) or 'none'})"
+                    survivors.append(m["id"])
+                else:
+                    status = "caught by " + ", ".join(m["expect_fail_in"])
             elif proof_failed:
                 status = "caught"
             else:

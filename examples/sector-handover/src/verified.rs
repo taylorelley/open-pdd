@@ -521,6 +521,73 @@ pub proof fn lemma_timeout_reverts(h: Handover, e: Event, now: u64)
 {
 }
 
+/// [HO-02] The event is an offer from sector `by` to sector `to`.
+pub open spec fn is_offer(e: Event, by: u8, to: u8) -> bool {
+    match e {
+        Event::Offer { by: b, to: t } => b == by && t == to,
+        _ => false,
+    }
+}
+
+/// [HO-02] Offer rules, stated as properties of every step.
+pub proof fn lemma_offer_rules(h: Handover, e: Event, now: u64)
+    requires
+        well_formed(h),
+    ensures
+        // [HO-02] An offer is opened only by the controlling sector, to a
+        // different sector, when no live offer was open. Control does not move.
+        spec_step(h, e, now).1 == Outcome::Offered ==> {
+            let n = spec_step(h, e, now).0;
+            &&& h.clock <= now
+            &&& (h.phase == Phase::Steady || offer_lapsed(h, now))
+            &&& n.controller == h.controller
+            &&& match n.phase {
+                Phase::Steady => false,
+                Phase::Offered { to, at } => at == now && to != h.controller && is_offer(
+                    e,
+                    h.controller,
+                    to,
+                ),
+            }
+        },
+        // [HO-02] While a live offer is open, every new offer is refused.
+        (h.clock <= now && h.phase != Phase::Steady && !offer_lapsed(h, now)) ==> match e {
+            Event::Offer { .. } => is_refused(spec_step(h, e, now).1),
+            _ => true,
+        },
+{
+}
+
+/// [HO-05] Reject and cancel rules, stated as properties of every step.
+pub proof fn lemma_reject_cancel_rules(h: Handover, e: Event, now: u64)
+    requires
+        well_formed(h),
+    ensures
+        // [HO-05] A rejection comes from the sector named in a live offer. It
+        // closes the offer and leaves control where it was.
+        spec_step(h, e, now).1 == Outcome::Rejected ==> {
+            let n = spec_step(h, e, now).0;
+            &&& h.clock <= now && !offer_lapsed(h, now)
+            &&& match e {
+                Event::Reject { by } => offered_to(h, by),
+                _ => false,
+            }
+            &&& n.controller == h.controller && n.phase == Phase::Steady
+        },
+        // [HO-05] A cancellation comes from the controlling sector while a
+        // live offer is open. It closes the offer and leaves control alone.
+        spec_step(h, e, now).1 == Outcome::Cancelled ==> {
+            let n = spec_step(h, e, now).0;
+            &&& h.clock <= now && !offer_lapsed(h, now) && h.phase != Phase::Steady
+            &&& match e {
+                Event::Cancel { by } => by == h.controller,
+                _ => false,
+            }
+            &&& n.controller == h.controller && n.phase == Phase::Steady
+        },
+{
+}
+
 /// [HO-06] [HO-07] Refused events do no harm.
 pub proof fn lemma_refused_changes_nothing(h: Handover, e: Event, now: u64)
     ensures

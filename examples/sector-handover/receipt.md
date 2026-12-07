@@ -7,10 +7,10 @@ The reviewer reads this instead of the code. Each requirement is either **proved
 | Requirement | Summary | Evidence | Where |
 |---|---|---|---|
 | HO-01 | Exactly one known sector controls each flight | proved | `lemma_exactly_one_controller`, `lemma_step_keeps_well_formed`, `new_handover`, `FlightTable` invariant |
-| HO-02 | Only the controller offers, to one other known sector, one offer at a time; no early control | proved | `step` ensures (`spec_step`); `lemma_exactly_one_controller` |
+| HO-02 | Only the controller offers, to one other known sector, one offer at a time; no early control | proved | `lemma_offer_rules`; `lemma_exactly_one_controller`; `step` ensures (`spec_step`) |
 | HO-03 | No transfer without acceptance by the offered sector | proved | `lemma_no_transfer_without_acceptance` |
 | HO-04 | Unanswered offers lapse at the timeout; control stays; late accept refused | proved | `lemma_timeout_reverts`; `lemma_handover_can_happen` (boundary) |
-| HO-05 | Reject by receiver, cancel by controller; control unchanged | proved | `step` ensures (`spec_step`); `lemma_no_transfer_without_acceptance` |
+| HO-05 | Reject by receiver, cancel by controller; control unchanged | proved | `lemma_reject_cancel_rules`; `lemma_no_transfer_without_acceptance` |
 | HO-06 | Refused events change nothing (derived) | proved | `lemma_refused_changes_nothing` |
 | HO-07 | Time going backwards is refused and changes nothing (derived) | proved | `lemma_refused_changes_nothing` |
 | HO-08 | Properties hold over any history of events | proved | `lemma_history` (induction), `run_events` ensures |
