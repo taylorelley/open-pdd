@@ -1,6 +1,6 @@
 # Research: an open source proof-driven development kit in Lean 4
 
-Status: draft, 8 December 2026 (NZDT). Updated with Taylor's decisions (section 6.1). Every figure below is the source's own claim and has not been reproduced by us. Items marked **[verify]** need checking before we rely on them.
+Status: draft, 8 December 2026 (NZDT). Updated with Taylor's decisions (section 6.1). **Superseded in part:** the verifier is now Verus, with Aeneas + Lean as an optional back end; see [verifier-choice.md](verifier-choice.md). Every figure below is the source's own claim and has not been reproduced by us. Items marked **[verify]** need checking before we rely on them.
 
 ## 1. Summary
 

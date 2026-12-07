@@ -6,7 +6,7 @@ Status: draft, 8 December 2026 (NZDT). Answers Taylor's question: if Lean is not
 
 **Yes. If Lean is not required, Verus is the better primary verifier for open-pdd today**, on Rust coverage, agent proof success, maturity of code-level tooling and fit with PDD Kit's workflow. It is not better on every axis. Aeneas + Lean wins on the size and independence of the proof checker and on leaving the shipped Rust untouched. Those two points matter more in DO-278A than in a web app, but neither is a blocker for Verus, and both have practical mitigations (section 6).
 
-Recommended direction: make Verus the primary back end, keep open-pdd's workflow prover-neutral, and keep Aeneas + Lean as a second back end for small, high-assurance cores where a kernel-checked proof is worth the extra effort. This reverses the earlier "proofs in Lean" decision, so it is Taylor's call.
+Recommended direction: make Verus the primary back end, keep open-pdd's workflow prover-neutral, and keep Aeneas + Lean as a second back end for small, high-assurance cores where a kernel-checked proof is worth the extra effort. **Decision (Taylor, 8 December 2026): adopted.** Verus is the primary verifier; Aeneas + Lean is an optional back end for small high-assurance cores. This supersedes the "proofs in Lean" decision in research.md section 6.1.
 
 ## 2. The options
 
