@@ -244,7 +244,7 @@ DO-278A requires some objectives to be met with independence at higher assurance
 - **Change control:** spec, HLR or register changes need a change request and re-review at R1, R2 or R3. Code-only changes re-run all gates; no human re-review is needed for proved code, which is the main productivity gain.
 - **Toolchain lock:** Rust toolchain, Verus commit, Z3 version, `vstd` version, Kani version, open-pdd version, container image digest. A change to any of these is a change request, because it changes the qualified tool configuration.
 - **Reproducibility:** `pdd reverify <tag>` rebuilds the pinned container and re-runs every gate. The resulting receipt must match the stored one. Unstable proofs (pass or fail by seed) fail the `verify` gate rather than being left to chance.
-- **Records:** artefacts used for Airways business are public records and must be stored in Airways systems; the Git repository is not a records system on its own.
+- **Records:** approval evidence must also be kept in the applicant's records system under its records obligations; the Git repository is not a records system on its own.
 
 ## 9. Where agents plug in
 
