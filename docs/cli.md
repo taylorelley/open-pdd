@@ -27,7 +27,7 @@ The tool itself builds with stable Rust. The `verify` and `mutate` gates call Ve
 open-pdd [--config <path>] <command> [options]
 ```
 
-`--config` names the crate's `open-pdd.toml`, or a directory that contains one. Default: `./open-pdd.toml`. Every path in the config is relative to the directory the config file is in.
+`--config` (or `-c`) names the crate's `open-pdd.toml`, or a directory that contains one. Default: `./open-pdd.toml`. Every path in the config is relative to the directory the config file is in.
 
 ### `open-pdd check`
 
@@ -206,6 +206,7 @@ Any other text in the entry is for people.
 ```
 
 - `status` is `pass` or `fail`, for the whole run and for each gate. Warnings do not fail a gate.
+- A gate may add a `data` object with counts (for example `verify` gives `results`, `verus_version`; `test` gives `passed`, `failed`; `mutate` gives `mutants`). Treat its fields as informative; they may grow.
 - `severity` is `error` or `warning`. `location` is a path relative to the config directory, optionally with `:line`, or empty.
 - Each gate also writes its own object, in the same shape, to `<results dir>/<gate>.json`. `verify` also writes `verify-output.txt`, `test` writes `test-output.txt` and `mutate` writes `mutate.json` with one entry per mutant (`id`, `req`, `what`, `status`: `caught`, `survived` or `invalid`).
 

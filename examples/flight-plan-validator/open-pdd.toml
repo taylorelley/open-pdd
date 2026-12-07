@@ -1,0 +1,74 @@
+# open-pdd gate configuration for this crate. See docs/cli.md.
+#
+# This file is gate configuration, so it is locked with the spec: a change
+# needs review and a new `open-pdd lock` by the approver.
+
+[project]
+name = "Flight plan field validator"
+package = "flight-plan-validator"
+workspace = "../.."
+assurance_level = "AL4 (illustrative example, no safety assessment done)"
+
+[requirements]
+file = "intent.md"
+
+[register]
+file = "trusted.md"
+id_pattern = "TCB-[0-9]+"
+# Sign-offs are placeholders in this example. Set true for a real baseline.
+require_signoff = false
+
+[sources]
+src = "src"
+spec = ["src/spec.rs"]
+core = ["src/verified.rs"]
+tests = ["tests"]
+
+[lock]
+file = "pdd.lock"
+files = [
+    "open-pdd.toml",
+    "intent.md",
+    "trusted.md",
+    "src/spec.rs",
+    "mutants.json",
+    "../../toolchain/verus.env",
+]
+
+[results]
+dir = "pdd/results"
+
+[receipt]
+file = "receipt.md"
+
+[verify]
+command = ["cargo", "verus", "verify", "-p", "flight-plan-validator"]
+
+[test]
+command = ["cargo", "test", "-p", "flight-plan-validator"]
+
+[mutate]
+file = "mutants.json"
+
+# Contract bindings: each public function in the verified core states exactly
+# these clauses, each a call to a spec fn in src/spec.rs.
+
+[[contract]]
+fn = "parse_ssr_code"
+req = "FPV-01"
+ensures = ["parse_ssr_post(s@, r)", "ssr_result_in_range(r)"]
+
+[[contract]]
+fn = "is_emergency_code"
+req = "FPV-02"
+ensures = ["emergency_post(code, r)"]
+
+[[contract]]
+fn = "parse_cruising_level"
+req = "FPV-03"
+ensures = ["parse_level_post(s@, r)"]
+
+[[contract]]
+fn = "is_valid_aircraft_id"
+req = "FPV-04"
+ensures = ["aircraft_id_post(s@, r)"]

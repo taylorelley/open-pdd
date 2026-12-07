@@ -1,0 +1,167 @@
+//! `contract` gate: public functions of the verified core state exactly the
+//! locked spec predicates bound to them in the configuration.
+
+use crate::project::{Project, Role};
+use crate::report::{Findings, GateResult};
+use crate::rust::{self, FnKind};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub fn run(p: &Project) -> GateResult {
+    let mut f = Findings::default();
+    let cfg = &p.loaded.cfg;
+    let conf = p.loaded.config_rel();
+
+    if cfg.sources.core.is_empty() {
+        f.error(
+            conf.as_str(),
+            "[sources] core lists no files, so no contract can be checked",
+        );
+    }
+    if cfg.sources.spec.is_empty() {
+        f.error(
+            conf.as_str(),
+            "[sources] spec lists no files, so contracts cannot be bound to locked predicates",
+        );
+    }
+
+    // Spec functions defined in the locked spec files.
+    let mut spec_fns: BTreeSet<String> = BTreeSet::new();
+    for s in p.sources.iter().filter(|s| s.role == Role::Spec) {
+        for h in rust::fn_headers(&s.code) {
+            if h.kind == FnKind::Spec {
+                spec_fns.insert(h.name);
+            }
+        }
+    }
+    // A function with the same name outside the spec files could shadow a
+    // locked predicate (for example through a glob import).
+    for s in p.sources.iter().filter(|s| s.role != Role::Spec) {
+        for h in rust::fn_headers(&s.code) {
+            if spec_fns.contains(&h.name) {
+                f.error(
+                    format!("{}:{}", s.rel, h.line),
+                    format!(
+                        "defines '{}', which has the same name as a locked spec function",
+                        h.name
+                    ),
+                );
+            }
+        }
+    }
+
+    let mut bindings: BTreeMap<&str, &crate::config::Contract> = BTreeMap::new();
+    for c in &cfg.contracts {
+        if bindings.insert(c.func.as_str(), c).is_some() {
+            f.error(
+                conf.as_str(),
+                format!("more than one contract binding for {}", c.func),
+            );
+        }
+        for clause in c.requires.iter().chain(&c.ensures) {
+            match rust::called_predicate(clause) {
+                None => f.error(conf.as_str(), format!("{}: bound clause '{clause}' is not a single call to a spec function", c.func)),
+                Some(name) if !spec_fns.contains(&name) => f.error(
+                    conf.as_str(),
+                    format!("{}: bound clause '{clause}' calls '{name}', which is not a spec fn in the spec files", c.func),
+                ),
+                Some(_) => {}
+            }
+        }
+    }
+
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    let mut checked = 0usize;
+    for s in p.sources.iter().filter(|s| s.role == Role::Core) {
+        for h in rust::fn_headers(&s.code) {
+            if h.kind != FnKind::Exec || !h.public {
+                continue;
+            }
+            let loc = format!("{}:{}", s.rel, h.line);
+            if let Some(prev) = seen.insert(h.name.clone(), loc.clone()) {
+                f.error(loc, format!("public function name '{}' is not unique in the core (also at {prev}); bindings are by name", h.name));
+                continue;
+            }
+            let Some(b) = bindings.get(h.name.as_str()) else {
+                f.error(
+                    loc,
+                    format!(
+                        "public core function '{}' has no [[contract]] binding in {conf}",
+                        h.name
+                    ),
+                );
+                continue;
+            };
+            checked += 1;
+            let mut ensures = h.clauses("ensures");
+            ensures.extend(
+                h.clauses("returns")
+                    .into_iter()
+                    .map(|c| format!("returns {c}")),
+            );
+            compare(
+                &mut f,
+                &loc,
+                &h.name,
+                "requires",
+                &h.clauses("requires"),
+                &b.requires,
+            );
+            compare(&mut f, &loc, &h.name, "ensures", &ensures, &b.ensures);
+            if !h.clauses("recommends").is_empty() {
+                f.warn(loc.as_str(), format!("{}: 'recommends' is not checked by Verus and is not part of the bound contract", h.name));
+            }
+        }
+    }
+    for c in &cfg.contracts {
+        if !seen.contains_key(&c.func) {
+            f.error(conf.as_str(), format!("contract binding for '{}', but no public exec fn of that name in the core files", c.func));
+        }
+    }
+
+    let summary = format!(
+        "{checked} public core functions bound to {} locked spec functions",
+        spec_fns.len()
+    );
+    f.into_result(
+        "contract",
+        summary,
+        json!({"functions": checked, "spec_functions": spec_fns.len()}),
+    )
+}
+
+fn compare(
+    f: &mut Findings,
+    loc: &str,
+    func: &str,
+    what: &str,
+    actual: &[String],
+    bound: &[String],
+) {
+    let mut want: BTreeMap<String, (usize, &str)> = BTreeMap::new();
+    for b in bound {
+        want.entry(rust::normalise_clause(b)).or_insert((0, b)).0 += 1;
+    }
+    let mut have: BTreeMap<String, (usize, &str)> = BTreeMap::new();
+    for a in actual {
+        have.entry(rust::normalise_clause(a)).or_insert((0, a)).0 += 1;
+    }
+    for (k, (n, text)) in &have {
+        let w = want.get(k).map(|x| x.0).unwrap_or(0);
+        if *n > w {
+            f.error(
+                loc,
+                format!("{func}: {what} clause '{text}' is not in the bound contract"),
+            );
+        }
+    }
+    for (k, (n, text)) in &want {
+        let h = have.get(k).map(|x| x.0).unwrap_or(0);
+        if *n > h {
+            f.error(
+                loc,
+                format!("{func}: bound {what} clause '{text}' is missing"),
+            );
+        }
+    }
+}

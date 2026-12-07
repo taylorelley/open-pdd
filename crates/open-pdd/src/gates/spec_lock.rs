@@ -1,0 +1,229 @@
+//! `spec-lock` gate and the `lock` command: approved files keep the hashes
+//! recorded when they were approved.
+
+use crate::config::Loaded;
+use crate::report::{Findings, GateResult};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+
+const HEADER: &str = "# open-pdd lock file. Written by `open-pdd lock` when the files below are\n\
+# approved (R2 spec review, R3 register sign-off). Do not edit by hand.\n\
+# SHA-256 and path, relative to the directory of open-pdd.toml.\n";
+
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(hex(&Sha256::digest(&bytes)))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Current hashes of every locked file, in configuration order.
+pub fn current(l: &Loaded) -> Vec<(String, Result<String, String>)> {
+    l.cfg
+        .lock
+        .files
+        .iter()
+        .map(|f| (f.clone(), sha256_file(&l.resolve(f))))
+        .collect()
+}
+
+pub fn parse(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let (h, p) = l.split_once(char::is_whitespace)?;
+            Some((p.trim().to_string(), h.to_string()))
+        })
+        .collect()
+}
+
+/// `open-pdd lock`: write the lock file.
+pub fn write(l: &Loaded) -> Result<String, String> {
+    if l.cfg.lock.files.is_empty() {
+        return Err("[lock] files is empty: nothing to lock".into());
+    }
+    let mut out = String::from(HEADER);
+    for (f, h) in current(l) {
+        out.push_str(&format!("{}  {f}\n", h?));
+    }
+    let path = l.resolve(&l.cfg.lock.file);
+    std::fs::write(&path, &out).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(format!(
+        "wrote {} ({} files)",
+        path.display(),
+        l.cfg.lock.files.len()
+    ))
+}
+
+pub fn run(l: &Loaded, baseline: Option<&str>) -> GateResult {
+    let mut f = Findings::default();
+    let cfg = &l.cfg;
+    let lock_rel = cfg.lock.file.as_str();
+    let conf = l.config_rel();
+    let locked = |name: &str| {
+        cfg.lock
+            .files
+            .iter()
+            .any(|x| x.trim_start_matches("./") == name)
+    };
+
+    if cfg.lock.files.is_empty() {
+        f.error(conf.as_str(), "[lock] files is empty: nothing is protected");
+    }
+    for (what, name) in [
+        ("requirements file", &cfg.requirements.file),
+        ("register", &cfg.register.file),
+    ] {
+        if !locked(name) {
+            f.error(
+                conf.as_str(),
+                format!("the {what} {name} is not in [lock] files"),
+            );
+        }
+    }
+    for s in &cfg.sources.spec {
+        if !locked(s) {
+            f.error(
+                conf.as_str(),
+                format!("spec file {s} is not in [lock] files"),
+            );
+        }
+    }
+    if !locked(&conf) {
+        f.error(
+            conf.as_str(),
+            format!("{conf} (the gate configuration) is not in [lock] files"),
+        );
+    }
+    if !locked(&cfg.mutate.file) && l.resolve(&cfg.mutate.file).exists() {
+        f.warn(
+            conf.as_str(),
+            format!("mutants file {} is not locked", cfg.mutate.file),
+        );
+    }
+
+    let lock_text = match std::fs::read_to_string(l.resolve(lock_rel)) {
+        Ok(t) => Some(t),
+        Err(_) => {
+            f.error(
+                lock_rel,
+                "lock file missing: run `open-pdd lock` after the spec and register are approved",
+            );
+            None
+        }
+    };
+    let mut matched = 0usize;
+    if let Some(text) = &lock_text {
+        let recorded = parse(text);
+        for (file, hash) in current(l) {
+            match (hash, recorded.get(&file)) {
+                (Err(e), _) => f.error(file.as_str(), e),
+                (Ok(_), None) => f.error(lock_rel, format!("{file} is in [lock] files but has no recorded hash")),
+                (Ok(h), Some(r)) if &h != r => f.error(
+                    file.as_str(),
+                    "changed since it was locked: this needs a change request and re-review, not a code change",
+                ),
+                (Ok(_), Some(_)) => matched += 1,
+            }
+        }
+        for file in recorded.keys() {
+            if !locked(file) {
+                f.error(
+                    lock_rel,
+                    format!("{file} is recorded but no longer in [lock] files"),
+                );
+            }
+        }
+    }
+
+    let mut baseline_status = serde_json::Value::Null;
+    if let (Some(base), Some(text)) = (baseline, &lock_text) {
+        baseline_status = json!(compare_baseline(l, base, text, &mut f));
+    }
+
+    let summary = format!(
+        "{matched} of {} locked files match {lock_rel}",
+        cfg.lock.files.len()
+    );
+    let mut data = json!({"locked": cfg.lock.files.len(), "matched": matched});
+    if !baseline_status.is_null() {
+        data["baseline"] = baseline_status;
+    }
+    f.into_result("spec-lock", summary, data)
+}
+
+fn compare_baseline(l: &Loaded, base: &str, now: &str, f: &mut Findings) -> &'static str {
+    let lock_path = l.resolve(&l.cfg.lock.file);
+    let dir = lock_path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let name = lock_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let lock_rel = l.cfg.lock.file.as_str();
+    let ok = Command::new("git")
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{base}^{{commit}}"),
+        ])
+        .current_dir(dir)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        f.error(
+            lock_rel,
+            format!("baseline '{base}' is not a commit in this repository"),
+        );
+        return "error";
+    }
+    let out = Command::new("git")
+        .args(["show", &format!("{base}:./{name}")])
+        .current_dir(dir)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            let old = parse(&String::from_utf8_lossy(&o.stdout));
+            let new = parse(now);
+            if old == new {
+                return "unchanged";
+            }
+            for (file, h) in &new {
+                match old.get(file) {
+                    None => f.error(
+                        lock_rel,
+                        format!("{file} newly locked since {base}: needs review and approval"),
+                    ),
+                    Some(o) if o != h => f.error(
+                        lock_rel,
+                        format!(
+                            "{file} changed since {base}: needs a change request and re-review"
+                        ),
+                    ),
+                    _ => {}
+                }
+            }
+            for file in old.keys().filter(|k| !new.contains_key(*k)) {
+                f.error(
+                    lock_rel,
+                    format!("{file} was locked at {base} and is no longer locked"),
+                );
+            }
+            "changed"
+        }
+        _ => {
+            f.warn(lock_rel, format!("no lock file at {base}: this change introduces it, so all locked files need approval"));
+            "new"
+        }
+    }
+}

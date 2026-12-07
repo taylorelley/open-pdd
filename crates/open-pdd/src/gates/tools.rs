@@ -1,0 +1,385 @@
+//! Gates that run external tools: `verify` (Verus), `test` (cargo test) and
+//! `mutate` (planted bugs must be rejected by Verus).
+
+use crate::config::Loaded;
+use crate::project::{rel_path, Project};
+use crate::report::{Findings, GateResult};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
+pub struct Run {
+    pub ok: bool,
+    pub output: String,
+}
+
+pub fn run_command(cmd: &[String], cwd: &Path) -> Result<Run, String> {
+    let (prog, args) = cmd.split_first().ok_or("empty command")?;
+    let out = Command::new(prog)
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .map_err(|e| format!("could not run `{}`: {e}", cmd.join(" ")))?;
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    Ok(Run {
+        ok: out.status.success(),
+        output: strip_ansi(&text),
+    })
+}
+
+fn strip_ansi(s: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\x1b\[[0-9;]*[A-Za-z]").unwrap())
+        .replace_all(s, "")
+        .into_owned()
+}
+
+fn verus_results(output: &str) -> Vec<(u64, u64)> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"verification results::\s*(\d+) verified,\s*(\d+) errors?").unwrap()
+    })
+    .captures_iter(output)
+    .map(|c| (c[1].parse().unwrap_or(0), c[2].parse().unwrap_or(0)))
+    .collect()
+}
+
+fn save(l: &Loaded, name: &str, text: &str) {
+    let dir = l.results_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join(name), text);
+}
+
+/// Best-effort tool identification for the receipt.
+fn verus_version(cwd: &Path) -> Option<String> {
+    let r = run_command(&["verus".into(), "--version".into()], cwd).ok()?;
+    let lines: Vec<String> = r
+        .output
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("Version:") || l.starts_with("Toolchain:"))
+        .map(String::from)
+        .collect();
+    (!lines.is_empty()).then(|| lines.join(", "))
+}
+
+pub fn verify(l: &Loaded) -> GateResult {
+    let mut f = Findings::default();
+    let cmd = l.verify_command();
+    let ws = l.workspace();
+    let run = match run_command(&cmd, &ws) {
+        Ok(r) => r,
+        Err(e) => {
+            f.error(
+                "",
+                format!(
+                    "{e}. Install the pinned Verus with scripts/setup-verus.sh and put it on PATH."
+                ),
+            );
+            return f.into_result("verify", "Verus did not run", json!(null));
+        }
+    };
+    save(l, "verify-output.txt", &run.output);
+    let results = verus_results(&run.output);
+    let errors: u64 = results.iter().map(|r| r.1).sum();
+    if !run.ok {
+        f.error(
+            "",
+            format!(
+                "`{}` failed; see {}/verify-output.txt",
+                cmd.join(" "),
+                l.cfg.results.dir
+            ),
+        );
+        for line in run
+            .output
+            .lines()
+            .filter(|l| l.starts_with("error"))
+            .take(20)
+        {
+            f.error("", line.to_string());
+        }
+    }
+    if results.is_empty() {
+        f.error("", "no 'verification results::' line in the Verus output");
+    } else if errors > 0 {
+        f.error("", format!("Verus reported {errors} errors"));
+    }
+    let summary = match results.last() {
+        Some((v, e)) => format!("{v} verified, {e} errors ({})", l.cfg.project.package),
+        None => "no verification result".into(),
+    };
+    let data = json!({
+        "command": cmd,
+        "results": results.iter().map(|(v, e)| json!({"verified": v, "errors": e})).collect::<Vec<_>>(),
+        "verus_version": verus_version(&ws),
+    });
+    f.into_result("verify", summary, data)
+}
+
+pub fn test(l: &Loaded) -> GateResult {
+    let mut f = Findings::default();
+    let cmd = l.test_command();
+    let run = match run_command(&cmd, &l.workspace()) {
+        Ok(r) => r,
+        Err(e) => {
+            f.error("", e);
+            return f.into_result("test", "tests did not run", json!(null));
+        }
+    };
+    save(l, "test-output.txt", &run.output);
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re =
+        RE.get_or_init(|| Regex::new(r"test result: \w+\. (\d+) passed; (\d+) failed").unwrap());
+    let (mut passed, mut failed) = (0u64, 0u64);
+    for c in re.captures_iter(&run.output) {
+        passed += c[1].parse::<u64>().unwrap_or(0);
+        failed += c[2].parse::<u64>().unwrap_or(0);
+    }
+    if !run.ok || failed > 0 {
+        f.error(
+            "",
+            format!(
+                "`{}` failed: {failed} tests failed; see {}/test-output.txt",
+                cmd.join(" "),
+                l.cfg.results.dir
+            ),
+        );
+    }
+    if passed == 0 && run.ok {
+        f.warn("", "no tests ran");
+    }
+    f.into_result(
+        "test",
+        format!("{passed} passed, {failed} failed"),
+        json!({"command": cmd, "passed": passed, "failed": failed}),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct MutantsFile {
+    pub file: String,
+    pub mutants: Vec<Mutant>,
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+pub struct Mutant {
+    pub id: String,
+    pub req: String,
+    pub what: String,
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Serialize)]
+struct MutantResult {
+    id: String,
+    req: String,
+    what: String,
+    status: &'static str,
+}
+
+pub fn load_mutants(l: &Loaded) -> Result<MutantsFile, String> {
+    let path = l.resolve(&l.cfg.mutate.file);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("invalid {}: {e}", path.display()))
+}
+
+pub fn mutate(p: &Project) -> GateResult {
+    let l = &p.loaded;
+    let mut f = Findings::default();
+    let mfile = l.cfg.mutate.file.as_str();
+    let spec = match load_mutants(l) {
+        Ok(s) => s,
+        Err(e) => {
+            f.error(mfile, e);
+            return f.into_result("mutate", "no mutants", json!(null));
+        }
+    };
+    if l.cfg
+        .sources
+        .spec
+        .iter()
+        .any(|s| s.trim_start_matches("./") == spec.file)
+    {
+        f.error(
+            mfile,
+            format!(
+                "mutants change {}, a spec file; mutate the implementation, never the spec",
+                spec.file
+            ),
+        );
+    }
+    let reqs = p.req_ids();
+    for m in &spec.mutants {
+        if !reqs.contains(&m.req) {
+            f.error(
+                mfile,
+                format!("{} names {}, which is not a requirement", m.id, m.req),
+            );
+        }
+    }
+    for r in p
+        .requirements
+        .iter()
+        .filter(|r| r.evidence.as_deref() == Some("proved"))
+    {
+        if !spec.mutants.iter().any(|m| m.req == r.id) {
+            f.warn(
+                mfile,
+                format!(
+                    "{} is proved but has no mutant, so nothing shows its spec would notice a bug",
+                    r.id
+                ),
+            );
+        }
+    }
+    let original = match std::fs::read_to_string(l.resolve(&spec.file)) {
+        Ok(t) => t,
+        Err(e) => {
+            f.error(mfile, format!("cannot read {}: {e}", spec.file));
+            return f.into_result("mutate", "no mutants run", json!(null));
+        }
+    };
+    for m in &spec.mutants {
+        let n = original.matches(&m.from).count();
+        if n != 1 {
+            f.error(
+                mfile,
+                format!(
+                    "{}: 'from' text occurs {n} times in {}; it must occur exactly once",
+                    m.id, spec.file
+                ),
+            );
+        }
+    }
+    if f.has_errors() {
+        return f.into_result(
+            "mutate",
+            "mutants file has errors; nothing run",
+            json!(null),
+        );
+    }
+
+    // Work on a copy of the workspace so the real tree is never changed.
+    let ws = l.workspace();
+    let (ws_abs, cfg_abs) = match (ws.canonicalize(), l.dir.canonicalize()) {
+        (Ok(a), Ok(b)) => (a, b),
+        _ => {
+            f.error("", "cannot resolve the workspace directory");
+            return f.into_result("mutate", "not run", json!(null));
+        }
+    };
+    let crate_rel = rel_path(&ws_abs, &cfg_abs);
+    let work = std::env::temp_dir().join(format!("open-pdd-mutate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    if let Err(e) = copy_tree(&ws_abs, &work) {
+        f.error("", format!("cannot copy the workspace: {e}"));
+        return f.into_result("mutate", "not run", json!(null));
+    }
+    let target: PathBuf = work.join(&crate_rel).join(&spec.file);
+    let cmd = l.mutate_command();
+
+    let mut results = Vec::new();
+    let mut outcome = || -> Result<(), String> {
+        let base = run_command(&cmd, &work)?;
+        if !base.ok {
+            save(l, "mutate-baseline-output.txt", &base.output);
+            return Err(format!(
+                "the unmutated code does not verify; see {}/mutate-baseline-output.txt",
+                l.cfg.results.dir
+            ));
+        }
+        for m in &spec.mutants {
+            std::fs::write(&target, original.replacen(&m.from, &m.to, 1))
+                .map_err(|e| e.to_string())?;
+            let r = run_command(&cmd, &work)?;
+            // Caught only if Verus ran and reported a verification error, not
+            // if the mutant merely broke the build.
+            let status = if r.ok {
+                "survived"
+            } else if verus_results(&r.output).iter().any(|(_, e)| *e > 0) {
+                "caught"
+            } else {
+                save(l, &format!("mutate-{}-output.txt", m.id), &r.output);
+                "invalid"
+            };
+            results.push(MutantResult {
+                id: m.id.clone(),
+                req: m.req.clone(),
+                what: m.what.clone(),
+                status,
+            });
+            std::fs::write(&target, &original).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    };
+    let res = outcome();
+    let _ = std::fs::remove_dir_all(&work);
+    if let Err(e) = res {
+        f.error("", e);
+    }
+    for r in &results {
+        match r.status {
+            "survived" => f.error(
+                mfile,
+                format!(
+                    "{} [{}] {}: SURVIVED, the spec is too weak to notice this bug",
+                    r.id, r.req, r.what
+                ),
+            ),
+            "invalid" => f.error(
+                mfile,
+                format!(
+                    "{} [{}] {}: did not reach verification (fix the mutant, not the spec)",
+                    r.id, r.req, r.what
+                ),
+            ),
+            _ => {}
+        }
+    }
+    let caught = results.iter().filter(|r| r.status == "caught").count();
+    let data = json!({"command": cmd, "mutants": results});
+    save(
+        l,
+        "mutate.json",
+        &serde_json::to_string_pretty(&data["mutants"]).unwrap_or_default(),
+    );
+    f.into_result(
+        "mutate",
+        format!(
+            "{caught} of {} mutants caught by the specification",
+            spec.mutants.len()
+        ),
+        data,
+    )
+}
+
+const SKIP: &[&str] = &["target", ".verus", ".git"];
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let name = e.file_name();
+        if SKIP.iter().any(|s| name == *s) {
+            continue;
+        }
+        let ty = e.file_type()?;
+        let dest = to.join(&name);
+        if ty.is_dir() {
+            copy_tree(&e.path(), &dest)?;
+        } else if ty.is_file() {
+            std::fs::copy(e.path(), dest)?;
+        } else if ty.is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(std::fs::read_link(e.path())?, dest)?;
+        }
+    }
+    Ok(())
+}

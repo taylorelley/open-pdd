@@ -26,27 +26,37 @@ You describe what you want. The agent turns it into `intent.md`:
 *DO-278A record:* high-level requirements, with traceability to the request.
 
 ### Step 2. Requirements to specification
-Each requirement becomes Verus `requires`/`ensures` clauses (and spec functions), and **every clause has a plain English comment citing its requirement ID**. Example from the skeleton:
+Each requirement becomes Verus spec functions in a separate, locked spec file (`src/spec.rs`), and **every one has a plain English comment citing its requirement ID**. The contract of each public function is a named predicate there. Example from the skeleton:
 
 ```rust
+// src/spec.rs (locked)
+/// [FPV-01] Contract of `parse_ssr_code`: accept exactly the four-octal-digit
+/// codes, and return the octal value of the digits. Reject everything else.
+pub open spec fn parse_ssr_post(s: Seq<u8>, r: Option<u16>) -> bool {
+    r == spec_parse_ssr(s)
+}
+
+// src/verified.rs (agent writes)
 pub fn parse_ssr_code(s: &[u8]) -> (r: Option<u16>)
     ensures
-        // [FPV-01] Accept exactly the four-octal-digit codes, and return the
-        // octal value of the digits. Reject everything else.
-        r == spec_parse_ssr(s@),
+        parse_ssr_post(s@, r),
+        ssr_result_in_range(r),
 ```
 
+`open-pdd.toml` binds `parse_ssr_code` to exactly those two clauses, and the `contract` gate checks the code states them and nothing else. So the reviewer reads `src/spec.rs`; the agent cannot weaken the contract in `src/verified.rs` without a gate failing.
+
 Refinements over the original outline:
-- **Prefer "result equals the spec function" contracts** (`r == spec_parse_ssr(s@)`). They say everything about the result, so the spec cannot be silently weak in one direction (accepting too much or rejecting too much).
+- **Prefer "result equals the spec function" contracts** (`r == spec_parse_ssr(s)`). They say everything about the result, so the spec cannot be silently weak in one direction (accepting too much or rejecting too much).
 - **Prove properties of the spec itself** where useful (for example `lemma_accepted_levels_in_range`), to show the spec means what the requirement says.
 
 *DO-278A record:* low-level requirements, traceable up to the high-level requirements by ID.
 
 ### Step 3. Agent writes code and proof
-The coding agent writes the implementation and the proof annotations (loop invariants, assertions, lemmas). Rules the agent must follow, enforced by `scripts/check_evidence.py`:
+The coding agent writes the implementation and the proof annotations (loop invariants, assertions, lemmas). Rules the agent must follow, enforced by the `open-pdd check` gates ([cli.md](cli.md)):
 - no `assume`, `admit`, `external_body`, `external_fn_specification`, `unsafe` or similar escape hatches in verified files, **unless** tagged `TRUSTED: TCB-nn` and registered in `trusted.md`;
 - any source file outside `verus!` must be registered in `trusted.md`;
-- the agent may not edit `intent.md` requirements or spec clauses without the change going back through review (in a real project, protect these paths with CODEOWNERS).
+- each public function in the verified core states its contract only by calling the locked predicates in `src/spec.rs` bound to it in `open-pdd.toml`, with no extra or missing clauses (`contract` gate);
+- the agent may not edit `intent.md`, `src/spec.rs`, `trusted.md`, `open-pdd.toml` or the toolchain pins: their hashes are in `pdd.lock`, written by the approver with `open-pdd lock`, and the `spec-lock` gate fails on any change. On pull requests CI also fails if the lock itself changed since the base branch, which flags the change for re-review (protect these paths with CODEOWNERS too).
 
 *DO-278A record:* source code, traceable to low-level requirements by the citations.
 
@@ -54,10 +64,10 @@ The coding agent writes the implementation and the proof annotations (loop invar
 CI (`.github/workflows/verify.yml`) runs on every push:
 1. installs the **pinned** Verus release and Rust toolchain (`toolchain/verus.env`, `scripts/setup-verus.sh`), with checksum check;
 2. runs `cargo verus verify`; if any input could break a clause, Verus names the clause;
-3. runs the evidence check (traceability and TCB register);
+3. runs the static gates: spec lock, traceability, TCB register and contract binding;
 4. builds the erased code with standard stable rustc and runs all tests;
-5. runs the **mutation check** (`scripts/mutants.py`): planted bugs in the implementation must each be rejected by Verus, which shows the spec is strong enough to notice them;
-6. keeps the Verus output as a CI artefact (the verification record).
+5. runs the **mutation check** (`open-pdd check --gate mutate`): planted bugs in the implementation must each be rejected by Verus, which shows the spec is strong enough to notice them;
+6. writes a receipt with this run's gate results, tool versions and locked-file hashes, and keeps it with the Verus output as a CI artefact (the verification record).
 
 *DO-278A record:* verification results, tool configuration, and evidence that the analysis is sound for this code (DO-333 asks for this **[verify]**).
 
@@ -71,7 +81,7 @@ The reviewer reads, in order:
 1. `intent.md`: is this what was wanted? Sign off.
 2. The spec clauses and their English comments: do they say what the requirements say? Sign off (independently where the assurance level needs it **[verify]**).
 3. `trusted.md`: is each trusted item acceptable, and its covering evidence enough? Sign off.
-4. `receipt.md`: each requirement labelled **proved** or **tested**, with where the evidence is.
+4. `receipt.md`: generated by `open-pdd receipt`; each requirement labelled **proved**, **tested** or **assumed**, with where the evidence is. CI fails if it is stale.
 
 What this does **not** remove: DO-278A source code review objectives also cover conformance to coding standards and traceability, which a proof does not show **[verify]**. Traceability is checked by script; coding standards should be checked by tools (clippy, rustfmt, a project coding standard) plus a light review. Under DO-333, formal analysis can stand in for some review and test objectives, not all **[verify]**. So the claim is "review the spec, not every line", not "no review".
 
@@ -82,7 +92,7 @@ What this does **not** remove: DO-278A source code review objectives also cover 
 | High-level requirements, traceable to the request | `intent.md` | Done (example) |
 | Derived requirements fed back to safety assessment | `intent.md` "Derived requirement" entries | Marked; feedback process not built |
 | Low-level requirements | spec clauses in `verus!` with ID citations | Done |
-| Source code traceable to LLR | ID citations, `check_evidence.py` | Done |
+| Source code traceable to LLR | ID citations, `trace` and `contract` gates | Done |
 | Accuracy and consistency of code against LLR | Verus proof | Done |
 | Robustness (no overflow, out-of-bounds, non-termination) | Verus default checks | Done |
 | Requirement-based testing of non-proved parts | `tests/shell.rs` | Done |
@@ -96,7 +106,6 @@ What this does **not** remove: DO-278A source code review objectives also cover 
 
 ## 4. Not covered yet
 - Agent integration (OpenCode and Claude Code commands for each step).
-- Generating `receipt.md` automatically from CI results.
 - Coding standard and its checker.
 - Structural coverage strategy under DO-333.
 - Building erased Verus code with a qualified compiler (for example Ferrocene).

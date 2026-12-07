@@ -2,19 +2,28 @@
 
 An open source toolkit for proof-driven development: coding agents write Rust, and the important logic is formally verified with [Verus](https://github.com/verus-lang/verus) (Aeneas + Lean as an optional back end). The first target domain is DO-278A ground software.
 
-Status: early. See [docs/research.md](docs/research.md), [docs/verifier-choice.md](docs/verifier-choice.md) and [docs/workflow.md](docs/workflow.md).
+Status: early. See [docs/research.md](docs/research.md), [docs/verifier-choice.md](docs/verifier-choice.md), [docs/architecture.md](docs/architecture.md) and [docs/workflow.md](docs/workflow.md).
+
+## The `open-pdd` tool
+
+`crates/open-pdd` is a command line tool that runs the verification gates on any crate that has an `open-pdd.toml`: spec lock, traceability, trusted-code register, contract binding, Verus, tests and the mutation check. It also writes the receipt. See [docs/cli.md](docs/cli.md) for commands, the configuration file and JSON output.
+
+```sh
+cargo install --path crates/open-pdd --locked
+open-pdd --config examples/flight-plan-validator check          # static gates, no Verus needed
+open-pdd --config examples/flight-plan-validator check --all    # plus Verus, tests and mutants
+open-pdd --config examples/flight-plan-validator receipt
+```
 
 ## Walking skeleton
 
-`examples/flight-plan-validator` runs the whole workflow in miniature on synthetic data: intent, spec with plain English beside each clause, code and proof, a trusted-code register with tests, a receipt, and a mutation check. Findings: [docs/verus-findings.md](docs/verus-findings.md).
+`examples/flight-plan-validator` runs the whole workflow in miniature on synthetic data: intent with evidence labels, a locked spec (`src/spec.rs`) with plain English beside each clause, code and proof bound to that spec, a trusted-code register with tests, a generated receipt, and a mutation check. Findings: [docs/verus-findings.md](docs/verus-findings.md).
 
 ```sh
 bash scripts/setup-verus.sh                      # pinned Verus + Rust toolchain into .verus/
 export PATH="$PWD/.verus/verus-x86-linux:$PATH"
 cargo verus verify -p flight-plan-validator      # proofs
-python3 scripts/check_evidence.py examples/flight-plan-validator
-cargo test --workspace                           # tests of the erased code
-python3 scripts/mutants.py examples/flight-plan-validator
+cargo run -q -p open-pdd -- --config examples/flight-plan-validator check --all
 ```
 
 CI runs all of this on every push (`.github/workflows/verify.yml`).

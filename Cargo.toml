@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["examples/flight-plan-validator"]
+members = ["crates/open-pdd", "examples/flight-plan-validator"]
 
 [workspace.package]
 edition = "2021"
