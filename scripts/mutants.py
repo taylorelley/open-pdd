@@ -14,6 +14,7 @@ toolchain cannot make every mutant look "caught".
 """
 
 import json
+import re
 import pathlib
 import shutil
 import subprocess
@@ -51,20 +52,33 @@ def main() -> int:
         print("baseline: verifies")
 
         survivors = []
+        invalid = []
         for m in spec["mutants"]:
             if original.count(m["from"]) != 1:
                 print(f"{m['id']}: mutation text must occur exactly once in {spec['file']}")
                 return 1
             target.write_text(original.replace(m["from"], m["to"]))
             ok, out = verify(work, package)
-            status = "SURVIVED" if ok else "caught"
-            print(f"{m['id']} [{m['req']}] {m['what']}: {status}")
+            # Count a mutant as caught only if Verus ran and reported a
+            # verification error, not if the mutant merely broke the build.
+            proof_failed = re.search(r"verification results:: \d+ verified, [1-9]\d* errors", out)
             if ok:
+                status = "SURVIVED"
                 survivors.append(m["id"])
+            elif proof_failed:
+                status = "caught"
+            else:
+                status = "INVALID (did not reach verification)"
+                invalid.append(m["id"])
+                print(out[-2000:])
+            print(f"{m['id']} [{m['req']}] {m['what']}: {status}")
             target.write_text(original)
 
     total = len(spec["mutants"])
-    print(f"\n{total - len(survivors)}/{total} mutants caught by the specification.")
+    print(f"\n{total - len(survivors) - len(invalid)}/{total} mutants caught by the specification.")
+    if invalid:
+        print("Invalid mutants (fix the mutant, not the spec): " + ", ".join(invalid))
+        return 1
     if survivors:
         print("Surviving mutants (spec too weak to notice them): " + ", ".join(survivors))
         return 1

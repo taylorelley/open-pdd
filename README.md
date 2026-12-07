@@ -1,8 +1,23 @@
 # open-pdd
 
-An open source toolkit for proof-driven development: coding agents write Rust web apps, and the important logic is formally verified with proofs in Lean 4.
+An open source toolkit for proof-driven development: coding agents write Rust, and the important logic is formally verified with [Verus](https://github.com/verus-lang/verus) (Aeneas + Lean as an optional back end). The first target domain is DO-278A ground software.
 
-Status: research. See [docs/research.md](docs/research.md) for findings and the planned direction.
+Status: early. See [docs/research.md](docs/research.md), [docs/verifier-choice.md](docs/verifier-choice.md) and [docs/workflow.md](docs/workflow.md).
+
+## Walking skeleton
+
+`examples/flight-plan-validator` runs the whole workflow in miniature on synthetic data: intent, spec with plain English beside each clause, code and proof, a trusted-code register with tests, a receipt, and a mutation check. Findings: [docs/verus-findings.md](docs/verus-findings.md).
+
+```sh
+bash scripts/setup-verus.sh                      # pinned Verus + Rust toolchain into .verus/
+export PATH="$PWD/.verus/verus-x86-linux:$PATH"
+cargo verus verify -p flight-plan-validator      # proofs
+python3 scripts/check_evidence.py examples/flight-plan-validator
+cargo test --workspace                           # tests of the erased code
+python3 scripts/mutants.py examples/flight-plan-validator
+```
+
+CI runs all of this on every push (`.github/workflows/verify.yml`).
 
 open-pdd is an independent project. It is not affiliated with, endorsed by or derived from Microsoft, GitHub or PDD Kit.
 

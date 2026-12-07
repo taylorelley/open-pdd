@@ -22,4 +22,14 @@ The reviewer reads this instead of the code. Each requirement is either **proved
 
 ## Verification run
 
-Filled in from CI: Verus version, result line, mutation check result. See the `verify` workflow run for the pull request.
+From the `verify` workflow (first green run, 8 December 2026 NZDT). The Verus output for each run is kept as the `verification-record` CI artefact.
+
+| Check | Result |
+|---|---|
+| Verus | `0.2026.11.02.8bf68ee`, Rust `1.99.1`, release checksum verified |
+| `cargo verus verify` | `22 verified, 0 errors` |
+| Evidence check | 7 requirements, 3 TCB entries, all traced |
+| Tests (erased code, stable rustc) | 12 passed (6 shell, 6 compiled-core) |
+| Mutation check | 10 of 10 planted bugs rejected |
+
+A future `pdd receipt` command should generate this section from CI.
