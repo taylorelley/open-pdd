@@ -65,7 +65,8 @@ fi
 # verus.env, ask the verus binary, which names the toolchain it needs.
 toolchain="${VERUS_RUST_TOOLCHAIN:-}"
 if [[ -z "$toolchain" ]]; then
-  probe="$("$verus_home/verus" --version 2>&1 || true)"
+  # Strip ANSI colour codes before parsing.
+  probe="$("$verus_home/verus" --version 2>&1 | sed 's/\x1b\[[0-9;]*m//g' || true)"
   toolchain="$(grep -oE 'rustup (toolchain )?install [^ `'"'"'"]+' <<<"$probe" | head -1 | awk '{print $NF}' || true)"
   if [[ -z "$toolchain" ]]; then
     echo "setup-verus: verus --version did not ask for a toolchain; output was:"
