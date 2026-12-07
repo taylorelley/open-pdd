@@ -101,3 +101,13 @@ jobs:
             setup.log
             ${{ env.CRATE }}/pdd/results/
           if-no-files-found: warn
+
+  agents:
+    name: Agent integrations (adapters current, guard and tool tests)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Adapters match agents/workflow
+        run: python3 scripts/pdd_agents.py check .
+      - name: Guard, approvals and spec helper tests
+        run: python3 -m unittest discover -s agents/tests -v
