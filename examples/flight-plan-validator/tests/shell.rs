@@ -34,6 +34,9 @@ fn fpv06_rejects_non_ascii() {
     assert_eq!(check_field(FieldKind::CruisingLevel, "\u{0410}045"), Err(FieldError::NotAscii));
     // Unicode lower case that upper-cases to ASCII (Kelvin sign is not ASCII).
     assert_eq!(check_field(FieldKind::AircraftId, "\u{212A}ZA"), Err(FieldError::NotAscii));
+    // Non-ASCII whitespace at either end is rejected, not trimmed away.
+    assert_eq!(check_field(FieldKind::CruisingLevel, "\u{00A0}F350\u{00A0}"), Err(FieldError::NotAscii));
+    assert_eq!(check_field(FieldKind::SsrCode, "2471\u{2003}"), Err(FieldError::NotAscii));
 }
 
 // [FPV-06] Internal whitespace is not removed, so the field is rejected.

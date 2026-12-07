@@ -38,11 +38,12 @@ pub enum FieldError {
 /// [FPV-06] Normalise typed text: ignore leading and trailing whitespace,
 /// treat lower case letters as upper case, reject anything that is not ASCII.
 pub fn normalise(text: &str) -> Result<Vec<u8>, FieldError> {
-    let trimmed = text.trim();
-    if !trimmed.is_ascii() {
+    // Check the whole input before trimming: `str::trim` also removes Unicode
+    // whitespace such as U+00A0, which would otherwise slip through.
+    if !text.is_ascii() {
         return Err(FieldError::NotAscii);
     }
-    Ok(trimmed.to_ascii_uppercase().into_bytes())
+    Ok(text.trim().to_ascii_uppercase().into_bytes())
 }
 
 /// Check one field of a flight plan, typed as text.
