@@ -1,0 +1,61 @@
+# open-pdd gate configuration for this crate. Format: docs/cli.md section 3.
+#
+# Drafted at stage 2 with the spec, approved and locked at review R2. A change
+# needs a change request, review and a new `open-pdd lock` by the approver.
+
+[project]
+name = "<human-readable name>"
+package = "<cargo package name>"
+workspace = "../.."
+assurance_level = "<from the applicant's safety assessment>"
+
+[requirements]
+file = "intent.md"
+
+[register]
+file = "trusted.md"
+id_pattern = "TCB-[0-9]+"
+# true: every register entry must be signed off. Needed for a real baseline.
+require_signoff = false
+
+[sources]
+src = "src"
+spec = ["src/spec.rs"]
+core = ["src/verified.rs"]
+tests = ["tests"]
+
+[lock]
+file = "pdd.lock"
+# Written by the approver with `open-pdd lock` after review R3. Add
+# "mutants.json" once the mutants have been reviewed, and lock again.
+files = [
+    "open-pdd.toml",
+    "intent.md",
+    "trusted.md",
+    "src/spec.rs",
+    "../../toolchain/verus.env",
+]
+
+[results]
+dir = "pdd/results"
+
+[receipt]
+file = "receipt.md"
+
+[verify]
+command = ["cargo", "verus", "verify", "-p", "<cargo package name>"]
+
+[test]
+command = ["cargo", "test", "-p", "<cargo package name>"]
+
+[mutate]
+file = "mutants.json"
+
+# One entry per public function in the verified core. Each clause is a call
+# to a spec fn in src/spec.rs, written with the argument names the
+# implementation uses.
+
+[[contract]]
+fn = "f"
+req = "XXX-01"
+ensures = ["f_post(a, r)"]

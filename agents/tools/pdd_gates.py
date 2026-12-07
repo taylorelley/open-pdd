@@ -4,31 +4,39 @@
 Usage: pdd_gates.py <crate> [gate ...] [--all]
 
 Gates, in order:
-  spec       pdd_spec.py check          (spec.rs well formed, IDs, examples, satisfiability lemmas)
-  approvals  pdd_approve.py verify      (locked files unchanged since approval)
-  binding    pdd_spec.py binding        (verified.rs uses exactly the locked contracts)
-  verify     cargo verus verify -p PKG  (needs Verus on PATH)
-  evidence   scripts/check_evidence.py  (traceability and trusted register; needs receipt.md)
-  tests      cargo test -p PKG
-  mutants    scripts/mutants.py         (needs Verus; slow, so only with --all or by name)
-  cli        the open-pdd CLI, if one is installed (see docs/cli.md)
+  spec          pdd_spec.py check             spec well formed before R2: English and IDs,
+                                              contract clauses call spec fns, examples,
+                                              satisfiability lemmas
+  approvals     pdd_approve.py verify         review records: files unchanged since R1/R2/R3
+  spec-lock     open-pdd check --gate ...     the CLI gates (docs/cli.md)
+  trace
+  escape-hatch
+  contract
+  verify        (needs Verus)
+  test
+  mutate        (needs Verus; slow, so only with --all or by name)
 
 With no gate names, runs every gate that applies to the crate's current stage
 and says which it skipped and why. Exit status is 1 if any gate that ran
-failed. Agent commands call this one script, so that when the open-pdd CLI
-lands only this file has to change.
+failed. Agent commands call this one script, so the commands stay the same
+when the CLI's interface grows.
+
+The CLI is found as `open-pdd` on PATH, then target/release or target/debug
+in the workspace, then built with `cargo build -q -p open-pdd` if this is the
+open-pdd repository. Set OPEN_PDD to override.
 """
 
-import json
 import os
 import pathlib
-import re
 import shutil
 import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-ORDER = ["spec", "approvals", "binding", "verify", "evidence", "tests", "mutants", "cli"]
+OURS = ["spec", "approvals"]
+CLI = ["spec-lock", "trace", "escape-hatch", "contract", "verify", "test", "mutate"]
+ORDER = OURS + CLI
+ALLOW_SIMULATED = "--allow-simulated"
 
 
 def repo_root() -> pathlib.Path:
@@ -39,21 +47,19 @@ def repo_root() -> pathlib.Path:
         return pathlib.Path.cwd()
 
 
-def open_pdd_root(root: pathlib.Path) -> pathlib.Path | None:
-    """Where open-pdd's own scripts are: this repository, or the path in pdd-agent.json."""
-    if (root / "scripts" / "check_evidence.py").exists():
-        return root
-    cfg = root / "pdd-agent.json"
-    if cfg.exists():
-        p = json.loads(cfg.read_text()).get("open_pdd_root")
-        if p and (pathlib.Path(p) / "scripts" / "check_evidence.py").exists():
-            return pathlib.Path(p)
+def find_cli(root: pathlib.Path) -> list[str] | None:
+    if os.environ.get("OPEN_PDD"):
+        return [os.environ["OPEN_PDD"]]
+    if shutil.which("open-pdd"):
+        return ["open-pdd"]
+    for build in ("release", "debug"):
+        p = root / "target" / build / "open-pdd"
+        if p.exists():
+            return [str(p)]
+    if (root / "crates" / "open-pdd" / "Cargo.toml").exists():
+        if subprocess.run(["cargo", "build", "-q", "-p", "open-pdd"], cwd=root).returncode == 0:
+            return [str(root / "target" / "debug" / "open-pdd")]
     return None
-
-
-def package_name(crate: pathlib.Path) -> str:
-    m = re.search(r'^name\s*=\s*"([^"]+)"', (crate / "Cargo.toml").read_text(), re.M)
-    return m.group(1) if m else crate.name
 
 
 def have_verus() -> bool:
@@ -76,76 +82,71 @@ def main() -> int:
     rel = os.path.relpath(crate, root)
     wanted = args[1:] or ORDER
     explicit = bool(args[1:]) or "--all" in flags
-    opdd = open_pdd_root(root)
     py = sys.executable
     results = []
+    cli = None
 
     def skip(gate, why):
         results.append((gate, "skipped", why))
+
+    have = {f: (crate / f).exists() for f in
+            ("intent.md", "open-pdd.toml", "src/spec.rs", "src/verified.rs", "trusted.md", "pdd.lock",
+             "mutants.json", "approvals.json")}
 
     for gate in wanted:
         if gate not in ORDER:
             print(f"unknown gate {gate}; choose from {', '.join(ORDER)}")
             return 2
         if gate == "spec":
-            if not (crate / "src" / "spec.rs").exists():
-                skip(gate, "no src/spec.rs yet")
+            if not (have["src/spec.rs"] and have["open-pdd.toml"]):
+                skip(gate, "no src/spec.rs or open-pdd.toml yet")
                 continue
-            code, out = run([py, str(HERE / "pdd_spec.py"), "check", rel], root)
+            cmd = [py, str(HERE / "pdd_spec.py"), "check", rel]
         elif gate == "approvals":
-            code, out = run([py, str(HERE / "pdd_approve.py"), "verify", rel], root)
-        elif gate == "binding":
-            if not (crate / "src" / "verified.rs").exists():
-                skip(gate, "no src/verified.rs yet")
+            if not have["approvals.json"]:
+                skip(gate, "no approvals recorded yet")
                 continue
-            code, out = run([py, str(HERE / "pdd_spec.py"), "binding", rel], root)
-        elif gate == "verify":
-            if not have_verus():
+            cmd = [py, str(HERE / "pdd_approve.py"), "verify", rel]
+            if ALLOW_SIMULATED in flags:
+                cmd.append(ALLOW_SIMULATED)
+        else:
+            if not have["open-pdd.toml"]:
+                skip(gate, "no open-pdd.toml yet (written at stage 2)")
+                continue
+            if gate == "spec-lock" and not have["pdd.lock"]:
+                skip(gate, "no pdd.lock yet (the approver runs `open-pdd lock` after R3)")
+                continue
+            if gate == "trace" and not have["trusted.md"]:
+                skip(gate, "no trusted.md yet (stage 3)")
+                continue
+            if gate == "escape-hatch" and not have["trusted.md"]:
+                skip(gate, "no trusted.md yet (stage 3)")
+                continue
+            if gate in ("contract", "verify", "test", "mutate") and not have["src/verified.rs"]:
+                skip(gate, "no src/verified.rs yet (stage 4)")
+                continue
+            if gate in ("verify", "mutate") and not have_verus():
                 skip(gate, "Verus is not installed here; CI on the branch is the record")
                 continue
-            if not (crate / "src" / "lib.rs").exists():
-                skip(gate, "no src/lib.rs yet")
-                continue
-            code, out = run(["cargo", "verus", "verify", "-p", package_name(crate)], root)
-        elif gate == "evidence":
-            if opdd is None:
-                skip(gate, "open-pdd scripts not found (set open_pdd_root in pdd-agent.json)")
-                continue
-            missing = [f for f in ("intent.md", "trusted.md", "receipt.md") if not (crate / f).exists()]
-            if missing:
-                skip(gate, f"not at this stage yet: missing {', '.join(missing)}")
-                continue
-            code, out = run([py, str(opdd / "scripts" / "check_evidence.py"), rel], root)
-        elif gate == "tests":
-            if not (crate / "src" / "lib.rs").exists():
-                skip(gate, "no src/lib.rs yet")
-                continue
-            code, out = run(["cargo", "test", "-p", package_name(crate)], root)
-        elif gate == "mutants":
-            if not explicit:
+            if gate == "mutate" and not explicit:
                 skip(gate, "slow; run with --all or name it")
                 continue
-            if not (crate / "mutants.json").exists():
-                skip(gate, "no mutants.json yet")
+            if gate == "mutate" and not have["mutants.json"]:
+                skip(gate, "no mutants.json yet (stage 6)")
                 continue
-            if not have_verus():
-                skip(gate, "Verus is not installed here; CI on the branch is the record")
+            if cli is None:
+                cli = find_cli(root)
+            if cli is None:
+                skip(gate, "open-pdd CLI not found (docs/cli.md section 1)")
                 continue
-            if opdd is None or opdd != root:
-                skip(gate, "mutants.py currently runs only inside the open-pdd repository")
-                continue
-            code, out = run([py, str(opdd / "scripts" / "mutants.py"), rel], root)
-        elif gate == "cli":
-            if shutil.which("pdd") is None:
-                skip(gate, "open-pdd CLI not installed (docs/cli.md)")
-                continue
-            code, out = run(["pdd", "check", rel], root)
+            cmd = cli + ["--config", rel, "check", "--gate", gate]
+        code, out = run(cmd, root)
         print(f"===== {gate} =====\n{out}\n")
         results.append((gate, "passed" if code == 0 else "FAILED", f"exit {code}"))
 
     print("===== summary =====")
     for gate, state, why in results:
-        print(f"{gate:10} {state:8} {why}")
+        print(f"{gate:13} {state:8} {why}")
     return 1 if any(state == "FAILED" for _, state, _ in results) else 0
 
 

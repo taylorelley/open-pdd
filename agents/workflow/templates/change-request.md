@@ -6,7 +6,7 @@
 
 ## What is affected
 
-<File, requirement IDs, clause or CONTRACT line, TCB entry.>
+<File, requirement IDs, clause or [[contract]] entry, TCB entry.>
 
 ## Why
 

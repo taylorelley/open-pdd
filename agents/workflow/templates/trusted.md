@@ -1,6 +1,6 @@
 # Trusted computing base register
 
-Everything listed here is **assumed, not proved**. Each entry says what is trusted, why it cannot be proved, how it is checked instead, and who signed it off. The evidence gate fails if a source file outside `verus!`, or a Verus escape hatch, is not registered here. Sign-off lines are filled in by people only (review R3).
+Everything listed here is **assumed, not proved**. Each entry says what is trusted, why it cannot be proved, how it is checked instead, and who signed it off. The `escape-hatch` gate fails if a source file outside `verus!`, or a Verus escape hatch, is not registered here. Sign-off lines are filled in by people only (review R3).
 
 ## Code
 

@@ -4,7 +4,13 @@
 Usage:
   pdd_approve.py approve <crate> --review R1|R2|R3 --approver NAME --author NAME [--file F ...]
   pdd_approve.py status  <crate>
-  pdd_approve.py verify  <crate>
+  pdd_approve.py verify  <crate> [--allow-simulated]
+
+Add --simulated to `approve` to record a stand-in approval for a demo or a
+test of the workflow (for example an agent driving an example end to end).
+A simulated record is marked as such, locks files the same way, and is never
+evidence: `verify` fails on it unless given --allow-simulated, and `status`
+labels it SIMULATED.
 
 `approve` is for people. It records, in <crate>/approvals.json, who approved
 which files at which review, with each file's SHA-256. Recorded files are
@@ -12,13 +18,19 @@ locked: agent hooks refuse edits to them, and `verify` fails if any of them
 has changed since its latest approval. Default files per review:
 
   R1  intent.md       (high-level requirements)
-  R2  src/spec.rs     (formal spec)
+  R2  src/spec.rs     (formal spec) and open-pdd.toml (contract bindings)
   R3  trusted.md      (trusted-boundary register)
 
-`verify` is the stand-in for the spec-lock gate until the open-pdd CLI
-provides it (see docs/cli.md). It fails (exit 1) if any locked file is
-missing or differs from its approved hash, or if an approval record names
-the same person as author and approver.
+These review records sit beside the open-pdd CLI's own lock file
+(pdd.lock, written by `open-pdd lock`, checked by the `spec-lock` gate; see
+docs/cli.md). The CLI locks the approved set once, after R2 and R3; this
+records who approved what at each review, and locks `intent.md` at R1 so
+requirements cannot drift while they are formalised. After R3, the approver
+also runs `open-pdd --config <crate> lock`.
+
+`verify` fails (exit 1) if any recorded file is missing or differs from its
+approved hash, or if an approval record names the same person as author and
+approver.
 
 This is a convenience, not access control. A person (or an agent) with write
 access to the repository can edit approvals.json; protect it with code owners
@@ -35,7 +47,7 @@ import os
 import pathlib
 import sys
 
-DEFAULT_FILES = {"R1": ["intent.md"], "R2": ["src/spec.rs"], "R3": ["trusted.md"]}
+DEFAULT_FILES = {"R1": ["intent.md"], "R2": ["src/spec.rs", "open-pdd.toml"], "R3": ["trusted.md"]}
 AGENT_ENV = ("CLAUDECODE", "OPENCODE", "OPENCODE_BIN_PATH", "AI_AGENT")
 LOCK_NAME = "approvals.json"
 
@@ -57,13 +69,13 @@ def locked_files(data: dict) -> dict[str, dict]:
     for rec in data.get("approvals", []):
         for f, h in rec.get("files", {}).items():
             latest[f] = {"sha256": h, "review": rec.get("review"), "approver": rec.get("approver"),
-                         "date": rec.get("date")}
+                         "date": rec.get("date"), "simulated": bool(rec.get("simulated"))}
     return latest
 
 
 def cmd_approve(args) -> int:
     agent_vars = [v for v in AGENT_ENV if os.environ.get(v)]
-    if agent_vars:
+    if agent_vars and not args.simulated:
         print(f"Refusing: this looks like a coding-agent session ({', '.join(agent_vars)} set). "
               "Approvals are recorded by people, from their own shell.", file=sys.stderr)
         return 2
@@ -81,21 +93,32 @@ def cmd_approve(args) -> int:
             return 2
         hashes[f] = sha256(p)
     data = load(crate)
-    data["approvals"].append({
+    record = {
         "review": args.review,
         "approver": args.approver,
         "author": args.author,
         "date": datetime.date.today().isoformat(),
         "files": hashes,
-    })
+    }
+    if args.simulated:
+        record["simulated"] = True
+        record["note"] = "Stand-in approval for a demo or workflow test. Not a review and not evidence."
+    data["approvals"].append(record)
     (crate / LOCK_NAME).write_text(json.dumps(data, indent=2) + "\n")
-    print(f"Recorded {args.review} approval by {args.approver}; locked: {', '.join(files)}")
+    kind = "SIMULATED approval" if args.simulated else "approval"
+    print(f"Recorded {args.review} {kind} by {args.approver}; locked: {', '.join(files)}")
+    if args.review == "R3":
+        print(f"Next, as approver: open-pdd --config {args.crate} lock")
     return 0
 
 
-def check(crate: pathlib.Path) -> tuple[list[str], list[str]]:
+def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str], list[str]]:
     data = load(crate)
     lines, errors = [], []
+    sims = sorted({r.get("review") for r in data.get("approvals", []) if r.get("simulated")})
+    if sims and not allow_simulated:
+        errors.append(f"simulated approvals ({', '.join(sims)}) are not evidence; a person must review and "
+                      "approve (or pass --allow-simulated for a demo)")
     for rec in data.get("approvals", []):
         if str(rec.get("approver", "")).strip().lower() == str(rec.get("author", "")).strip().lower():
             errors.append(f"{rec.get('review')}: approver and author are the same person")
@@ -110,7 +133,8 @@ def check(crate: pathlib.Path) -> tuple[list[str], list[str]]:
                           "and re-review")
         else:
             state = "unchanged"
-        lines.append(f"{rec['review']}  {f}  approved by {rec['approver']} on {rec['date']}  "
+        sim = "  SIMULATED (not a review)" if rec["simulated"] else ""
+        lines.append(f"{rec['review']}  {f}  approved by {rec['approver']} on {rec['date']}{sim}  "
                      f"sha256 {rec['sha256'][:12]}  {state}")
     for review, files in DEFAULT_FILES.items():
         for f in files:
@@ -120,7 +144,7 @@ def check(crate: pathlib.Path) -> tuple[list[str], list[str]]:
 
 
 def cmd_status(args) -> int:
-    lines, errors = check(pathlib.Path(args.crate))
+    lines, errors = check(pathlib.Path(args.crate), allow_simulated=True)
     print("\n".join(lines))
     for e in errors:
         print(f"PROBLEM: {e}")
@@ -128,7 +152,7 @@ def cmd_status(args) -> int:
 
 
 def cmd_verify(args) -> int:
-    lines, errors = check(pathlib.Path(args.crate))
+    lines, errors = check(pathlib.Path(args.crate), allow_simulated=args.allow_simulated)
     if errors:
         print("Approvals check FAILED:")
         for e in errors:
@@ -148,9 +172,12 @@ def main() -> int:
     a.add_argument("--approver", required=True)
     a.add_argument("--author", required=True)
     a.add_argument("--file", action="append")
-    for name in ("status", "verify"):
-        s = sub.add_parser(name)
-        s.add_argument("crate")
+    a.add_argument("--simulated", action="store_true")
+    s = sub.add_parser("status")
+    s.add_argument("crate")
+    v = sub.add_parser("verify")
+    v.add_argument("crate")
+    v.add_argument("--allow-simulated", action="store_true")
     args = ap.parse_args()
     return {"approve": cmd_approve, "status": cmd_status, "verify": cmd_verify}[args.cmd](args)
 

@@ -16,10 +16,10 @@ Use this whenever a locked file would have to change, a hook blocked an edit, or
 
 1. Pick the next free number in `<crate>/change-requests/` (`CR-001.md`, `CR-002.md`, ...).
 2. Write it following `agents/workflow/templates/change-request.md`:
-   - **What is affected:** file, requirement IDs, clause or `CONTRACT` line, TCB entry.
+   - **What is affected:** file, requirement IDs, clause or `[[contract]]` entry, TCB entry.
    - **Why:** the evidence. For a clause you believe is false, give a concrete input and the result the spec demands versus the result that makes sense. For a proof that will not go through, show the Verus error as printed and what you tried.
    - **Proposed change:** the exact new wording or formal text, as a diff where possible.
-   - **Impact:** which reviews must be repeated (R1 for `intent.md`, R2 for `spec.rs` and every clause tracing to a changed requirement, R3 for `trusted.md`), and which code, tests and mutants follow.
+   - **Impact:** which reviews must be repeated (R1 for `intent.md`, R2 for `spec.rs` and `open-pdd.toml` and every clause tracing to a changed requirement, R3 for `trusted.md`, then a new `open-pdd lock`), and which code, tests and mutants follow.
    - **Status:** `open`. Leave the decision fields empty.
 3. Do not make the change. Do not edit any locked file, and do not start work that depends on the change being accepted.
 

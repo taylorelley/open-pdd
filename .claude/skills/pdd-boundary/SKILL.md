@@ -31,6 +31,8 @@ Arguments: `$ARGUMENTS` (the crate directory).
 
 Tell the person the register is drafted and list each entry with its risk. The next step is **review R3**: a person other than the author confirms each assumption is reasonable and its covering check is adequate (sign-off is not itself verification). They fill in the sign-off lines themselves and run
 `python3 agents/tools/pdd_approve.py approve <crate> --review R3 --approver "<name>" --author "<who directed the agent>"`
-which locks `trusted.md`. Then run `/pdd-prove <crate>`.
+which locks `trusted.md`, and then writes the CLI lock file with
+`open-pdd --config <crate> lock`
+so the `spec-lock` gate protects the approved set. Then run `/pdd-prove <crate>`.
 
-You must not fill in sign-offs or run the approve command yourself.
+You must not fill in sign-offs, run the approve command or run `open-pdd lock` yourself.

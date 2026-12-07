@@ -1,9 +1,9 @@
 //! Formal specification for <crate> (review R2 approves this file, then it is locked).
 //!
 //! Every spec function and clause has a plain-English comment and the
-//! requirement ID from `intent.md` it formalises. The `CONTRACT` lines are
-//! the contracts the implementation in `verified.rs` must use, word for word;
-//! `pdd_spec.py binding` checks this.
+//! requirement ID from `intent.md` it formalises. The `[[contract]]` entries in
+//! `open-pdd.toml` bind each public function in `verified.rs` to predicates
+//! defined here; the `contract` gate checks the code states exactly those.
 //!
 //! No implementation lives here.
 
@@ -25,11 +25,10 @@ pub open spec fn spec_f(a: u16) -> Option<u16> {
 }
 
 /// [XXX-01] Postcondition of `f`: the result is exactly what the spec says.
-pub open spec fn post_f(a: u16, r: Option<u16>) -> bool {
+/// Bound in open-pdd.toml: `ensures = ["f_post(a, r)"]`.
+pub open spec fn f_post(a: u16, r: Option<u16>) -> bool {
     r == spec_f(a)
 }
-
-// CONTRACT: fn f(a: u16) -> (r: Option<u16>) ensures post_f(a, r)
 
 // ---------------------------------------------------------------------------
 // Spec examples (written from the requirements, not from any code)
@@ -56,9 +55,9 @@ proof fn example_xxx01_above_limit()
 /// [XXX-01] `f` can always return something its postcondition allows.
 proof fn sat_f(a: u16)
     ensures
-        exists|r: Option<u16>| post_f(a, r),
+        exists|r: Option<u16>| f_post(a, r),
 {
-    assert(post_f(a, spec_f(a)));
+    assert(f_post(a, spec_f(a)));
 }
 
 } // verus!

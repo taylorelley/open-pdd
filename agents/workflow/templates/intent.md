@@ -14,16 +14,20 @@ Assurance level: <from the applicant's safety assessment; open-pdd does not assi
 
 ## 2. Requirements
 
-Each requirement has an ID. Spec clauses, tests and `receipt.md` cite these IDs, and the evidence gate checks the links.
+Each requirement has an ID and one evidence label. Spec clauses, tests and the receipt cite these IDs, and the `trace` gate checks the links.
 
 ### XXX-01
 <Structured English: input or trigger, condition, response, abnormal cases. Numbers with units.>
 Traces to: INT-01.
 
+Evidence: proved
+
 ### XXX-02
 <...>
 Derived: yes. <Why this was decided, since the person did not say it. Goes back to the safety assessment.>
 Traces to: INT-01.
+
+Evidence: tested
 
 ## 3. Spec landscape
 

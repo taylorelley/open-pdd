@@ -46,11 +46,9 @@ SPEC_RS = textwrap.dedent("""\
     }
 
     /// [DEM-01] Postcondition of `double`.
-    pub open spec fn post_double(a: u16, r: Option<u16>) -> bool {
+    pub open spec fn double_post(a: u16, r: Option<u16>) -> bool {
         r == spec_double(a)
     }
-
-    // CONTRACT: fn double(a: u16) -> (r: Option<u16>) ensures post_double(a, r)
 
     /// [DEM-01] Example: 100 doubles to 200.
     proof fn example_dem01_limit()
@@ -60,30 +58,23 @@ SPEC_RS = textwrap.dedent("""\
 
     /// [DEM-01] Satisfiability of `double`.
     proof fn sat_double(a: u16)
-        ensures exists|r: Option<u16>| post_double(a, r),
+        ensures exists|r: Option<u16>| double_post(a, r),
     {
-        assert(post_double(a, spec_double(a)));
+        assert(double_post(a, spec_double(a)));
     }
 
     } // verus!
     """)
 
-VERIFIED_RS = textwrap.dedent("""\
-    use vstd::prelude::*;
-    use crate::spec;
+CONFIG = textwrap.dedent("""\
+    [project]
+    name = "demo"
+    package = "demo"
 
-    verus! {
-
-    // [DEM-01] Double small numbers.
-    pub fn double(a: u16) -> (r: Option<u16>)
-        ensures
-            // [DEM-01] Exactly the spec.
-            spec::post_double(a, r),
-    {
-        if a <= 100 { Some(a * 2) } else { None }
-    }
-
-    } // verus!
+    [[contract]]
+    fn = "double"
+    req = "DEM-01"
+    ensures = ["double_post(a, r)"]
     """)
 
 
@@ -103,7 +94,7 @@ class Base(unittest.TestCase):
         (self.crate / "src").mkdir(parents=True)
         (self.crate / "intent.md").write_text(INTENT)
         (self.crate / "src" / "spec.rs").write_text(SPEC_RS)
-        (self.crate / "src" / "verified.rs").write_text(VERIFIED_RS)
+        (self.crate / "open-pdd.toml").write_text(CONFIG)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -144,6 +135,14 @@ class GuardTests(Base):
         add_pending = {"filePath": "examples/demo/intent.md", "content": INTENT + "| Extra | Role | _pending_ | |\n"}
         self.assertEqual(self.guard("write", add_pending).returncode, 0)
 
+    def test_cli_lock_file_protects_listed_files(self):
+        (self.crate / "pdd.lock").write_text("# header\nabc123  src/spec.rs\n")
+        r = self.guard("write", {"filePath": "examples/demo/src/spec.rs", "content": "x"})
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(self.guard("write", {"filePath": "examples/demo/pdd.lock", "content": "x"}).returncode, 2)
+        r = self.guard("bash", {"command": "cargo run -q -p open-pdd -- --config examples/demo lock"})
+        self.assertEqual(r.returncode, 2)
+
     def test_shell_routes_refused(self):
         self.approve("R2")
         for cmd in ("echo x > examples/demo/src/spec.rs",
@@ -168,6 +167,18 @@ class GuardTests(Base):
 
 
 class ApproveTests(Base):
+    def test_simulated_approval_is_marked_and_not_evidence(self):
+        r = run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", "R1", "--simulated",
+                 "--approver", "Stand-in reviewer", "--author", "Driver"], self.root, env={"CLAUDECODE": "1"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(json.loads((self.crate / "approvals.json").read_text())["approvals"][0]["simulated"])
+        st = run([sys.executable, str(APPROVE), "status", "examples/demo"], self.root)
+        self.assertIn("SIMULATED", st.stdout)
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 1)
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo", "--allow-simulated"], self.root)
+        self.assertEqual(v.returncode, 0, v.stdout)
+
     def test_refuses_inside_agent_session(self):
         r = run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", "R1",
                  "--approver", "R", "--author", "A"], self.root, env={"CLAUDECODE": "1"})
@@ -204,19 +215,19 @@ class SpecTests(Base):
     def test_formal_view_has_no_comments(self):
         out = self.spec("formal").stdout
         self.assertNotIn("twice the input", out)
-        self.assertIn("fn double(a: u16) -> (r: Option<u16>)", out)
+        self.assertIn("ensures double_post(a, r)", out)
 
-    def test_binding_passes_and_catches_weakening(self):
-        self.assertEqual(self.spec("binding").returncode, 0)
-        weak = VERIFIED_RS.replace("spec::post_double(a, r),", "spec::post_double(a, r),\n            a < 50,")
-        (self.crate / "src" / "verified.rs").write_text(weak)
-        self.assertEqual(self.spec("binding").returncode, 1)
-        pre = VERIFIED_RS.replace("    ensures", "    requires\n            a < 50,\n    ensures")
-        (self.crate / "src" / "verified.rs").write_text(pre)
-        self.assertEqual(self.spec("binding").returncode, 1)
-        extra = VERIFIED_RS + "\nverus! {\npub fn extra() {}\n}\n"
-        (self.crate / "src" / "verified.rs").write_text(extra)
-        self.assertEqual(self.spec("binding").returncode, 1)
+    def test_contract_must_call_a_spec_fn(self):
+        (self.crate / "open-pdd.toml").write_text(CONFIG.replace("double_post(a, r)", "a < 50"))
+        r = self.spec("check")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("must be one call to a spec fn", r.stdout)
+
+    def test_contract_needs_satisfiability_lemma(self):
+        (self.crate / "src" / "spec.rs").write_text(SPEC_RS.replace("sat_double", "sat_other"))
+        r = self.spec("check")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("sat_double", r.stdout)
 
 
 if __name__ == "__main__":

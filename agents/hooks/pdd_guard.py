@@ -14,12 +14,14 @@ Exit 0 allows the call. Exit 2 refuses it, with the reason on stderr for the
 agent to read.
 
 What it refuses:
-  * writing a file listed in any crate's approvals.json (locked at R1/R2/R3);
+  * writing a file listed in any crate's approvals.json (locked at R1/R2/R3)
+    or in its pdd.lock (the open-pdd CLI's lock file, see docs/cli.md);
   * writing a file matching a `protected` pattern in pdd-agent.json
     (defaults below), which always includes approvals.json and the config;
   * changing a filled-in sign-off or decision line in a sign-off file, or
     filling one in (agents may add new `_pending_` lines);
-  * shell commands that run `pdd_approve.py approve`, skip git hooks, force
+  * shell commands that run `pdd_approve.py approve` or `open-pdd lock`
+    (simulated approvals excepted: they are never evidence), skip git hooks, force
     push, or write to a locked or protected path with a common write command.
 
 This is an early warning, not the enforcement. The CI gates (approvals,
@@ -39,6 +41,7 @@ import sys
 DEFAULT_CONFIG = {
     "protected": [
         "**/approvals.json",
+        "**/pdd.lock",
         "pdd-agent.json",
         "AGENTS.md",
         "CLAUDE.md",
@@ -58,7 +61,7 @@ DEFAULT_CONFIG = {
     ],
     "signoff_files": ["**/intent.md", "**/trusted.md", "**/change-requests/*.md"],
 }
-ALWAYS_PROTECTED = ["**/approvals.json", "pdd-agent.json"]
+ALWAYS_PROTECTED = ["**/approvals.json", "**/pdd.lock", "pdd-agent.json"]
 SIGNOFF_HEADING = re.compile(r"^#+\s.*\b(sign-?off|decision|approval)", re.I)
 WRITE_CMD = re.compile(
     r"(^|[\s;&|(])(>>?|tee|sed\s+(-[a-zA-Z]*i|--in-place)|perl\s+-[a-zA-Z]*i|mv|cp|rm|truncate|dd|install|ln|chmod|"
@@ -129,6 +132,16 @@ def locked_paths(root: pathlib.Path) -> dict[str, str]:
         dirnames[:] = [d for d in dirnames if d not in ("target", ".git", "node_modules", ".verus")]
         if "approvals.json" in filenames:
             found.append(pathlib.Path(dirpath) / "approvals.json")
+        if "pdd.lock" in filenames:
+            crate = pathlib.Path(dirpath)
+            for line in (crate / "pdd.lock").read_text().splitlines():
+                parts = line.split(None, 1)
+                if len(parts) == 2 and not line.lstrip().startswith("#"):
+                    p = pathlib.Path(os.path.normpath(crate / parts[1].strip()))
+                    try:
+                        out[p.relative_to(root).as_posix()] = "pdd.lock"
+                    except ValueError:
+                        pass
     for lock in found:
         try:
             data = json.loads(lock.read_text())
@@ -212,8 +225,10 @@ def check_write(tool: str, args: dict, path: str, cwd: pathlib.Path, root: pathl
 
 
 def check_bash(command: str, cwd: pathlib.Path, root: pathlib.Path, cfg: dict) -> None:
-    if re.search(r"pdd_approve\.py\b[^|;&]*\bapprove\b", command):
+    if re.search(r"pdd_approve\.py\b[^|;&]*\bapprove\b", command) and "--simulated" not in command:
         deny("recording an approval is for people, not agents.")
+    if re.search(r"\bopen-pdd\b[^|;&]*\slock\b", command):
+        deny("writing the lock file (open-pdd lock) is the approver's action, not an agent's.")
     if re.search(r"\bgit\b[^|;&]*\s--no-verify\b", command):
         deny("skipping git hooks is not allowed.")
     if re.search(r"\bgit\s+push\b[^|;&]*\s(--force\b|--force-with-lease\b|-f\b)", command):

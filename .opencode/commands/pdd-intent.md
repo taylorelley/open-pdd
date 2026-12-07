@@ -10,7 +10,7 @@ Arguments: `$ARGUMENTS`. The first word is the crate directory (for example `exa
 
 ## What to produce
 
-`<crate>/intent.md`, following `agents/workflow/templates/intent.md`. If the crate does not exist yet, create the directory, a `Cargo.toml` following `agents/workflow/templates/Cargo.toml` and an empty `src/` and `tests/`, and add the crate to the workspace `members` in the root `Cargo.toml`. Do not change any other line of the root `Cargo.toml`.
+`<crate>/intent.md`, following `agents/workflow/templates/intent.md`. If the crate does not exist yet, create the directory, a `Cargo.toml` following `agents/workflow/templates/Cargo.toml`, a `src/lib.rs` holding only a one-line `//!` doc comment (so the workspace still builds) and an empty `tests/`, and add the crate to the workspace `members` in the root `Cargo.toml`. Do not change any other line of the root `Cargo.toml`.
 
 If `intent.md` is listed in `approvals.json`, it is locked: stop and use `/pdd-change-request` instead.
 
@@ -24,10 +24,11 @@ If `intent.md` is listed in `approvals.json`, it is locked: stop and use `/pdd-c
    - about behaviour, not implementation.
 4. **Mark derived requirements.** Anything you had to decide that the person did not say (a limit, a rounding rule, rejecting zero) gets its own ID with `Derived: yes` and a sentence on why. DO-278A expects derived requirements to go back to the safety assessment **[verify clause]**, so they must be easy to find.
 5. **Cover abnormal input.** For every input, say what happens when it is out of range or malformed. A requirement that only covers the happy path fails review R1.
-6. **Draft the spec landscape** (section 3 of the template): for each requirement, the planned evidence label and why.
+6. **Give every requirement its evidence label** on its own line, `Evidence: proved`, `Evidence: tested` or `Evidence: assumed` (the `trace` gate reads it), and summarise the plan in the spec landscape (section 3 of the template):
    - **proved**: pure, synchronous logic over integers, bytes, sequences or small state. This should be most of the core.
    - **tested**: text handling, floating point, I/O, time, anything Verus does not model well. This code goes in the trusted shell.
-   - Anything the core relies on but cannot check (library, platform, clock) is noted here as an assumption; each becomes a TCB entry at stage 3, and the requirement it serves still needs a *proved* or *tested* label.
+   - **assumed**: only where neither is possible (a property of a library, the platform or a clock). It becomes a trusted-register entry at stage 3 with its own check. Use it sparingly and say why.
+   List any other assumption the core relies on; each becomes a register entry at stage 3.
 7. **Leave the sign-off table pending.** Never fill in names or dates.
 
 ## Finish

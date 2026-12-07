@@ -24,7 +24,9 @@ Name every test after the requirement it covers (`tlc03_rejects_qnh_below_range`
 
 Write `<crate>/mutants.json` following `{{WORKFLOW}}/templates/mutants.json`: at least one planted bug per `ensures` clause of every public function, each a single textual change to `src/verified.rs` only. Good mutants are the bugs a person would plausibly write: off-by-one at each limit, wrong comparison, swapped branch, dropped case, wrong constant, wrong rounding direction. Each `from` string must occur exactly once in the file.
 
-Run the mutation gate if Verus is available (`python3 {{TOOLS}}/pdd_gates.py <crate> mutants`). Every mutant must be rejected by Verus. A surviving mutant means the spec is too weak to notice that bug: **do not delete the mutant**. Raise a change request against the clause.
+The template `open-pdd.toml` already names `mutants.json` under `[mutate]`. Mutants are reviewed with the receipt; once accepted, the approver adds `mutants.json` to `[lock] files` and re-runs `open-pdd lock`.
+
+Run the mutation gate if Verus is available (`python3 {{TOOLS}}/pdd_gates.py <crate> mutate`). Every mutant must be rejected by Verus. A surviving mutant means the spec is too weak to notice that bug: **do not delete the mutant**. Raise a change request against the clause.
 
 ## Finish
 

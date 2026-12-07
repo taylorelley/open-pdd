@@ -1,6 +1,7 @@
 {
   "protected": [
     "**/approvals.json",
+    "**/pdd.lock",
     "pdd-agent.json",
     "AGENTS.md",
     "CLAUDE.md",
@@ -18,5 +19,9 @@
     ".opencode/commands/pdd-*",
     ".opencode/agents/pdd-*"
   ],
-  "signoff_files": ["**/intent.md", "**/trusted.md", "**/change-requests/*.md"]
+  "signoff_files": [
+    "**/intent.md",
+    "**/trusted.md",
+    "**/change-requests/*.md"
+  ]
 }
