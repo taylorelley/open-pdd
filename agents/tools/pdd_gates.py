@@ -109,8 +109,8 @@ def main() -> int:
                 continue
             cmd = [py, str(HERE / "pdd_spec.py"), "check", rel]
         elif gate == "approvals":
-            if not have["approvals.json"]:
-                skip(gate, "no approvals recorded yet")
+            if not have["approvals.json"] and not have["src/spec.rs"]:
+                skip(gate, "no approvals needed yet (stage 1)")
                 continue
             cmd = [py, str(HERE / "pdd_approve.py"), "verify", rel]
             if ALLOW_SIMULATED in flags:

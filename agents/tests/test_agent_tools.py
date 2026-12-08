@@ -187,6 +187,20 @@ class ApproveTests(Base):
     def test_refuses_self_approval(self):
         self.assertEqual(self.approve("R1", approver="Sam", author="sam").returncode, 2)
 
+    def test_verify_fails_when_a_required_review_is_missing(self):
+        # spec.rs exists, so R1 is required; verified.rs is absent, so R2 and R3 are not yet.
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 1)
+        self.assertIn("no R1 approval recorded", v.stdout)
+        self.approve("R1")
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 0, v.stdout)
+        (self.crate / "src" / "verified.rs").write_text("// code\n")
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 1)
+        self.assertIn("no R2 approval recorded", v.stdout)
+        self.assertIn("no R3 approval recorded", v.stdout)
+
     def test_verify_detects_change(self):
         self.approve("R1")
         v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)

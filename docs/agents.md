@@ -100,6 +100,7 @@ This is the design working as intended: hooks are an early warning that an envir
 - The agent abridged the formal view it gave the back-translator; the step now says to pass it unchanged.
 - Stage 1 now creates a stub `src/lib.rs`, because an empty crate breaks the workspace build.
 - Spec checks found that the first example (flight-plan-validator) has no `example_` proofs or satisfiability lemmas; it predates stage 2a.
+- The approvals check fails once a crate is past a review with no record of it (R1 once `src/spec.rs` exists, R2 once `trusted.md` or `src/verified.rs` exists, R3 once `src/verified.rs` exists). The first example has no review records yet, so it fails this check; its CI does not run it.
 
 ### Not tested
 

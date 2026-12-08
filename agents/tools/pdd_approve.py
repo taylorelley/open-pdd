@@ -48,6 +48,8 @@ import pathlib
 import sys
 
 DEFAULT_FILES = {"R1": ["intent.md"], "R2": ["src/spec.rs", "open-pdd.toml"], "R3": ["trusted.md"]}
+# A review must be recorded once any artefact of a later stage exists.
+REQUIRED_BY = {"R1": ["src/spec.rs"], "R2": ["trusted.md", "src/verified.rs"], "R3": ["src/verified.rs"]}
 AGENT_ENV = ("CLAUDECODE", "OPENCODE", "OPENCODE_BIN_PATH", "AI_AGENT")
 LOCK_NAME = "approvals.json"
 
@@ -150,6 +152,13 @@ def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str]
         for f in files:
             if f not in locked_files(data):
                 lines.append(f"{review}  {f}  not approved")
+    latest = locked_files(data)
+    for review, needed_by in REQUIRED_BY.items():
+        if any((crate / later).exists() for later in needed_by):
+            for f in DEFAULT_FILES[review]:
+                if f not in latest:
+                    errors.append(f"{f}: no {review} approval recorded, but the crate has moved past "
+                                  f"{review} ({', '.join(x for x in needed_by if (crate / x).exists())} exists)")
     return lines, errors
 
 
