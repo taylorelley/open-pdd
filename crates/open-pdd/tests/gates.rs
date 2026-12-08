@@ -675,6 +675,16 @@ fn symlink_cycles_are_not_followed() {
     assert_eq!(code, 0, "{out}");
 }
 
+#[cfg(unix)]
+#[test]
+fn dangling_rs_symlink_is_an_error() {
+    let f = Fixture::new();
+    std::os::unix::fs::symlink(f.path("src/no-such-target.rs"), f.path("src/ghost.rs")).unwrap();
+    let (code, out) = f.check("trace");
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("ghost.rs"), "{out}");
+}
+
 #[test]
 fn unreadable_source_dir_is_an_error() {
     let f = Fixture::new();

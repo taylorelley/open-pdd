@@ -197,7 +197,8 @@ fn same(listed: &str, rel: &str) -> bool {
 
 /// All `.rs` files under a path (or the path itself), sorted. Any directory
 /// or entry that cannot be read is an error, so no gate sees a partial
-/// inventory. Directory symlinks are not followed (no cycles, no duplicates).
+/// inventory. Directory symlinks are not followed (no cycles, no duplicates);
+/// a `.rs` symlink must resolve to a readable file.
 pub fn rs_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     let err = |p: &Path, e: std::io::Error| format!("cannot read {}: {e}", p.display());
     let mut out = Vec::new();
@@ -213,8 +214,15 @@ pub fn rs_files(root: &Path) -> Result<Vec<PathBuf>, String> {
             let ty = e.file_type().map_err(|e| err(&p, e))?;
             if ty.is_dir() {
                 stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "rs") && (ty.is_file() || p.is_file()) {
-                out.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                // A symlinked `.rs` entry must resolve: an unreadable or
+                // dangling target is an error, not a silent omission.
+                let is_file = ty.is_file()
+                    || (ty.is_symlink()
+                        && std::fs::metadata(&p).map_err(|e| err(&p, e))?.is_file());
+                if is_file {
+                    out.push(p);
+                }
             }
         }
     }
