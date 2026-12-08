@@ -368,6 +368,36 @@ pub fn normalise_clause(s: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+        // Raw strings (r"..", r#".."#, br#".."#): copy through to the closing
+        // quote followed by the same number of hashes.
+        if c == 'r'
+            && (i == 0
+                || !word(chars[i - 1])
+                || (chars[i - 1] == 'b' && (i < 2 || !word(chars[i - 2]))))
+        {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] == '#' {
+                j += 1;
+            }
+            if j < chars.len() && chars[j] == '"' {
+                let hashes = j - i - 1;
+                let mut k = j + 1;
+                let mut end = chars.len();
+                while k < chars.len() {
+                    if chars[k] == '"'
+                        && k + hashes < chars.len()
+                        && chars[k + 1..=k + hashes].iter().all(|&h| h == '#')
+                    {
+                        end = k + 1 + hashes;
+                        break;
+                    }
+                    k += 1;
+                }
+                out.extend(&chars[i..end]);
+                i = end;
+                continue;
+            }
+        }
         if c == '"' || c == '\'' {
             // Copy the literal through unchanged (a lifetime has no closing quote
             // on the same token, so only copy when one is found nearby).
@@ -561,6 +591,22 @@ pub(crate) fn internal() {}
         );
         assert_eq!(h[3].clauses("decreases"), ["n"]);
         assert!(!h[4].public);
+    }
+
+    #[test]
+    fn raw_strings_keep_their_contents() {
+        assert_ne!(
+            normalise_clause(r##"post(r#"a " : b"#, r)"##),
+            normalise_clause(r##"post(r#"a ":b"#, r)"##)
+        );
+        assert_eq!(
+            normalise_clause(r##"post( r#"a " : b"# , r )"##),
+            r##"post(r#"a " : b"#,r)"##
+        );
+        assert_ne!(
+            normalise_clause("post(x as u8, r)"),
+            normalise_clause("post(xasu8, r)")
+        );
     }
 
     #[test]
