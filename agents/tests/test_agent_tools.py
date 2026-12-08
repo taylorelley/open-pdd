@@ -326,16 +326,16 @@ class GateRunnerAndInstallerTests(Base):
     def test_direct_verify_and_test_use_configured_commands(self):
         sys.path.insert(0, str(AGENTS / "tools"))
         import pdd_gates
-        cmd, cwd = pdd_gates.direct_command(self.crate, "test", self.root)
+        cmd, cwd = pdd_gates.direct_command(self.crate, "test")
         self.assertEqual(cmd, ["cargo", "test", "-p", "demo"])
-        self.assertEqual(cwd, self.root)
+        self.assertEqual(cwd, self.crate.resolve())  # no workspace set: the crate directory, as in the CLI
         (self.crate / "open-pdd.toml").write_text(CONFIG.replace(
             'package = "demo"', 'package = "demo"\nworkspace = "../.."') +
             '\n[test]\ncommand = ["cargo", "test", "-p", "demo", "--features", "spec-support"]\n')
-        cmd, cwd = pdd_gates.direct_command(self.crate, "test", self.root)
+        cmd, cwd = pdd_gates.direct_command(self.crate, "test")
         self.assertEqual(cmd[-2:], ["--features", "spec-support"])
         self.assertEqual(cwd, self.root.resolve())
-        cmd, _ = pdd_gates.direct_command(self.crate, "verify", self.root)
+        cmd, _ = pdd_gates.direct_command(self.crate, "verify")
         self.assertEqual(cmd, ["cargo", "verus", "verify", "-p", "demo"])
 
     def test_installer_accepts_root_permission_shorthand(self):

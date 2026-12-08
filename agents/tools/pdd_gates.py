@@ -64,7 +64,7 @@ def find_cli(root: pathlib.Path) -> list[str] | None:
     return None
 
 
-def direct_command(crate: pathlib.Path, gate: str, root: pathlib.Path) -> tuple[list[str], pathlib.Path]:
+def direct_command(crate: pathlib.Path, gate: str) -> tuple[list[str], pathlib.Path]:
     """The `verify` or `test` command and its working directory, as the CLI would use them.
 
     Reads `[verify] command`, `[test] command` and `[project] workspace` from
@@ -76,8 +76,9 @@ def direct_command(crate: pathlib.Path, gate: str, root: pathlib.Path) -> tuple[
     pkg = project.get("package") or package_name(crate)
     default = ["cargo", "verus", "verify", "-p", pkg] if gate == "verify" else ["cargo", "test", "-p", pkg]
     cmd = cfg.get(gate, {}).get("command") or default
-    ws = project.get("workspace")
-    cwd = (crate / ws).resolve() if ws else root
+    # Like the CLI (crates/open-pdd/src/config.rs), `workspace` is relative to
+    # the crate directory and defaults to "." (the crate itself).
+    cwd = (crate / project.get("workspace", ".")).resolve()
     return [str(c) for c in cmd], cwd
 
 
@@ -162,7 +163,7 @@ def main() -> int:
             if gate in ("verify", "test") and not (have["trusted.md"] and have["src/verified.rs"]):
                 # The CLI loads the whole project (register and core included)
                 # before any gate, so before stage 4 run the tool directly.
-                cmd, cwd = direct_command(crate, gate, root)
+                cmd, cwd = direct_command(crate, gate)
                 code, out = run(cmd, cwd)
                 if gate == "verify" and code == 0 and not re.search(r"\b0 errors\b", out):
                     code = 1
