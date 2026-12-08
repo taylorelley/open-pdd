@@ -122,6 +122,12 @@ fn is_ident_byte(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
 }
 
+/// The identifiers in a piece of code.
+pub fn words(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+}
+
 /// 1-based line number of a byte offset.
 pub fn line_of(text: &str, offset: usize) -> usize {
     text[..offset.min(text.len())]
@@ -197,7 +203,8 @@ pub fn fn_headers(code: &str) -> Vec<FnHeader> {
         let prefix = &code[start..whole.start()];
         let mut public = false;
         let mut kind = FnKind::Exec;
-        for w in word_re().find_iter(prefix) {
+        let prefix = strip_attrs_and_literals(prefix);
+        for w in word_re().find_iter(&prefix) {
             let t = w.as_str();
             if t == "pub" {
                 public = true;
@@ -350,9 +357,91 @@ pub fn split_top_level(s: &str) -> Vec<String> {
     out
 }
 
-/// A clause with all whitespace removed, for comparison.
+/// A clause in canonical form, for comparison: whitespace inside string and
+/// character literals is kept; elsewhere a run of whitespace is dropped
+/// unless it separates two word characters (so `x as u8` never equals
+/// `xasu8`), where it becomes one space.
 pub fn normalise_clause(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).collect()
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let chars: Vec<char> = s.trim().chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' || c == '\'' {
+            // Copy the literal through unchanged (a lifetime has no closing quote
+            // on the same token, so only copy when one is found nearby).
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] != c {
+                if chars[j] == '\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            if c == '"' || j <= i + 3 {
+                let end = (j + 1).min(chars.len());
+                out.extend(&chars[i..end]);
+                i = end;
+                continue;
+            }
+        }
+        if c.is_whitespace() {
+            let mut j = i;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            let before = out.chars().last();
+            let after = chars.get(j).copied();
+            if let (Some(b), Some(a)) = (before, after) {
+                if word(b) && word(a) {
+                    out.push(' ');
+                }
+            }
+            i = j;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// Remove attributes (`#[...]`, `#![...]`) and string literals from item
+/// modifiers, so words inside them are not read as `spec` or `proof`.
+fn strip_attrs_and_literals(prefix: &str) -> String {
+    let b = prefix.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'#' {
+            let mut j = i + 1;
+            if j < b.len() && b[j] == b'!' {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b'[' {
+                if let Some(close) = matching(b, j) {
+                    out.push(' ');
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        if b[i] == b'"' {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != b'"' {
+                if b[j] == b'\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            out.push(' ');
+            i = j + 1;
+            continue;
+        }
+        out.push(b[i] as char);
+        i += 1;
+    }
+    out
 }
 
 /// If the clause is exactly one call `path::name(args)`, return `name`.

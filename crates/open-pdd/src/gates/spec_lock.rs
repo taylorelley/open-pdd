@@ -67,6 +67,7 @@ pub fn run(l: &Loaded, baseline: Option<&str>) -> GateResult {
     let lock_rel = cfg.lock.file.as_str();
     let conf = l.config_rel();
     let locked = |name: &str| {
+        let name = name.trim_start_matches("./");
         cfg.lock
             .files
             .iter()

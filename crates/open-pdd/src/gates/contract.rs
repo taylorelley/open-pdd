@@ -4,8 +4,15 @@
 use crate::project::{Project, Role};
 use crate::report::{Findings, GateResult};
 use crate::rust::{self, FnKind};
+use regex::Regex;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+fn use_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\buse\s[^;]*;").unwrap())
+}
 
 pub fn run(p: &Project) -> GateResult {
     let mut f = Findings::default();
@@ -46,6 +53,29 @@ pub fn run(p: &Project) -> GateResult {
                         h.name
                     ),
                 );
+            } else if h.kind == FnKind::Spec {
+                f.error(
+                    format!("{}:{}", s.rel, h.line),
+                    format!(
+                        "defines spec fn '{}' outside the locked spec files; spec functions belong in a spec file",
+                        h.name
+                    ),
+                );
+            }
+        }
+        // An explicit import (or `use ... as`) of a locked name takes
+        // precedence over a glob import, so it could swap in another
+        // definition. Only glob imports of the spec module are allowed.
+        for m in use_re().find_iter(&s.code) {
+            for name in rust::words(m.as_str()) {
+                if spec_fns.contains(name) {
+                    f.error(
+                        format!("{}:{}", s.rel, rust::line_of(&s.code, m.start())),
+                        format!(
+                            "imports '{name}' by name; import the spec module with a glob (`use crate::spec::*;`) so locked names cannot be redirected"
+                        ),
+                    );
+                }
             }
         }
     }

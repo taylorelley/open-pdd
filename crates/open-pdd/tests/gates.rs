@@ -544,3 +544,141 @@ fn usage_errors_exit_2() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+// ---- review findings (second round) -------------------------------------
+
+#[test]
+fn contract_catches_import_alias_of_locked_name() {
+    let f = Fixture::new();
+    f.edit(
+        "src/verified.rs",
+        "pub use crate::spec::*;\n",
+        "pub use crate::spec::*;\nuse self::fake_post as emergency_post;\n",
+    );
+    f.edit(
+        "src/verified.rs",
+        "} // verus!",
+        "pub open spec fn fake_post(code: u16, r: bool) -> bool {\n    true\n}\n\n} // verus!",
+    );
+    let (code, out) = f.check("contract");
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("imports 'emergency_post' by name"), "{out}");
+    assert!(
+        out.contains("defines spec fn 'fake_post' outside the locked spec files"),
+        "{out}"
+    );
+}
+
+#[test]
+fn contract_not_fooled_by_spec_in_attribute() {
+    let f = Fixture::new();
+    f.edit(
+        "src/verified.rs",
+        "} // verus!",
+        "#[doc = \"spec\"]\npub fn unbound(b: u8) -> (r: bool)\n    ensures r,\n{\n    true\n}\n\n} // verus!",
+    );
+    assert_fails(
+        f.check("contract"),
+        "public core function 'unbound' has no [[contract]] binding",
+    );
+}
+
+#[test]
+fn contract_keeps_token_boundaries() {
+    let f = Fixture::new();
+    f.edit(
+        "open-pdd.toml",
+        "ensures = [\"emergency_post(code, r)\"]",
+        "ensures = [\"emergency_post(code as u16, r)\"]",
+    );
+    f.relock();
+    f.edit(
+        "src/verified.rs",
+        "        emergency_post(code, r),\n",
+        "        emergency_post(codeasu16, r),\n",
+    );
+    assert_fails(f.check("contract"), "is not in the bound contract");
+}
+
+#[test]
+fn file_cannot_be_both_spec_and_core() {
+    let f = Fixture::new();
+    f.edit(
+        "open-pdd.toml",
+        "core = [\"src/verified.rs\"]",
+        "core = [\"src/verified.rs\", \"src/spec.rs\"]",
+    );
+    let (code, out) = f.check("contract");
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("listed as both spec and core"), "{out}");
+}
+
+#[test]
+fn trace_catches_unknown_test_name() {
+    let f = Fixture::new();
+    f.edit(
+        "tests/shell.rs",
+        "fn shell_reports_emergency()",
+        "fn fpv99_reports_emergency()",
+    );
+    assert_fails(f.check("trace"), "cites [FPV-99]");
+}
+
+#[test]
+fn baseline_needs_spec_lock_gate() {
+    let f = Fixture::new();
+    let (code, out) = f.run(&["check", "--gate", "trace", "--baseline", "HEAD"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(
+        out.contains("--baseline applies only to the spec-lock gate"),
+        "{out}"
+    );
+}
+
+#[test]
+fn lock_paths_with_dot_slash() {
+    let f = Fixture::new();
+    f.edit(
+        "open-pdd.toml",
+        "    \"src/spec.rs\",\n    \"mutants.json\"",
+        "    \"./src/spec.rs\",\n    \"mutants.json\"",
+    );
+    f.edit(
+        "open-pdd.toml",
+        "spec = [\"src/spec.rs\"]",
+        "spec = [\"./src/spec.rs\"]",
+    );
+    f.relock();
+    let (code, out) = f.check("spec-lock");
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn trace_ignores_headings_in_code_fences() {
+    let f = Fixture::new();
+    f.edit(
+        "intent.md",
+        "no other code.\n\nEvidence: proved\n",
+        "no other code.\n\n```rust\n#[derive(Debug)]\n# not a heading\n```\n\nEvidence: proved\n",
+    );
+    f.relock();
+    let (code, out) = f.check("trace");
+    assert_eq!(code, 0, "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_cycles_are_not_followed() {
+    let f = Fixture::new();
+    std::os::unix::fs::symlink(f.path("src"), f.path("src/loop")).unwrap();
+    let (code, out) = f.run(&["check"]);
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn unreadable_source_dir_is_an_error() {
+    let f = Fixture::new();
+    f.edit("open-pdd.toml", "src = \"src\"", "src = \"no-such-dir\"");
+    let (code, _) = f.check("trace");
+    assert_eq!(code, 2);
+}

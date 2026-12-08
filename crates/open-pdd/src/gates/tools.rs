@@ -275,6 +275,18 @@ pub fn mutate(p: &Project) -> GateResult {
             return f.into_result("mutate", "not run", json!(null));
         }
     };
+    // The mutated file must be inside the copy, never the real tree.
+    if cfg_abs.strip_prefix(&ws_abs).is_err() {
+        f.error(
+            l.config_rel(),
+            format!(
+                "the config directory {} is not inside the workspace {}; mutation needs it there",
+                cfg_abs.display(),
+                ws_abs.display()
+            ),
+        );
+        return f.into_result("mutate", "not run", json!(null));
+    }
     let crate_rel = rel_path(&ws_abs, &cfg_abs);
     let work = std::env::temp_dir().join(format!("open-pdd-mutate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
@@ -283,6 +295,18 @@ pub fn mutate(p: &Project) -> GateResult {
         return f.into_result("mutate", "not run", json!(null));
     }
     let target: PathBuf = work.join(&crate_rel).join(&spec.file);
+    let inside = target
+        .parent()
+        .and_then(|d| d.canonicalize().ok())
+        .is_some_and(|d| d.starts_with(work.canonicalize().unwrap_or_else(|_| work.clone())));
+    if !inside {
+        let _ = std::fs::remove_dir_all(&work);
+        f.error(
+            mfile,
+            format!("{} does not resolve inside the workspace copy", spec.file),
+        );
+        return f.into_result("mutate", "not run", json!(null));
+    }
     let cmd = l.mutate_command();
 
     let mut results = Vec::new();
@@ -347,7 +371,7 @@ pub fn mutate(p: &Project) -> GateResult {
     let data = json!({"command": cmd, "mutants": results});
     save(
         l,
-        "mutate.json",
+        "mutate-mutants.json",
         &serde_json::to_string_pretty(&data["mutants"]).unwrap_or_default(),
     );
     f.into_result(
