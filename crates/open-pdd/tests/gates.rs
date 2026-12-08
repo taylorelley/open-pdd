@@ -685,6 +685,33 @@ fn dangling_rs_symlink_is_an_error() {
     assert!(out.contains("ghost.rs"), "{out}");
 }
 
+#[cfg(unix)]
+#[test]
+fn dangling_configured_tests_symlink_is_an_error() {
+    let f = Fixture::new();
+    f.edit(
+        "open-pdd.toml",
+        "tests = [\"tests\"]",
+        "tests = [\"tests\", \"ghost.rs\"]",
+    );
+    std::os::unix::fs::symlink(f.path("no-such-target.rs"), f.path("ghost.rs")).unwrap();
+    let (code, out) = f.check("trace");
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("ghost.rs"), "{out}");
+}
+
+#[test]
+fn absent_configured_tests_path_is_allowed() {
+    let f = Fixture::new();
+    f.edit(
+        "open-pdd.toml",
+        "tests = [\"tests\"]",
+        "tests = [\"tests\", \"no-such-dir\"]",
+    );
+    let (code, out) = f.check("trace");
+    assert_eq!(code, 0, "{out}");
+}
+
 #[test]
 fn unreadable_source_dir_is_an_error() {
     let f = Fixture::new();
@@ -704,6 +731,94 @@ fn trace_fence_closes_only_on_long_enough_marker() {
     f.relock();
     let (code, out) = f.check("trace");
     assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn trace_inline_code_line_is_not_a_fence() {
+    let f = Fixture::new();
+    f.edit("intent.md", "### FPV-02", "```inline```\n\n### FPV-02");
+    f.edit(
+        "intent.md",
+        "no other code.\n\nEvidence: proved\n",
+        "no other code.\n",
+    );
+    f.relock();
+    assert_fails(
+        f.check("trace"),
+        "FPV-02 has no 'Evidence: proved|tested|assumed' line",
+    );
+}
+
+#[test]
+fn trace_ignores_evidence_label_in_fence() {
+    let f = Fixture::new();
+    f.edit(
+        "intent.md",
+        "no other code.\n\nEvidence: proved\n",
+        "no other code.\n\n```text\nEvidence: tested\n```\n\nEvidence: proved\n",
+    );
+    f.relock();
+    let (code, out) = f.check("trace");
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn contract_catches_raw_identifier_function() {
+    let f = Fixture::new();
+    f.edit(
+        "src/verified.rs",
+        "} // verus!",
+        "pub fn r#match(b: u8) -> (r: bool)\n    ensures r,\n{\n    true\n}\n\n} // verus!",
+    );
+    assert_fails(
+        f.check("contract"),
+        "public core function 'match' has no [[contract]] binding",
+    );
+}
+
+#[test]
+fn contract_ignores_use_in_string_literal() {
+    let f = Fixture::new();
+    f.edit(
+        "src/verified.rs",
+        "pub use crate::spec::*;\n",
+        "pub use crate::spec::*;\n\npub const HELP: &str = \"use crate::shell::*; use x::emergency_post;\";\n",
+    );
+    let (code, out) = f.check("contract");
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn contract_catches_braced_use_alias() {
+    let f = Fixture::new();
+    f.edit(
+        "src/verified.rs",
+        "pub use crate::spec::*;\n",
+        "pub use crate::spec::*;\nuse{crate::spec::parse_ssr_post as emergency_post};\n",
+    );
+    let (code, out) = f.check("contract");
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("imports 'emergency_post' by name"), "{out}");
+}
+
+#[test]
+fn mutate_refuses_spec_file_by_another_spelling() {
+    let f = Fixture::new();
+    f.edit(
+        "mutants.json",
+        "\"file\": \"src/verified.rs\"",
+        "\"file\": \"./src/spec.rs\"",
+    );
+    std::fs::create_dir_all(f.path("pdd/results")).unwrap();
+    std::fs::write(
+        f.path("pdd/results/mutate-mutants.json"),
+        "[{\"id\": \"old\"}]",
+    )
+    .unwrap();
+    let (code, out) = f.check("mutate");
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("a spec file"), "{out}");
+    assert_eq!(f.read("pdd/results/mutate-mutants.json").trim(), "[]");
 }
 
 #[cfg(unix)]
@@ -732,6 +847,20 @@ fn contract_catches_attribute_with_brace() {
         "src/verified.rs",
         "} // verus!",
         "#[doc = \"{ proof\"]\npub fn unbound(b: u8) -> (r: bool)\n    ensures r,\n{\n    true\n}\n\n} // verus!",
+    );
+    assert_fails(
+        f.check("contract"),
+        "public core function 'unbound' has no [[contract]] binding",
+    );
+}
+
+#[test]
+fn contract_catches_attribute_with_raw_string() {
+    let f = Fixture::new();
+    f.edit(
+        "src/verified.rs",
+        "} // verus!",
+        "#[doc = r#\" \" ] \"#]\npub fn unbound(b: u8) -> (r: bool)\n    ensures r,\n{\n    true\n}\n\n} // verus!",
     );
     assert_fails(
         f.check("contract"),

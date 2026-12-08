@@ -208,14 +208,14 @@ Any other text in the entry is for people.
 - `status` is `pass` or `fail`, for the whole run and for each gate. Warnings do not fail a gate.
 - A gate may add a `data` object with counts (for example `verify` gives `results`, `verus_version`; `test` gives `passed`, `failed`; `mutate` gives `mutants`). Treat its fields as informative; they may grow.
 - `severity` is `error` or `warning`. `location` is a path relative to the config directory, optionally with `:line`, or empty.
-- Each gate also writes its own object, in the same shape, to `<results dir>/<gate>.json`. `verify` also writes `verify-output.txt`, `test` writes `test-output.txt` and `mutate` lists one entry per mutant (`id`, `req`, `what`, `status`: `caught`, `survived` or `invalid`) under `data.mutants` in `mutate.json`, and as a plain array in `mutate-mutants.json`.
+- Each gate also writes its own object, in the same shape, to `<results dir>/<gate>.json`. `verify` also writes `verify-output.txt`, `test` writes `test-output.txt` and `mutate` lists one entry per mutant (`id`, `req`, `what`, `status`: `caught`, `survived` or `invalid`) under `data.mutants` in `mutate.json`, and as a plain array in `mutate-mutants.json`. `mutate-mutants.json` is reset to `[]` at the start of every run, so if the gate stops early (for example on an invalid mutants file, when `mutate.json` has no `data` field) it holds no entries from an earlier run. If the reset itself cannot be written, the gate fails without running any mutant.
 
 Agent adapters should run `open-pdd check --json`, show failing findings to the developer with their locations, and never edit a locked file to make a gate pass. If `contract` or `spec-lock` fails, the right response is a change request, not a code change.
 
 ## 6. Limits of this version
 
 - `contract`, `trace` and `escape-hatch` read source text, not Verus's internal view of each function, as architecture.md asks for. They are conservative (they fail on anything they do not recognise), but a determined author could hide a clause with macros. Reading Verus's own output is planned.
-- `contract` rejects `spec fn` definitions outside the spec files and any `use` that names a locked spec function, so a locked name cannot be redirected. In core files the only glob imports allowed are the spec modules (for example `crate::spec::*`) and `vstd::prelude::*`. Names that come from macros or from dependencies other than `vstd` are not resolved.
+- `contract` rejects `spec fn` definitions outside the spec files and any `use` item (including `use{...}` and `use ... as`) that names a locked spec function, so a locked name cannot be redirected through an import the gate can read. Text inside string literals and attributes is ignored. In core files the only glob imports allowed are the spec modules (for example `crate::spec::*`) and `vstd::prelude::*`. Names that come from macros or from dependencies other than `vstd` are not resolved.
 - `contract` checks the clauses, not the function signature. A change to parameter types would show up as a compile or proof failure in the shell, not as a contract finding.
 - The lock protects files only if the lock file is itself protected (code owners, branch protection) and `--baseline` runs on pull requests.
 - No gate runs proofs with several solver seeds yet, and there is no `dataflow`, `kani` or `lint` gate.

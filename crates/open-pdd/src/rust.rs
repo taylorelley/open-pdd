@@ -180,7 +180,7 @@ const SPEC_KEYWORDS: &[&str] = &[
 
 fn fn_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap())
+    RE.get_or_init(|| Regex::new(r"\bfn\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)").unwrap())
 }
 
 fn word_re() -> &'static Regex {
@@ -360,9 +360,12 @@ pub fn split_top_level(s: &str) -> Vec<String> {
 /// A clause in canonical form, for comparison: whitespace inside string and
 /// character literals is kept; elsewhere a run of whitespace is dropped
 /// unless it separates two word characters (so `x as u8` never equals
-/// `xasu8`), where it becomes one space.
+/// `xasu8`) or two operator characters (so `x & &y` never equals `x && y`),
+/// where it becomes one space.
 pub fn normalise_clause(s: &str) -> String {
     let word = |c: char| c.is_alphanumeric() || c == '_';
+    // Characters that join into multi-character operators (`&&`, `..=`, `->`).
+    let op = |c: char| "!%&*+-./:<=>^|".contains(c);
     let chars: Vec<char> = s.trim().chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -423,7 +426,7 @@ pub fn normalise_clause(s: &str) -> String {
             let before = out.chars().last();
             let after = chars.get(j).copied();
             if let (Some(b), Some(a)) = (before, after) {
-                if word(b) && word(a) {
+                if (word(b) && word(a)) || (op(b) && op(a)) {
                     out.push(' ');
                 }
             }
@@ -439,7 +442,7 @@ pub fn normalise_clause(s: &str) -> String {
 /// Blank out attributes (`#[...]`, `#![...]`) and string literals, keeping
 /// byte offsets and newlines, so text inside them is never read as an item
 /// boundary or a `spec`/`proof`/`pub` modifier.
-fn mask_attrs_and_literals(code: &str) -> String {
+pub fn mask_attrs_and_literals(code: &str) -> String {
     let b = code.as_bytes();
     let mut out = b.to_vec();
     let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
@@ -464,8 +467,7 @@ fn mask_attrs_and_literals(code: &str) -> String {
                 }
             }
         }
-        if b[i] == b'"' {
-            let end = string_end(b, i);
+        if let Some(end) = literal_end(b, i) {
             blank(&mut out, i, end);
             i = end;
             continue;
@@ -489,14 +491,63 @@ fn string_end(b: &[u8], open: usize) -> usize {
     (j + 1).min(b.len())
 }
 
-/// Like `matching`, but brackets inside string literals do not count.
+/// If a string, raw string or character literal starts at `i`, the index
+/// just past it. Raw strings (`r"..."`, `r#"..."#`, `br#"..."#`) end only at a
+/// quote followed by the same number of hashes. A lifetime (`'a`) is not a
+/// literal.
+fn literal_end(b: &[u8], i: usize) -> Option<usize> {
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
+    match b[i] {
+        b'"' => Some(string_end(b, i)),
+        b'r' if i == 0 || !word(b[i - 1]) || (b[i - 1] == b'b' && (i < 2 || !word(b[i - 2]))) => {
+            let mut j = i + 1;
+            while j < b.len() && b[j] == b'#' {
+                j += 1;
+            }
+            if j >= b.len() || b[j] != b'"' {
+                return None;
+            }
+            let hashes = j - i - 1;
+            let mut k = j + 1;
+            while k < b.len() {
+                if b[k] == b'"'
+                    && k + hashes < b.len()
+                    && b[k + 1..=k + hashes].iter().all(|&h| h == b'#')
+                {
+                    return Some(k + 1 + hashes);
+                }
+                k += 1;
+            }
+            Some(b.len())
+        }
+        b'\'' => {
+            let mut j = i + 1;
+            if j < b.len() && b[j] == b'\\' {
+                j += 2;
+                while j < b.len() && j <= i + 12 && b[j] != b'\'' {
+                    j += 1;
+                }
+            } else if j < b.len() {
+                // One character, possibly multi-byte UTF-8.
+                j += 1;
+                while j < b.len() && (b[j] & 0xC0) == 0x80 {
+                    j += 1;
+                }
+            }
+            (j < b.len() && b[j] == b'\'').then_some(j + 1)
+        }
+        _ => None,
+    }
+}
+
+/// Like `matching`, but brackets inside literals do not count.
 fn matching_skipping_strings(b: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0i32;
     let mut k = open;
     while k < b.len() {
         match b[k] {
-            b'"' => {
-                k = string_end(b, k);
+            _ if literal_end(b, k).is_some() => {
+                k = literal_end(b, k).unwrap_or(k + 1);
                 continue;
             }
             b'(' | b'[' | b'{' => depth += 1,
@@ -607,6 +658,32 @@ pub(crate) fn internal() {}
             normalise_clause("post(x as u8, r)"),
             normalise_clause("post(xasu8, r)")
         );
+    }
+
+    #[test]
+    fn operator_boundaries_are_kept() {
+        assert_ne!(
+            normalise_clause("post(x & &y == z, r)"),
+            normalise_clause("post(x && y == z, r)")
+        );
+        assert_eq!(
+            normalise_clause("post( x&&y , r )"),
+            normalise_clause("post(x && y, r)")
+        );
+        assert_eq!(
+            normalise_clause("post(a, (b))"),
+            normalise_clause("post(a,(b))")
+        );
+    }
+
+    #[test]
+    fn raw_string_attribute_does_not_hide_items() {
+        let src = "#[doc = r#\" \" ] \"#]\npub fn unbound() {}\n";
+        let h = fn_headers(src);
+        assert_eq!(h.len(), 1, "{h:?}");
+        assert_eq!(h[0].name, "unbound");
+        let src = "#[doc = '\"']\npub fn after_char() {}\n";
+        assert_eq!(fn_headers(src)[0].name, "after_char");
     }
 
     #[test]

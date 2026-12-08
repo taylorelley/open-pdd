@@ -107,12 +107,12 @@ impl Project {
         let mut tests = Vec::new();
         for t in &cfg.sources.tests {
             let root = loaded.resolve(t);
-            // An absent tests path is allowed; any other error is not.
-            if !root
-                .try_exists()
-                .map_err(|e| format!("cannot read {}: {e}", root.display()))?
-            {
-                continue;
+            // An absent tests path is allowed; any other error is not. A
+            // symlink counts as present, so a dangling one fails below.
+            match std::fs::symlink_metadata(&root) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("cannot read {}: {e}", root.display())),
             }
             for path in rs_files(&root)? {
                 let rel = rel_path(&loaded.dir, &path);
@@ -288,7 +288,10 @@ fn mask_fences(text: &str) -> String {
         let marker = ['`', '~']
             .into_iter()
             .map(|c| (c, run(c)))
-            .find(|&(_, n)| n >= 3);
+            .find(|&(_, n)| n >= 3)
+            // A backtick fence's info string may not contain a backtick
+            // (```code``` on one line is inline code, not a fence).
+            .filter(|&(c, n)| fence.is_some() || c != '`' || !t[n..].contains('`'));
         let inside = fence.is_some();
         let mut is_fence_line = false;
         match (fence, marker) {
@@ -326,7 +329,10 @@ fn parse_requirements(text: &str, id_pattern: &str) -> Result<ParsedRequirements
             dups.push((s.id.clone(), s.line));
             continue;
         }
-        let evidence = evidence_re.captures(&s.body).map(|c| c[1].to_lowercase());
+        // A label inside a fenced example does not count.
+        let evidence = evidence_re
+            .captures(&mask_fences(&s.body))
+            .map(|c| c[1].to_lowercase());
         reqs.push(Requirement {
             id: s.id,
             line: s.line,
