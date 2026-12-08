@@ -30,6 +30,15 @@ The reviewer reads this instead of the code. Each requirement is either **proved
 
 ## Verification run
 
-_Pending first CI run._
+From the `verify` workflow (8 December 2026 NZDT). The Verus output for each run is kept as the `verification-record` CI artefact.
+
+| Check | Result |
+|---|---|
+| Verus | `0.2026.11.02.8bf68ee`, Rust `1.99.1`, release checksum verified |
+| `cargo verus verify -p sector-handover` | `28 verified, 0 errors` (about 2 s) |
+| Evidence check | 11 requirements, 5 TCB entries, all traced |
+| Tests (erased code, stable rustc) | 18 passed (6 shell, 12 compiled-core, including 200,000 random events) |
+| Mutation check, code | 13 of 13 planted bugs in the implementation rejected |
+| Mutation check, protocol | 7 of 7 planted errors in the specification rejected, each by the named safety lemma |
 
 A future `pdd receipt` command should generate this section from CI.

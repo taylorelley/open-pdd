@@ -57,6 +57,7 @@ CI (`.github/workflows/verify.yml`) runs on every push:
 3. runs the evidence check (traceability and TCB register);
 4. builds the erased code with standard stable rustc and runs all tests;
 5. runs the **mutation check** (`scripts/mutants.py`): planted bugs in the implementation must each be rejected by Verus, which shows the spec is strong enough to notice them;
+   for specs that are themselves large (such as a state machine's protocol), **spec mutants** plant errors in the specification and name the safety lemma that must reject each one (`expect_fail_in` in `mutants.json`), which shows the safety properties, not only the "code equals spec" contract, would notice a wrong spec;
 6. keeps the Verus output as a CI artefact (the verification record).
 
 *DO-278A record:* verification results, tool configuration, and evidence that the analysis is sound for this code (DO-333 asks for this **[verify]**).
