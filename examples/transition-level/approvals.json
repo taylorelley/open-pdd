@@ -1,0 +1,15 @@
+{
+  "approvals": [
+    {
+      "review": "R1",
+      "approver": "Stand-in reviewer (simulated)",
+      "author": "Workflow test driver",
+      "date": "2026-12-07",
+      "files": {
+        "intent.md": "d7652df1bbc1fbd15f7ebd96c2d2dc9b33b76670699554abf95f501539196519"
+      },
+      "simulated": true,
+      "note": "Stand-in approval for a demo or workflow test. Not a review and not evidence."
+    }
+  ]
+}

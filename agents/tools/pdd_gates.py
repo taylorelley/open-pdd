@@ -122,8 +122,11 @@ def main() -> int:
             if gate == "escape-hatch" and not have["trusted.md"]:
                 skip(gate, "no trusted.md yet (stage 3)")
                 continue
-            if gate in ("contract", "verify", "test", "mutate") and not have["src/verified.rs"]:
+            if gate in ("contract", "mutate") and not have["src/verified.rs"]:
                 skip(gate, "no src/verified.rs yet (stage 4)")
+                continue
+            if gate in ("verify", "test") and not have["src/spec.rs"]:
+                skip(gate, "no src/spec.rs yet (stage 2)")
                 continue
             if gate in ("verify", "mutate") and not have_verus():
                 skip(gate, "Verus is not installed here; CI on the branch is the record")

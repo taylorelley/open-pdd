@@ -102,6 +102,31 @@ jobs:
             ${{ env.CRATE }}/pdd/results/
           if-no-files-found: warn
 
+  example-in-progress:
+    name: Agent-built example (transition-level), all gates that apply
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Verus release
+        uses: actions/cache@v4
+        with:
+          path: .verus
+          key: verus-${{ runner.os }}-${{ hashFiles('toolchain/verus.env') }}
+      - name: Install pinned Verus and its Rust toolchain
+        run: |
+          bash scripts/setup-verus.sh | tee setup.log
+          grep '^VERUS_HOME=' setup.log | cut -d= -f2 >> "$GITHUB_PATH"
+      - name: Build open-pdd (stable Rust)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          cargo +stable build --release --locked -p open-pdd
+      # Approvals in this example are simulated stand-ins (it was built by an
+      # agent to test the workflow), so they are allowed here and only here.
+      - name: Gates
+        env:
+          OPEN_PDD: target/release/open-pdd
+        run: python3 agents/tools/pdd_gates.py examples/transition-level --all --allow-simulated
+
   agents:
     name: Agent integrations (adapters current, guard and tool tests)
     runs-on: ubuntu-24.04
