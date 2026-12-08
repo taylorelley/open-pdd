@@ -30,7 +30,7 @@ Arguments: `$ARGUMENTS` (the crate directory).
    - the proof needs an assumption the spec does not give you;
    - after a real effort (about five focused attempts on the same clause) the proof will not go through. Say what you tried.
    Never edit the spec, add a precondition, add `assume`, or narrow a type to make the proof pass.
-5. If Verus is not installed here, say so, run the gates that can run (everything except `verify` and `mutate`), and tell the person that the Verus result will come from CI on the branch. Do not describe the code as proved until a Verus run says `0 errors`.
+5. If Verus is not installed here, say so, run the gates that can run (everything except `verify` and `mutate`), and tell the person that the Verus result must come from a CI run that covers this crate and this commit (check `.github/workflows/` has a job for the crate; if not, the result is pending until a person adds one or runs Verus on a machine that has it). Do not describe the code as proved until a Verus run says `0 errors`.
 
 ## Finish
 

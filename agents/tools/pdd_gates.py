@@ -132,7 +132,8 @@ def main() -> int:
                 skip(gate, "no src/spec.rs yet (stage 2)")
                 continue
             if gate in ("verify", "mutate") and not have_verus():
-                skip(gate, "Verus is not installed here; CI on the branch is the record")
+                skip(gate, "Verus is not installed here; pending until a CI run covering this crate and commit, "
+                           "or a machine with Verus, produces the record")
                 continue
             if gate == "mutate" and not explicit:
                 skip(gate, "slow; run with --all or name it")
