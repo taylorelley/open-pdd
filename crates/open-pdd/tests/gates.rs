@@ -682,3 +682,35 @@ fn unreadable_source_dir_is_an_error() {
     let (code, _) = f.check("trace");
     assert_eq!(code, 2);
 }
+
+#[test]
+fn trace_fence_closes_only_on_long_enough_marker() {
+    let f = Fixture::new();
+    f.edit(
+        "intent.md",
+        "no other code.\n\nEvidence: proved\n",
+        "no other code.\n\n````rust\n```\n# still inside the fence\n````\n\nEvidence: proved\n",
+    );
+    f.relock();
+    let (code, out) = f.check("trace");
+    assert_eq!(code, 0, "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn mutate_refuses_symlinked_target() {
+    // No Verus needed: the gate stops before running any command.
+    let f = Fixture::new();
+    let real = f.root.join("outside.rs");
+    std::fs::write(&real, f.read("src/verified.rs")).unwrap();
+    std::fs::remove_file(f.path("src/verified.rs")).unwrap();
+    std::os::unix::fs::symlink(&real, f.path("src/verified.rs")).unwrap();
+    let before = std::fs::read_to_string(&real).unwrap();
+    let (code, out) = f.check("mutate");
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("does not resolve inside the workspace copy"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), before);
+}

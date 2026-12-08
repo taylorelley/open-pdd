@@ -291,14 +291,19 @@ pub fn mutate(p: &Project) -> GateResult {
     let work = std::env::temp_dir().join(format!("open-pdd-mutate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     if let Err(e) = copy_tree(&ws_abs, &work) {
+        let _ = std::fs::remove_dir_all(&work);
         f.error("", format!("cannot copy the workspace: {e}"));
         return f.into_result("mutate", "not run", json!(null));
     }
     let target: PathBuf = work.join(&crate_rel).join(&spec.file);
-    let inside = target
-        .parent()
-        .and_then(|d| d.canonicalize().ok())
-        .is_some_and(|d| d.starts_with(work.canonicalize().unwrap_or_else(|_| work.clone())));
+    // The target must be a regular file (not a symlink) whose full resolved
+    // path is inside the copy, so writes can never reach the real tree.
+    let not_link = std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_file());
+    let inside = not_link
+        && match (target.canonicalize(), work.canonicalize()) {
+            (Ok(t), Ok(w)) => t.starts_with(w),
+            _ => false,
+        };
     if !inside {
         let _ = std::fs::remove_dir_all(&work);
         f.error(

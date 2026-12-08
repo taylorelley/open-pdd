@@ -267,17 +267,29 @@ type ParsedRequirements = (Vec<Requirement>, Vec<(String, usize)>);
 /// The text with every line inside a ``` or ~~~ fence blanked (same length).
 fn mask_fences(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut fence: Option<&str> = None;
+    // CommonMark: a fence is 3 or more backticks or tildes; it closes only on
+    // a line of the same character, at least as long, with nothing after it.
+    let mut fence: Option<(char, usize)> = None;
     for line in text.split_inclusive('\n') {
         let t = line.trim_start();
-        let marker = ["```", "~~~"].into_iter().find(|m| t.starts_with(m));
+        let run = |c: char| t.chars().take_while(|&x| x == c).count();
+        let marker = ['`', '~']
+            .into_iter()
+            .map(|c| (c, run(c)))
+            .find(|&(_, n)| n >= 3);
         let inside = fence.is_some();
+        let mut is_fence_line = false;
         match (fence, marker) {
-            (None, Some(m)) => fence = Some(m),
-            (Some(f), Some(m)) if f == m => fence = None,
+            (None, Some(m)) => {
+                fence = Some(m);
+                is_fence_line = true;
+            }
+            (Some((fc, fl)), Some((c, n))) if c == fc && n >= fl && t[n..].trim().is_empty() => {
+                fence = None;
+            }
             _ => {}
         }
-        if inside || marker.is_some() {
+        if inside || is_fence_line {
             for c in line.chars() {
                 if c == '\n' {
                     out.push('\n');
