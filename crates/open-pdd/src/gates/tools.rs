@@ -289,9 +289,12 @@ pub fn mutate(p: &Project) -> GateResult {
     }
     let crate_rel = rel_path(&ws_abs, &cfg_abs);
     let work = std::env::temp_dir().join(format!("open-pdd-mutate-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
+    if let Err(e) = remove_copy(&work) {
+        f.error("", e);
+        return f.into_result("mutate", "not run", json!(null));
+    }
     if let Err(e) = copy_tree(&ws_abs, &work) {
-        let _ = std::fs::remove_dir_all(&work);
+        clean_up(&work, &mut f);
         f.error("", format!("cannot copy the workspace: {e}"));
         return f.into_result("mutate", "not run", json!(null));
     }
@@ -305,7 +308,7 @@ pub fn mutate(p: &Project) -> GateResult {
             _ => false,
         };
     if !inside {
-        let _ = std::fs::remove_dir_all(&work);
+        clean_up(&work, &mut f);
         f.error(
             mfile,
             format!("{} does not resolve inside the workspace copy", spec.file),
@@ -349,7 +352,7 @@ pub fn mutate(p: &Project) -> GateResult {
         Ok(())
     };
     let res = outcome();
-    let _ = std::fs::remove_dir_all(&work);
+    clean_up(&work, &mut f);
     if let Err(e) = res {
         f.error("", e);
     }
@@ -411,4 +414,23 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Remove the temporary workspace copy. A copy that is already gone is fine.
+fn remove_copy(work: &Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(work) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!(
+            "cannot remove the workspace copy {}: {e}",
+            work.display()
+        )),
+    }
+}
+
+/// Remove the copy after a run, warning (not failing the gate) if it stays.
+fn clean_up(work: &Path, f: &mut Findings) {
+    if let Err(e) = remove_copy(work) {
+        f.warn("", format!("{e}; remove it by hand"));
+    }
 }
