@@ -63,6 +63,7 @@ DEFAULT_CONFIG = {
 }
 ALWAYS_PROTECTED = ["**/approvals.json", "**/pdd.lock", "pdd-agent.json"]
 SIGNOFF_HEADING = re.compile(r"^#+\s.*\b(sign-?off|decision|approval)", re.I)
+TABLE_SEPARATOR = re.compile(r"\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?")
 WRITE_CMD = re.compile(
     r"(^|[\s;&|(])(>>?|tee|sed\s+(-[a-zA-Z]*i|--in-place)|perl\s+-[a-zA-Z]*i|mv|cp|rm|truncate|dd|install|ln|chmod|"
     r"git\s+(checkout|restore|mv|rm|apply|stash|reset)|patch)(?=[\s>]|$)")
@@ -168,13 +169,16 @@ def rel_path(path: str, cwd: pathlib.Path, root: pathlib.Path) -> str | None:
 def signoff_lines(text: str) -> set[str]:
     """Filled-in sign-off and decision lines (pending or blank ones are left out)."""
     filled, in_section = set(), False
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for n, line in enumerate(lines):
         s = line.strip()
         if s.startswith("#"):
             in_section = bool(SIGNOFF_HEADING.match(s))
             continue
         is_bullet = re.match(r"[-*]\s*\*\*(sign-?off|approved by|decision)\b", s, re.I)
-        is_row = in_section and s.startswith("|") and not re.fullmatch(r"\|[\s:|-]*\|?", s)
+        is_row = in_section and s.startswith("|") and not TABLE_SEPARATOR.fullmatch(s)
+        if is_row and n + 1 < len(lines) and TABLE_SEPARATOR.fullmatch(lines[n + 1].strip()):
+            continue  # a table's header row (the line above its |---| separator) is not a sign-off
         if not (is_bullet or is_row):
             continue
         if "_pending_" in s:

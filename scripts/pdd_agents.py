@@ -20,6 +20,8 @@ it for each supported agent:
                opencode.json                      permission rules
   All agents   AGENTS.md                          the rules (managed block)
                pdd-agent.json                     guard configuration (created once)
+               toolchain/verus.env                pinned Verus release (created once,
+                                                  other projects only)
 
 For another project, the workflow, tools and hook are copied into
 <project>/pdd/agent/. For the open-pdd repository itself they are used in
@@ -127,6 +129,10 @@ def render(target: pathlib.Path) -> dict[str, str]:
         if not p["in_place"]:
             cfg["open_pdd_root"] = str(SRC.parent)
         files["pdd-agent.json"] = json.dumps(cfg, indent=2) + "\n"
+    # The pinned Verus release that crate lock files name (created once; the
+    # project owns it afterwards and changes it only by reviewed change).
+    if not p["in_place"] and not (target / "toolchain" / "verus.env").exists():
+        files["toolchain/verus.env"] = (SRC.parent / "toolchain" / "verus.env").read_text()
     return files
 
 
