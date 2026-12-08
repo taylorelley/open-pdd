@@ -6,7 +6,10 @@
 [project]
 name = "<human-readable name>"
 package = "<cargo package name>"
-workspace = "../.."
+# Path from this crate's directory to the workspace root (the directory with
+# the root Cargo.toml): "../.." for examples/<name>, ".." for a crate directly
+# under the root. Gate commands run there.
+workspace = "<path from this crate to the workspace root>"
 assurance_level = "<from the applicant's safety assessment>"
 
 [requirements]
@@ -33,7 +36,10 @@ files = [
     "intent.md",
     "trusted.md",
     "src/spec.rs",
-    "../../toolchain/verus.env",
+    # The pinned Verus release, relative to this crate (the same prefix as
+    # `workspace` above). The installer copies toolchain/verus.env into a
+    # project that has none; it must exist before `open-pdd lock`.
+    "<path from this crate to the workspace root>/toolchain/verus.env",
 ]
 
 [results]

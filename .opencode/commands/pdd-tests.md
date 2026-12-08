@@ -23,7 +23,7 @@ Name every test after the requirement it covers (`tlc03_rejects_qnh_below_range`
 
 Write `<crate>/mutants.json` following `agents/workflow/templates/mutants.json`: at least one planted bug per `ensures` clause of every public function, each a single textual change to `src/verified.rs` only. Good mutants are the bugs a person would plausibly write: off-by-one at each limit, wrong comparison, swapped branch, dropped case, wrong constant, wrong rounding direction. Each `from` string must occur exactly once in the file.
 
-The template `open-pdd.toml` already names `mutants.json` under `[mutate]`. Mutants are reviewed with the receipt; once accepted, the approver adds `mutants.json` to `[lock] files` and re-runs `open-pdd lock`.
+The template `open-pdd.toml` already names `mutants.json` under `[mutate]`. Mutants are reviewed with the receipt. Locking them means adding `mutants.json` to `[lock] files`, which changes `open-pdd.toml`; that file is locked at R2, so this is a controlled change like any other: raise a change request (`/pdd-change-request`), and once it is accepted the approver edits `open-pdd.toml`, records R2 again (`pdd_approve.py approve <crate> --review R2 ...`, which updates `approvals.json` with the new hash) and only then re-runs `open-pdd lock`. Re-locking alone leaves `approvals.json` holding the old hash, and the approvals gate fails.
 
 Run the mutation gate if Verus is available (`python3 agents/tools/pdd_gates.py <crate> mutate`). Every mutant must be rejected by Verus. A surviving mutant means the spec is too weak to notice that bug: **do not delete the mutant**. Raise a change request against the clause.
 

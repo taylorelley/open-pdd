@@ -20,7 +20,29 @@ python3 /path/to/open-pdd/scripts/pdd_agents.py install /path/to/project
 
 This copies the workflow, tools and guard into `<project>/pdd/agent/`, writes the adapters, adds an open-pdd block to `AGENTS.md`, and creates `pdd-agent.json` (guard configuration, strict defaults). Re-run it after updating open-pdd; `check` instead of `install` reports drift. The open-pdd repository itself uses the content in place (`agents/`) with a lighter guard configuration, because here the scripts and CI are what is being developed.
 
+It also copies `toolchain/verus.env` (the pinned Verus release that each crate's `[lock] files` names) into a project that has none; after that the project owns it and changes it only by a reviewed change.
+
 The gates come from the open-pdd CLI (`cargo install --path crates/open-pdd`, see [cli.md](cli.md)).
+
+**Workspace prerequisites.** The crate template (`agents/workflow/templates/Cargo.toml`) inherits its edition, licence, `vstd` dependency and lints from the workspace, and `/pdd-intent` only adds the new crate to `members`. Before the first crate, a person makes sure the root `Cargo.toml` has at least this (the `vstd` version must match the Verus release in `toolchain/verus.env`; copy it from open-pdd's own root `Cargo.toml`):
+
+```toml
+[workspace]
+resolver = "2"
+members = []
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"   # your project's licence
+
+[workspace.dependencies]
+vstd = "=<version matching toolchain/verus.env>"
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)', 'cfg(verus_keep_ghost)', 'cfg(verus_keep_ghost_body)'] }
+```
+
+**CI.** Each crate needs a CI job that runs its gates, `receipt --check`, and keeps a `receipt --with-results` artefact (see the `verify` and `example-in-progress` jobs in `.github/workflows/verify.yml`). Until one exists, the commands report verification as pending rather than pointing at a CI record that does not exist.
 
 ## 2. The commands
 

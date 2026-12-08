@@ -126,6 +126,23 @@ jobs:
         env:
           OPEN_PDD: target/release/open-pdd
         run: python3 agents/tools/pdd_gates.py examples/transition-level --all --allow-simulated
+      - name: Receipt is up to date
+        run: target/release/open-pdd --config examples/transition-level receipt --check
+      - name: Receipt with this run's results
+        if: always()
+        run: |
+          target/release/open-pdd --config examples/transition-level receipt --with-results \
+            --out pdd/results/receipt.md --json pdd/results/receipt.json
+          cat examples/transition-level/pdd/results/receipt.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep verification record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-record-transition-level
+          path: |
+            setup.log
+            examples/transition-level/pdd/results/
+          if-no-files-found: warn
 
   agents:
     name: Agent integrations (adapters current, guard and tool tests)

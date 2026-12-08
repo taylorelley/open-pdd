@@ -23,4 +23,6 @@ Use this whenever a locked file would have to change, a hook blocked an edit, or
 
 ## Finish
 
-Tell the person in two or three sentences what you found and what you propose, and that a person decides. If accepted, a person edits the locked file (or removes its lock by re-approving after the edit) and the affected reviews are repeated.
+Tell the person in two or three sentences what you found and what you propose, and that a person decides. If accepted, a person edits the locked file, repeats the affected reviews (each `pdd_approve.py approve` records the new hashes), runs `open-pdd lock` again and sets the change request's status to accepted.
+
+In CI, the change-control step compares locked files with the base branch and fails on any difference, so even an accepted, re-reviewed change shows as a failed check. Merging past it is a person's decision under the project's change control; agents must not change the workflow or any check to get it through.
