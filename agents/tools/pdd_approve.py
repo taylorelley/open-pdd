@@ -107,8 +107,18 @@ def cmd_approve(args) -> int:
     (crate / LOCK_NAME).write_text(json.dumps(data, indent=2) + "\n")
     kind = "SIMULATED approval" if args.simulated else "approval"
     print(f"Recorded {args.review} {kind} by {args.approver}; locked: {', '.join(files)}")
+    if args.lock:
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        from pdd_gates import find_cli, repo_root
+        cli = find_cli(repo_root())
+        if cli is None:
+            print("open-pdd CLI not found; run `open-pdd --config <crate> lock` yourself.", file=sys.stderr)
+            return 1
+        import subprocess
+        proc = subprocess.run(cli + ["--config", args.crate, "lock"])
+        return proc.returncode
     if args.review == "R3":
-        print(f"Next, as approver: open-pdd --config {args.crate} lock")
+        print(f"Next, as approver: open-pdd --config {args.crate} lock  (or re-run with --lock)")
     return 0
 
 
@@ -173,6 +183,7 @@ def main() -> int:
     a.add_argument("--author", required=True)
     a.add_argument("--file", action="append")
     a.add_argument("--simulated", action="store_true")
+    a.add_argument("--lock", action="store_true", help="then write the CLI lock file (open-pdd lock)")
     s = sub.add_parser("status")
     s.add_argument("crate")
     v = sub.add_parser("verify")

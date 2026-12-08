@@ -122,11 +122,8 @@ def main() -> int:
             if gate == "spec-lock" and not have["pdd.lock"]:
                 skip(gate, "no pdd.lock yet (the approver runs `open-pdd lock` after R3)")
                 continue
-            if gate == "trace" and not have["trusted.md"]:
-                skip(gate, "no trusted.md yet (stage 3)")
-                continue
-            if gate == "escape-hatch" and not have["trusted.md"]:
-                skip(gate, "no trusted.md yet (stage 3)")
+            if gate in ("trace", "escape-hatch") and not (have["trusted.md"] and have["src/verified.rs"]):
+                skip(gate, "needs trusted.md (stage 3) and src/verified.rs (stage 4)")
                 continue
             if gate in ("contract", "mutate") and not have["src/verified.rs"]:
                 skip(gate, "no src/verified.rs yet (stage 4)")
@@ -143,16 +140,16 @@ def main() -> int:
             if gate == "mutate" and not have["mutants.json"]:
                 skip(gate, "no mutants.json yet (stage 6)")
                 continue
-            if gate in ("verify", "test") and not have["trusted.md"]:
-                # The CLI loads the whole project (register included) before any
-                # gate, so before stage 3 run the configured tool directly.
+            if gate in ("verify", "test") and not (have["trusted.md"] and have["src/verified.rs"]):
+                # The CLI loads the whole project (register and core included)
+                # before any gate, so before stage 4 run the tool directly.
                 pkg = package_name(crate)
                 cmd = (["cargo", "verus", "verify", "-p", pkg] if gate == "verify"
                        else ["cargo", "test", "-p", pkg])
                 code, out = run(cmd, root)
                 if gate == "verify" and code == 0 and not re.search(r"\b0 errors\b", out):
                     code = 1
-                print(f"===== {gate} (direct, before stage 3) =====\n{out}\n")
+                print(f"===== {gate} (direct, before stage 4) =====\n{out}\n")
                 results.append((gate, "passed" if code == 0 else "FAILED", f"exit {code}"))
                 continue
             if cli is None:

@@ -60,7 +60,21 @@ Verus crashed internally before checking anything in this crate. **No example, s
 - Parameter and local names `d` and `dl` were renamed to `digits`, `front` and `core`. `lemma_digits_value_bound` was simplified to suit the recursive `all_digits`.
 - Added (flag 11 of revision 1): 9 examples and `lemma_higher_ta_not_lower_level`. See section 5.
 
-**CI run 2 (spec revision 2):** pending. Until it passes, the link between the rule and the formula (`lemma_level_is_lowest`), the `as u16` safety lemmas, the new equivalence lemma and every example are claims, not results.
+**CI run 2 (spec revision 2, commit `aa12803`), output for this crate as passed on by the person directing this work:**
+
+```
+===== verify (direct, before stage 3) =====
+verification results:: 2159 verified, 0 errors   (vstd)
+verification results:: 76 verified, 0 errors     (transition-level)
+===== summary =====
+spec passed, approvals passed, verify passed, test passed; others skipped (stage).
+```
+
+`src/spec.rs` in commit `aa12803` has SHA-256 `729fbadbc1bc11e4addd071429d01e68155a9ce113d9d093665bcffa0af5c87b`, the same as the spec this pack describes (checked with `git show aa12803:... | sha256sum`).
+
+Verus reports 76 items verified with 0 errors for this crate. That covers the examples, the satisfiability lemmas and the spec lemmas, among them `lemma_level_is_lowest`, `lemma_all_digits_means_each_is_digit` and the `as u16` safety lemmas. The output gives a count only. It does not list the items, so this pack does not map the 76 to individual proof functions.
+
+"approvals passed" is as printed by CI. Locally, the approvals gate rejected the simulated R1 (flag 10), so CI's run may have allowed simulated approvals. That has not been checked here.
 
 ## 3. Clause table
 
@@ -228,16 +242,16 @@ Examples: 53 (revision 1 had 44). New in revision 2: `example_tlc01_tab_at_start
 ## 6. Flags for the reviewer
 
 1. **TLC-07 has no formal clause.** The spec makes both contracts total (no precondition) but does not, and cannot directly, state "never panics, overflows or reads outside the input". That evidence comes from Verus's default checks on `verified.rs` at stage 4. Decide whether that is acceptable evidence for a **proved** label on TLC-07, or whether the requirement or label needs to change.
-2. **The contract binds to the formula, not to the rule.** `transition_level` is specified as `spec_level(...)` (round up to 500 ft, times 5). The rule as worded in TLC-05 is `is_transition_level`. They are linked only by `lemma_level_is_lowest`, which has not yet been checked by Verus. The reviewer should approve `meets_rule` against the TLC-05 text, and confirm that the lemma verifies in CI before relying on the link.
+2. **The contract binds to the formula, not to the rule.** `transition_level` is specified as `spec_level(...)` (round up to 500 ft, times 5). The rule as worded in TLC-05 is `is_transition_level`. They are linked only by `lemma_level_is_lowest`, which verified in CI run 2 (section 2). The reviewer should approve `meets_rule` against the TLC-05 text. The lemma then carries the link to the formula the contract uses.
 3. **Leading zeros count towards the 4-digit limit.** "0950" is accepted, but "01013" is rejected as "not a number" even though 1013 is in range. This matches TLC-02 and INT-06 ("Reject more than 4 digits"), but confirm it is what was meant.
 4. **Long numbers are "QNH not a number", not "QNH out of range".** "10130" and "99999999" give `QnhNotNumber`. This matches TLC-02, but a user might expect "out of range".
 5. **The transition altitude is an `i32`.** TLC-04 says "any value the input type can hold" but does not name the type. `i32` was chosen when formalising. The reviewer should confirm it suits the caller.
 6. **The QNH input is a byte sequence (`&[u8]`), not text.** Rejection of non-ASCII characters (TLC-02) relies on Rust `&str` being valid UTF-8, so that every byte of a non-ASCII character is 128 or more. This is an assumption to be registered at stage 3 (R3).
 7. **Helper functions give meaningless values outside their guards** (`digit_value`, `qnh_value`, `spec_level` with `as u16`). They are used only under guards in the contract path. Confirm this is acceptable.
 8. **Neither back-translation saw the whole spec unabridged in one pass** (section 4). Revision 1 saw every definition in full but no lemma bodies and condensed examples. Revision 2 saw the changed items, all lemma bodies and the new examples in full, plus author-written one-line restatements of the unchanged definitions. Between them, every formal item has been read, but no single run read the extracted text end to end. Re-run on the full `pdd_spec.py formal` output if required.
-9. **Nothing in the spec has been verified yet** (section 2). CI run 1 crashed inside Verus before checking this crate. Revision 2 restructures `all_digits` to work around it. R2 should not be recorded until a CI run on revision 2 passes and its output is in section 2.
+9. **The spec verified in CI run 2** (section 2): 76 verified, 0 errors for this crate, on commit `aa12803`, whose `spec.rs` matches this pack's hash. CI run 1 crashed inside Verus and checked nothing; revision 2 worked around that. If `spec.rs` changes before R2, this result no longer applies and CI must run again.
 10. **R1 is simulated.** The requirements this spec formalises have not been reviewed by a person.
-11. **`all_digits` changed form in revision 2** (recursive instead of a `forall`). `lemma_all_digits_means_each_is_digit` proves the two forms are equivalent once Verus checks it. The reviewer should approve the clause meaning through that lemma's quantified statement, or the recursive definition directly. Revision 1's example gaps are closed (section 5).
+11. **`all_digits` changed form in revision 2** (recursive instead of a `forall`). `lemma_all_digits_means_each_is_digit` proves the two forms are equivalent, and it verified in CI run 2. The reviewer should approve the clause meaning through that lemma's quantified statement, or the recursive definition directly. Revision 1's example gaps are closed (section 5).
 
 ## 7. Questions the reviewer should answer
 

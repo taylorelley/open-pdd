@@ -10,6 +10,29 @@
       },
       "simulated": true,
       "note": "Stand-in approval for a demo or workflow test. Not a review and not evidence."
+    },
+    {
+      "review": "R2",
+      "approver": "Stand-in reviewer (simulated)",
+      "author": "Workflow test driver",
+      "date": "2026-12-08",
+      "files": {
+        "src/spec.rs": "729fbadbc1bc11e4addd071429d01e68155a9ce113d9d093665bcffa0af5c87b",
+        "open-pdd.toml": "3491e11c4a454ed1baacfcdf8d3bd24941f57e59025eebe543742e3845b6c93d"
+      },
+      "simulated": true,
+      "note": "Stand-in approval for a demo or workflow test. Not a review and not evidence."
+    },
+    {
+      "review": "R3",
+      "approver": "Stand-in reviewer (simulated)",
+      "author": "Workflow test driver",
+      "date": "2026-12-08",
+      "files": {
+        "trusted.md": "bbccb99cd807d3c4fbe756691a04498540b08282ed2e44c5abb1c69818b1c900"
+      },
+      "simulated": true,
+      "note": "Stand-in approval for a demo or workflow test. Not a review and not evidence."
     }
   ]
 }
