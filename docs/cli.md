@@ -215,7 +215,7 @@ Agent adapters should run `open-pdd check --json`, show failing findings to the 
 ## 6. Limits of this version
 
 - `contract`, `trace` and `escape-hatch` read source text, not Verus's internal view of each function, as architecture.md asks for. They are conservative (they fail on anything they do not recognise), but a determined author could hide a clause with macros. Reading Verus's own output is planned.
-- `contract` rejects `spec fn` definitions outside the spec files and any `use` that names a locked spec function, so a locked name cannot be redirected; the spec module must be imported with a glob.
+- `contract` rejects `spec fn` definitions outside the spec files and any `use` that names a locked spec function, so a locked name cannot be redirected. In core files the only glob imports allowed are the spec modules (for example `crate::spec::*`) and `vstd::prelude::*`. Names that come from macros or from dependencies other than `vstd` are not resolved.
 - `contract` checks the clauses, not the function signature. A change to parameter types would show up as a compile or proof failure in the shell, not as a contract finding.
 - The lock protects files only if the lock file is itself protected (code owners, branch protection) and `--baseline` runs on pull requests.
 - No gate runs proofs with several solver seeds yet, and there is no `dataflow`, `kani` or `lint` gate.

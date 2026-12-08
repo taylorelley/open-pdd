@@ -714,3 +714,31 @@ fn mutate_refuses_symlinked_target() {
     );
     assert_eq!(std::fs::read_to_string(&real).unwrap(), before);
 }
+
+#[test]
+fn contract_catches_attribute_with_brace() {
+    let f = Fixture::new();
+    f.edit(
+        "src/verified.rs",
+        "} // verus!",
+        "#[doc = \"{ proof\"]\npub fn unbound(b: u8) -> (r: bool)\n    ensures r,\n{\n    true\n}\n\n} // verus!",
+    );
+    assert_fails(
+        f.check("contract"),
+        "public core function 'unbound' has no [[contract]] binding",
+    );
+}
+
+#[test]
+fn contract_catches_other_glob_import() {
+    let f = Fixture::new();
+    f.edit(
+        "src/verified.rs",
+        "pub use crate::spec::*;\n",
+        "pub use crate::spec::*;\nuse crate::shell::*;\n",
+    );
+    assert_fails(
+        f.check("contract"),
+        "glob import 'crate::shell::*' in a core file",
+    );
+}

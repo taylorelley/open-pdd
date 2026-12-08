@@ -191,20 +191,20 @@ fn word_re() -> &'static Regex {
 /// Find every function header in comment-free source text.
 pub fn fn_headers(code: &str) -> Vec<FnHeader> {
     let b = code.as_bytes();
+    let masked = mask_attrs_and_literals(code);
     let mut out = Vec::new();
-    for m in fn_re().captures_iter(code) {
+    for m in fn_re().captures_iter(&masked) {
         let whole = m.get(0).unwrap();
         let name = m[1].to_string();
         // Modifiers: text back to the previous item boundary.
-        let start = code[..whole.start()]
+        let start = masked[..whole.start()]
             .rfind([';', '{', '}'])
             .map(|p| p + 1)
             .unwrap_or(0);
-        let prefix = &code[start..whole.start()];
+        let prefix = &masked[start..whole.start()];
         let mut public = false;
         let mut kind = FnKind::Exec;
-        let prefix = strip_attrs_and_literals(prefix);
-        for w in word_re().find_iter(&prefix) {
+        for w in word_re().find_iter(prefix) {
             let t = w.as_str();
             if t == "pub" {
                 public = true;
@@ -406,11 +406,19 @@ pub fn normalise_clause(s: &str) -> String {
     out
 }
 
-/// Remove attributes (`#[...]`, `#![...]`) and string literals from item
-/// modifiers, so words inside them are not read as `spec` or `proof`.
-fn strip_attrs_and_literals(prefix: &str) -> String {
-    let b = prefix.as_bytes();
-    let mut out = String::new();
+/// Blank out attributes (`#[...]`, `#![...]`) and string literals, keeping
+/// byte offsets and newlines, so text inside them is never read as an item
+/// boundary or a `spec`/`proof`/`pub` modifier.
+fn mask_attrs_and_literals(code: &str) -> String {
+    let b = code.as_bytes();
+    let mut out = b.to_vec();
+    let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
+        for c in out.iter_mut().take(to.min(b.len())).skip(from) {
+            if *c != b'\n' {
+                *c = b' ';
+            }
+        }
+    };
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'#' {
@@ -419,29 +427,60 @@ fn strip_attrs_and_literals(prefix: &str) -> String {
                 j += 1;
             }
             if j < b.len() && b[j] == b'[' {
-                if let Some(close) = matching(b, j) {
-                    out.push(' ');
+                if let Some(close) = matching_skipping_strings(b, j) {
+                    blank(&mut out, i, close + 1);
                     i = close + 1;
                     continue;
                 }
             }
         }
         if b[i] == b'"' {
-            let mut j = i + 1;
-            while j < b.len() && b[j] != b'"' {
-                if b[j] == b'\\' {
-                    j += 1;
-                }
-                j += 1;
-            }
-            out.push(' ');
-            i = j + 1;
+            let end = string_end(b, i);
+            blank(&mut out, i, end);
+            i = end;
             continue;
         }
-        out.push(b[i] as char);
         i += 1;
     }
-    out
+    // Blanked ranges start and end on ASCII delimiters, so whole characters
+    // are replaced and the result is valid UTF-8 of the same length.
+    String::from_utf8(out).unwrap_or_else(|_| code.to_string())
+}
+
+/// Index just past the string literal starting at `open` (a `"`).
+fn string_end(b: &[u8], open: usize) -> usize {
+    let mut j = open + 1;
+    while j < b.len() && b[j] != b'"' {
+        if b[j] == b'\\' {
+            j += 1;
+        }
+        j += 1;
+    }
+    (j + 1).min(b.len())
+}
+
+/// Like `matching`, but brackets inside string literals do not count.
+fn matching_skipping_strings(b: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut k = open;
+    while k < b.len() {
+        match b[k] {
+            b'"' => {
+                k = string_end(b, k);
+                continue;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(k);
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    None
 }
 
 /// If the clause is exactly one call `path::name(args)`, return `name`.

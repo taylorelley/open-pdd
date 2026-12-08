@@ -107,7 +107,11 @@ impl Project {
         let mut tests = Vec::new();
         for t in &cfg.sources.tests {
             let root = loaded.resolve(t);
-            if !root.exists() {
+            // An absent tests path is allowed; any other error is not.
+            if !root
+                .try_exists()
+                .map_err(|e| format!("cannot read {}: {e}", root.display()))?
+            {
                 continue;
             }
             for path in rs_files(&root)? {

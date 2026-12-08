@@ -80,6 +80,32 @@ pub fn run(p: &Project) -> GateResult {
         }
     }
 
+    // A glob import from any other module could also bring in a function
+    // with a locked name. In core files, only the spec modules and the
+    // pinned vstd prelude may be glob-imported.
+    let mut allowed_globs: BTreeSet<String> = BTreeSet::from(["vstd::prelude::*".to_string()]);
+    for s in p.sources.iter().filter(|s| s.role == Role::Spec) {
+        if let Some(m) = module_path(&cfg.sources.src, &s.rel) {
+            allowed_globs.insert(format!("{m}::*"));
+        }
+    }
+    for s in p.sources.iter().filter(|s| s.role == Role::Core) {
+        for m in use_re().find_iter(&s.code) {
+            let item: String = m.as_str().chars().filter(|c| !c.is_whitespace()).collect();
+            let item = item.trim_end_matches(';');
+            let item = item.split_once("use").map(|x| x.1).unwrap_or(item);
+            if item.contains('*') && !allowed_globs.contains(item) {
+                f.error(
+                    format!("{}:{}", s.rel, rust::line_of(&s.code, m.start())),
+                    format!(
+                        "glob import '{item}' in a core file; only {} may be glob-imported, so a locked name cannot come from elsewhere",
+                        allowed_globs.iter().cloned().collect::<Vec<_>>().join(", ")
+                    ),
+                );
+            }
+        }
+    }
+
     let mut bindings: BTreeMap<&str, &crate::config::Contract> = BTreeMap::new();
     for c in &cfg.contracts {
         if bindings.insert(c.func.as_str(), c).is_some() {
@@ -194,4 +220,22 @@ fn compare(
             );
         }
     }
+}
+
+/// The module path of a source file, for example `src/spec.rs` -> `crate::spec`
+/// and `src/a/mod.rs` -> `crate::a`. None for the crate root.
+fn module_path(src: &str, rel: &str) -> Option<String> {
+    let src = src.trim_start_matches("./").trim_end_matches('/');
+    let inner = rel
+        .strip_prefix(src)?
+        .trim_start_matches('/')
+        .strip_suffix(".rs")?;
+    let mut parts: Vec<&str> = inner.split('/').collect();
+    if parts.last() == Some(&"mod") {
+        parts.pop();
+    }
+    if parts.is_empty() || parts == ["lib"] || parts == ["main"] {
+        return None;
+    }
+    Some(format!("crate::{}", parts.join("::")))
 }
