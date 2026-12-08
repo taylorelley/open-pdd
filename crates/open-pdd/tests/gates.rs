@@ -750,6 +750,33 @@ fn trace_inline_code_line_is_not_a_fence() {
 }
 
 #[test]
+fn trace_ignores_evidence_label_in_fence() {
+    let f = Fixture::new();
+    f.edit(
+        "intent.md",
+        "no other code.\n\nEvidence: proved\n",
+        "no other code.\n\n```text\nEvidence: tested\n```\n\nEvidence: proved\n",
+    );
+    f.relock();
+    let (code, out) = f.check("trace");
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn contract_catches_raw_identifier_function() {
+    let f = Fixture::new();
+    f.edit(
+        "src/verified.rs",
+        "} // verus!",
+        "pub fn r#match(b: u8) -> (r: bool)\n    ensures r,\n{\n    true\n}\n\n} // verus!",
+    );
+    assert_fails(
+        f.check("contract"),
+        "public core function 'match' has no [[contract]] binding",
+    );
+}
+
+#[test]
 fn contract_ignores_use_in_string_literal() {
     let f = Fixture::new();
     f.edit(

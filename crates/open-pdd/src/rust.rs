@@ -180,7 +180,7 @@ const SPEC_KEYWORDS: &[&str] = &[
 
 fn fn_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap())
+    RE.get_or_init(|| Regex::new(r"\bfn\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)").unwrap())
 }
 
 fn word_re() -> &'static Regex {

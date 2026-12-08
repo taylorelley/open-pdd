@@ -329,7 +329,10 @@ fn parse_requirements(text: &str, id_pattern: &str) -> Result<ParsedRequirements
             dups.push((s.id.clone(), s.line));
             continue;
         }
-        let evidence = evidence_re.captures(&s.body).map(|c| c[1].to_lowercase());
+        // A label inside a fenced example does not count.
+        let evidence = evidence_re
+            .captures(&mask_fences(&s.body))
+            .map(|c| c[1].to_lowercase());
         reqs.push(Requirement {
             id: s.id,
             line: s.line,

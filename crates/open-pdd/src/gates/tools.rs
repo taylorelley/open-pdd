@@ -49,9 +49,15 @@ fn verus_results(output: &str) -> Vec<(u64, u64)> {
 }
 
 fn save(l: &Loaded, name: &str, text: &str) {
+    let _ = try_save(l, name, text);
+}
+
+fn try_save(l: &Loaded, name: &str, text: &str) -> Result<(), String> {
     let dir = l.results_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(dir.join(name), text);
+    let path = dir.join(name);
+    std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::write(&path, text))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// Best-effort tool identification for the receipt.
@@ -196,7 +202,13 @@ pub fn mutate(p: &Project) -> GateResult {
     let mfile = l.cfg.mutate.file.as_str();
     // Clear the per-mutant list first, so a run that stops early never
     // leaves an earlier run's entries looking current.
-    save(l, "mutate-mutants.json", "[]");
+    if let Err(e) = try_save(l, "mutate-mutants.json", "[]") {
+        f.error(
+            "",
+            format!("{e}; the per-mutant list could be stale, so mutation did not run"),
+        );
+        return f.into_result("mutate", "not run", json!(null));
+    }
     let spec = match load_mutants(l) {
         Ok(s) => s,
         Err(e) => {
@@ -382,11 +394,13 @@ pub fn mutate(p: &Project) -> GateResult {
     }
     let caught = results.iter().filter(|r| r.status == "caught").count();
     let data = json!({"command": cmd, "mutants": results});
-    save(
+    if let Err(e) = try_save(
         l,
         "mutate-mutants.json",
         &serde_json::to_string_pretty(&data["mutants"]).unwrap_or_default(),
-    );
+    ) {
+        f.error("", e);
+    }
     f.into_result(
         "mutate",
         format!(
