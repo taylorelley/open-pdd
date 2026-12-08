@@ -35,7 +35,7 @@ From the `verify` workflow (8 December 2026 NZDT). The Verus output for each run
 | Check | Result |
 |---|---|
 | Verus | `0.2026.11.02.8bf68ee`, Rust `1.99.1`, release checksum verified |
-| `cargo verus verify -p sector-handover` | `28 verified, 0 errors` (about 2 s) |
+| `cargo verus verify -p sector-handover` | `29 verified, 0 errors` (about 2 s) |
 | Evidence check | 11 requirements, 5 TCB entries, all traced |
 | Tests (erased code, stable rustc) | 18 passed (6 shell, 12 compiled-core, including 200,000 random events) |
 | Mutation check, code | 13 of 13 planted bugs in the implementation rejected |

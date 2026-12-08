@@ -45,7 +45,7 @@ Status: 8 December 2026 (NZDT). Based on `examples/sector-handover`, an **illust
 | Item | Value |
 |---|---|
 | Size | about 100 lines of protocol spec, 120 lines of implementation, 8 safety lemmas, a 3-method flight table over `Vec` |
-| Result | `28 verified, 0 errors`, about 2 s; verified on the first CI run with no proof changes |
+| Result | `29 verified, 0 errors`, about 2 s; the first version verified on its first CI run with no proof changes |
 | Mutation check | 13 of 13 code mutants and 7 of 7 protocol (spec) mutants rejected |
 
 ### What Verus handled well for stateful logic
@@ -64,5 +64,5 @@ Status: 8 December 2026 (NZDT). Based on `examples/sector-handover`, an **illust
 - **No liveness or real time.** Verus proved safety ("nothing bad happens"). It did not prove "something good eventually happens", and the timeout is measured only from the time stamps the caller supplies, at the next event; nothing guarantees an event arrives. The clock and sender identity are trusted (TCB-04, TCB-05). Temporal properties were not attempted here.
 - **Single process only.** A real handover is a distributed protocol between two systems with message loss and delay. This example models one authoritative state per flight. Verifying the distributed version (both sides' views, lossy channels) is a much larger job and was not attempted.
 - **"Exactly one controller" was cheap because of the data type.** The state holds a single `controller` field, so uniqueness is structural and the real proof obligations are that it is always a known sector and that control never moves early. A design with each sector holding its own view would make uniqueness a genuine cross-component invariant.
-- **Preconditions do not bind unverified callers.** A `requires` clause is only checked for verified callers. The public functions therefore take any input and refuse bad values in a specified way, rather than relying on `requires`.
+- **Preconditions do not bind unverified callers.** A `requires` clause is only checked for verified callers. The public functions therefore take any input and refuse bad values in a specified way, rather than relying on `requires`. An automated code review found one gap: `Handover` has public fields, so a caller could hand `step` a state that was never well formed. `step` now refuses such a state (`InvalidState`). Private fields with getters would be the stricter alternative. The same review found that refused events still move the clock; that is now stated in HO-07 for review rather than changed.
 - **Syntax drift.** This Verus release writes the post-state of a `&mut` argument as `final(self)`; older guides use plain `self`. Agents trained on older examples will get this wrong, which argues for the agent instructions to pin the Verus version and show current idioms.
