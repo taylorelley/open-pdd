@@ -195,6 +195,92 @@ fn spec_lock_missing_lock_file() {
     assert_fails(f.check("spec-lock"), "lock file missing");
 }
 
+impl Fixture {
+    fn git(&self, args: &[&str]) {
+        let out = Command::new("git")
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&self.root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// Make the fixture a git repository with one commit, the baseline.
+    fn commit_baseline(&self) {
+        self.git(&["init", "-q"]);
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", "baseline"]);
+    }
+}
+
+#[test]
+fn baseline_unchanged_passes() {
+    let f = Fixture::new();
+    f.commit_baseline();
+    let (code, out) = f.run(&["check", "--gate", "spec-lock", "--baseline", "HEAD"]);
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn baseline_catches_relocked_spec_change() {
+    let f = Fixture::new();
+    f.commit_baseline();
+    f.edit(
+        "src/spec.rs",
+        "s.len() == 4\n        && is_octal_digit(s[0])",
+        "s.len() >= 4\n        && is_octal_digit(s[0])",
+    );
+    f.relock();
+    assert_fails(
+        f.run(&["check", "--gate", "spec-lock", "--baseline", "HEAD"]),
+        "src/spec.rs changed since HEAD",
+    );
+}
+
+#[test]
+fn baseline_catches_moved_lock_file() {
+    let f = Fixture::new();
+    f.commit_baseline();
+    f.edit(
+        "src/spec.rs",
+        "s.len() == 4\n        && is_octal_digit(s[0])",
+        "s.len() >= 4\n        && is_octal_digit(s[0])",
+    );
+    f.edit(
+        "open-pdd.toml",
+        "file = \"pdd.lock\"",
+        "file = \"approved.lock\"",
+    );
+    f.relock();
+    let (code, out) = f.run(&["check", "--gate", "spec-lock", "--baseline", "HEAD"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("the lock file moved from pdd.lock"), "{out}");
+    assert!(out.contains("src/spec.rs changed since HEAD"), "{out}");
+}
+
+#[test]
+fn baseline_without_lock_only_warns() {
+    let f = Fixture::new();
+    std::fs::remove_file(f.path("pdd.lock")).unwrap();
+    f.commit_baseline();
+    f.relock();
+    let (code, out) = f.run(&["check", "--gate", "spec-lock", "--baseline", "HEAD"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("no lock file at HEAD"), "{out}");
+}
+
 // ---- escape-hatch -------------------------------------------------------
 
 #[test]

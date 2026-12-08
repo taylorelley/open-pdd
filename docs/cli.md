@@ -42,7 +42,7 @@ open-pdd check [--gate <name>]... [--all] [--baseline <git-ref>] [--json]
 | (none) | Run the static gates: `spec-lock`, `trace`, `escape-hatch`, `contract`. These need no Verus and take well under a second. |
 | `--gate <name>` | Run only the named gate. Repeat to run several. |
 | `--all` | Run every gate: the static gates, then `verify`, `test` and `mutate`. |
-| `--baseline <git-ref>` | Also fail `spec-lock` if the lock file differs from the one at `<git-ref>` (for example the pull request's base branch). Use in CI to flag any change to approved files. |
+| `--baseline <git-ref>` | Also fail `spec-lock` if the lock file differs from the one at `<git-ref>` (for example the pull request's base branch), or was moved from the path the baseline's own configuration names. Use in CI to flag any change to approved files. |
 | `--json` | Print one JSON report on stdout instead of text (format in section 5). |
 
 Gates:
