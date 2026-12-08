@@ -104,9 +104,52 @@ pub open spec fn qnh_core(s: Seq<u8>) -> Seq<u8> {
     trim_end(trim_start(s))
 }
 
-/// [TLC-01] Every character of the sequence is a digit.
-pub open spec fn all_digits(d: Seq<u8>) -> bool {
-    forall|i: int| 0 <= i < d.len() ==> is_decimal_digit(#[trigger] d[i])
+/// [TLC-01] Every character of the sequence is a digit (an empty sequence
+/// counts as all digits; `qnh_well_formed` separately requires at least one).
+/// Written as a recursion over the last character so that `by (compute)` can
+/// evaluate it; `lemma_all_digits_means_each_is_digit` proves it is the same as
+/// "for every position i, the character at i is a digit".
+pub open spec fn all_digits(digits: Seq<u8>) -> bool
+    decreases digits.len(),
+{
+    if digits.len() == 0 {
+        true
+    } else {
+        is_decimal_digit(digits.last()) && all_digits(digits.drop_last())
+    }
+}
+
+/// [TLC-01] Property of the spec: `all_digits` holds exactly when every
+/// character of the sequence, at every position, is a digit.
+pub proof fn lemma_all_digits_means_each_is_digit(digits: Seq<u8>)
+    ensures
+        all_digits(digits) <==> (forall|i: int|
+            0 <= i < digits.len() ==> is_decimal_digit(#[trigger] digits[i])),
+    decreases digits.len(),
+{
+    if digits.len() > 0 {
+        let front = digits.drop_last();
+        lemma_all_digits_means_each_is_digit(front);
+        if all_digits(digits) {
+            assert forall|i: int| 0 <= i < digits.len() implies is_decimal_digit(
+                #[trigger] digits[i],
+            ) by {
+                if i < digits.len() - 1 {
+                    assert(digits[i] == front[i]);
+                }
+            }
+        }
+        let each_is_digit = forall|i: int|
+            0 <= i < digits.len() ==> is_decimal_digit(#[trigger] digits[i]);
+        if each_is_digit {
+            assert forall|i: int| 0 <= i < front.len() implies is_decimal_digit(
+                #[trigger] front[i],
+            ) by {
+                assert(front[i] == digits[i]);
+            }
+            assert(is_decimal_digit(digits[digits.len() - 1]));
+        }
+    }
 }
 
 /// [TLC-01] [TLC-02] The QNH text is well formed: after removing padding at
@@ -120,13 +163,13 @@ pub open spec fn qnh_well_formed(s: Seq<u8>) -> bool {
 
 /// [TLC-01] The base-10 number spelt by a sequence of digits, read left to
 /// right. Leading zeros add nothing ("0998" is 998).
-pub open spec fn digits_value(d: Seq<u8>) -> int
-    decreases d.len(),
+pub open spec fn digits_value(digits: Seq<u8>) -> int
+    decreases digits.len(),
 {
-    if d.len() == 0 {
+    if digits.len() == 0 {
         0
     } else {
-        digits_value(d.drop_last()) * 10 + digit_value(d.last())
+        digits_value(digits.drop_last()) * 10 + digit_value(digits.last())
     }
 }
 
@@ -166,22 +209,19 @@ pub open spec fn pow10(n: nat) -> int
 
 /// [TLC-01] Property of the spec: a sequence of n digits spells a number from
 /// 0 to 10^n - 1.
-pub proof fn lemma_digits_value_bound(d: Seq<u8>)
+pub proof fn lemma_digits_value_bound(digits: Seq<u8>)
     requires
-        all_digits(d),
+        all_digits(digits),
     ensures
-        0 <= digits_value(d) < pow10(d.len()),
-    decreases d.len(),
+        0 <= digits_value(digits) < pow10(digits.len()),
+    decreases digits.len(),
 {
-    if d.len() > 0 {
-        let dl = d.drop_last();
-        assert(all_digits(dl)) by {
-            assert forall|i: int| 0 <= i < dl.len() implies is_decimal_digit(#[trigger] dl[i]) by {
-                assert(dl[i] == d[i]);
-            }
-        }
-        lemma_digits_value_bound(dl);
-        assert(is_decimal_digit(d[d.len() - 1]));
+    if digits.len() > 0 {
+        let front = digits.drop_last();
+        assert(all_digits(front));
+        assert(is_decimal_digit(digits.last()));
+        lemma_digits_value_bound(front);
+        assert(pow10(digits.len()) == 10 * pow10(front.len()));
     }
 }
 
@@ -193,14 +233,14 @@ pub proof fn lemma_qnh_value_fits(s: Seq<u8>)
     ensures
         0 <= qnh_value(s) <= 9999,
 {
-    let d = qnh_core(s);
-    lemma_digits_value_bound(d);
+    let core = qnh_core(s);
+    lemma_digits_value_bound(core);
     reveal_with_fuel(pow10, 5);
-    if d.len() == 1 {
-    } else if d.len() == 2 {
-    } else if d.len() == 3 {
+    if core.len() == 1 {
+    } else if core.len() == 2 {
+    } else if core.len() == 3 {
     } else {
-        assert(d.len() == 4);
+        assert(core.len() == 4);
     }
 }
 
@@ -311,6 +351,24 @@ pub proof fn lemma_lower_qnh_not_lower_level(qnh_low: int, qnh_high: int, ta: in
     );
 }
 
+/// [TLC-05] Property of the spec: with the QNH fixed, a higher transition
+/// altitude never gives a lower transition level.
+pub proof fn lemma_higher_ta_not_lower_level(qnh: int, ta_low: int, ta_high: int)
+    requires
+        qnh_in_range(qnh),
+        ta_in_range(ta_low),
+        ta_in_range(ta_high),
+        ta_low <= ta_high,
+    ensures
+        spec_level(qnh, ta_low) <= spec_level(qnh, ta_high),
+{
+    vstd::arithmetic::div_mod::lemma_div_is_ordered(
+        required_ft(qnh, ta_low) + 499,
+        required_ft(qnh, ta_high) + 499,
+        500,
+    );
+}
+
 // ---------------------------------------------------------------------------
 // TLC-06: the whole calculation and the order of its checks
 // ---------------------------------------------------------------------------
@@ -385,6 +443,41 @@ proof fn example_tlc01_padding_both_ends()
         by (compute);
 }
 
+/// [TLC-01] Example: "\t 1013" (tab then space at the start) reads as 1013 hPa.
+proof fn example_tlc01_tab_at_start()
+    ensures
+        spec_parse_qnh(seq![9u8, 32u8, 49u8, 48u8, 49u8, 51u8]) == Some(1013u16),
+{
+    assert(spec_parse_qnh(seq![9u8, 32u8, 49u8, 48u8, 49u8, 51u8]) == Some(1013u16))
+        by (compute);
+}
+
+/// [TLC-01] Example: "0998" with TA 3000 ft goes through the whole
+/// calculation: required 3000 + 1000 + 15 x 30 = 4450 ft, so FL45.
+proof fn example_tlc01_leading_zero_end_to_end()
+    ensures
+        spec_transition_level(seq![48u8, 57u8, 57u8, 56u8], 3000i32) == Ok::<u16, TlError>(
+            45u16,
+        ),
+{
+    assert(spec_transition_level(seq![48u8, 57u8, 57u8, 56u8], 3000i32) == Ok::<u16, TlError>(
+        45u16,
+    )) by (compute);
+}
+
+/// [TLC-01] Example: "0950" (4 digits with a leading zero, lowest QNH in
+/// range) with TA 3000 ft gives FL60.
+proof fn example_tlc01_leading_zero_lowest_qnh()
+    ensures
+        spec_transition_level(seq![48u8, 57u8, 53u8, 48u8], 3000i32) == Ok::<u16, TlError>(
+            60u16,
+        ),
+{
+    assert(spec_transition_level(seq![48u8, 57u8, 53u8, 48u8], 3000i32) == Ok::<u16, TlError>(
+        60u16,
+    )) by (compute);
+}
+
 /// [TLC-01] Example: "0998" reads as 998 hPa (leading zero allowed).
 proof fn example_tlc01_leading_zero()
     ensures
@@ -424,6 +517,14 @@ proof fn example_tlc02_inner_space()
         spec_parse_qnh(seq![49u8, 48u8, 32u8, 49u8, 51u8]) == None::<u16>,
 {
     assert(spec_parse_qnh(seq![49u8, 48u8, 32u8, 49u8, 51u8]) == None::<u16>) by (compute);
+}
+
+/// [TLC-02] Example: "10\t13" (tab inside the number) is not a number.
+proof fn example_tlc02_inner_tab()
+    ensures
+        spec_parse_qnh(seq![49u8, 48u8, 9u8, 49u8, 51u8]) == None::<u16>,
+{
+    assert(spec_parse_qnh(seq![49u8, 48u8, 9u8, 49u8, 51u8]) == None::<u16>) by (compute);
 }
 
 /// [TLC-02] Example: "+1013" (sign) is not a number.
@@ -660,6 +761,53 @@ proof fn example_tlc04_just_above()
     )) by (compute);
 }
 
+/// [TLC-04] Example: at the lowest QNH (950), TA 999 ft is out of range.
+proof fn example_tlc04_just_below_at_qnh_950()
+    ensures
+        spec_transition_level(seq![57u8, 53u8, 48u8], 999i32) == Err::<u16, TlError>(
+            TlError::TaOutOfRange,
+        ),
+{
+    assert(spec_transition_level(seq![57u8, 53u8, 48u8], 999i32) == Err::<u16, TlError>(
+        TlError::TaOutOfRange,
+    )) by (compute);
+}
+
+/// [TLC-04] Example: at the lowest QNH (950), TA 1000 ft is accepted.
+/// Required 1000 + 1000 + 63 x 30 = 3890 ft, so FL40.
+proof fn example_tlc04_lowest_at_qnh_950()
+    ensures
+        spec_transition_level(seq![57u8, 53u8, 48u8], 1000i32) == Ok::<u16, TlError>(40u16),
+{
+    assert(spec_transition_level(seq![57u8, 53u8, 48u8], 1000i32) == Ok::<u16, TlError>(40u16))
+        by (compute);
+}
+
+/// [TLC-04] Example: at the highest QNH (1050), TA 20000 ft is accepted.
+/// Required 20000 + 1000 - 37 x 30 = 19890 ft, so FL200.
+proof fn example_tlc04_highest_at_qnh_1050()
+    ensures
+        spec_transition_level(seq![49u8, 48u8, 53u8, 48u8], 20000i32) == Ok::<u16, TlError>(
+            200u16,
+        ),
+{
+    assert(spec_transition_level(seq![49u8, 48u8, 53u8, 48u8], 20000i32) == Ok::<u16, TlError>(
+        200u16,
+    )) by (compute);
+}
+
+/// [TLC-04] Example: at the highest QNH (1050), TA 20001 ft is out of range.
+proof fn example_tlc04_just_above_at_qnh_1050()
+    ensures
+        spec_transition_level(seq![49u8, 48u8, 53u8, 48u8], 20001i32) == Err::<u16, TlError>(
+            TlError::TaOutOfRange,
+        ),
+{
+    assert(spec_transition_level(seq![49u8, 48u8, 53u8, 48u8], 20001i32) == Err::<u16, TlError>(
+        TlError::TaOutOfRange,
+    )) by (compute);
+}
+
 /// [TLC-04] Example: TA 0 ft is out of range.
 proof fn example_tlc04_zero()
     ensures
@@ -834,6 +982,18 @@ proof fn example_tlc07_ta_i32_max()
         u16,
         TlError,
     >(TlError::TaOutOfRange)) by (compute);
+}
+
+/// [TLC-06] [TLC-07] Example: a long run of digits ("99999999") with a bad TA
+/// (0 ft) gives "QNH not a number" through the whole calculation, not "QNH
+/// out of range" and not the TA error.
+proof fn example_tlc06_long_digits_and_bad_ta()
+    ensures
+        spec_transition_level(seq![57u8, 57u8, 57u8, 57u8, 57u8, 57u8, 57u8, 57u8], 0i32)
+            == Err::<u16, TlError>(TlError::QnhNotNumber),
+{
+    assert(spec_transition_level(seq![57u8, 57u8, 57u8, 57u8, 57u8, 57u8, 57u8, 57u8], 0i32)
+        == Err::<u16, TlError>(TlError::QnhNotNumber)) by (compute);
 }
 
 /// [TLC-07] Example (derived): a long run of digits ("99999999") is rejected
