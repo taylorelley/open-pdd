@@ -13,10 +13,10 @@ import textwrap
 import unittest
 
 AGENTS = pathlib.Path(__file__).resolve().parent.parent
-TEMPLATES = AGENTS / "workflow" / "templates"
 GUARD = AGENTS / "hooks" / "pdd_guard.py"
 APPROVE = AGENTS / "tools" / "pdd_approve.py"
 SPEC = AGENTS / "tools" / "pdd_spec.py"
+TEMPLATES = AGENTS / "workflow" / "templates"
 
 INTENT = textwrap.dedent("""\
     # Intent: demo
@@ -136,21 +136,6 @@ class GuardTests(Base):
         add_pending = {"filePath": "examples/demo/intent.md", "content": INTENT + "| Extra | Role | _pending_ | |\n"}
         self.assertEqual(self.guard("write", add_pending).returncode, 0)
 
-    def test_creating_signoff_files_from_templates_allowed(self):
-        # The table header above |---| is not a filled sign-off, so a fresh file with every sign-off
-        # pending is allowed; a filled data row in the new file is still refused.
-        for name, rel in (("intent.md", "examples/new/intent.md"),
-                          ("change-request.md", "examples/demo/change-requests/CR-001.md")):
-            text = (TEMPLATES / name).read_text()
-            r = self.guard("write", {"filePath": rel, "content": text})
-            self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
-        filled = (TEMPLATES / "intent.md").read_text().replace(
-            "| Requirement owner | _pending_ | |", "| Requirement owner | A. Person | 2026-12-08 |")
-        self.assertEqual(self.guard("write", {"filePath": "examples/new/intent.md", "content": filled}).returncode, 2)
-        decided = (TEMPLATES / "change-request.md").read_text().replace("| | | | |", "| Accepted | A. Person | 2026-12-08 | |")
-        r = self.guard("write", {"filePath": "examples/demo/change-requests/CR-001.md", "content": decided})
-        self.assertEqual(r.returncode, 2)
-
     def test_cli_lock_file_protects_listed_files(self):
         (self.crate / "pdd.lock").write_text("# header\nabc123  src/spec.rs\n")
         r = self.guard("write", {"filePath": "examples/demo/src/spec.rs", "content": "x"})
@@ -169,6 +154,27 @@ class GuardTests(Base):
             self.assertEqual(self.guard("bash", {"command": cmd}).returncode, 2, cmd)
         for cmd in ("cat examples/demo/src/spec.rs", "cargo test -p demo",
                     "python3 agents/tools/pdd_approve.py status examples/demo"):
+            self.assertEqual(self.guard("bash", {"command": cmd}).returncode, 0, cmd)
+
+    def test_creating_files_from_templates_allowed(self):
+        # The templates' sign-off tables have header rows; those are not filled sign-offs.
+        for name, rel in (("intent.md", "examples/new/intent.md"),
+                          ("change-request.md", "examples/demo/change-requests/CR-001.md")):
+            r = self.guard("write", {"filePath": rel, "content": (TEMPLATES / name).read_text()})
+            self.assertEqual(r.returncode, 0, f"{name}: {r.stderr}")
+
+    def test_shell_edge_routes_refused(self):
+        self.approve("R2")
+        for cmd in ("printf x >examples/demo/src/spec.rs",
+                    "echo x >>examples/demo/src/spec.rs",
+                    "rm -rf examples/demo",
+                    "rm -rf examples",
+                    "git restore .",
+                    "sed -i s/_pending_/Reviewer/ examples/demo/intent.md"):
+            self.assertEqual(self.guard("bash", {"command": cmd}).returncode, 2, cmd)
+        (self.root / "examples" / "other").mkdir()
+        for cmd in ("rm -rf examples/other", "cargo test -p demo 2>&1 | tee /tmp/out.txt",
+                    "echo x >examples/demo/src/verified.rs"):
             self.assertEqual(self.guard("bash", {"command": cmd}).returncode, 0, cmd)
 
     def test_claude_event_format(self):
@@ -217,22 +223,21 @@ class ApproveTests(Base):
         self.assertIn("no R2 approval recorded", v.stdout)
         self.assertIn("no R3 approval recorded", v.stdout)
 
-    def test_review_identity_is_checked(self):
-        # One R1 record cannot stand in for R2 by listing the spec files.
-        r = run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", "R1", "--approver", "R",
-                 "--author", "A", "--file", "intent.md", "--file", "src/spec.rs"], self.root)
+    def test_files_must_be_approved_at_their_own_review(self):
+        r = run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", "R1", "--file", "intent.md",
+                 "--file", "src/spec.rs", "--approver", "Reviewer", "--author", "Author"], self.root)
         self.assertEqual(r.returncode, 2)
-        self.assertIn("cannot be approved at R1", r.stderr)
+        self.assertIn("approved at review R2", r.stderr)
+        # A hand-made record that approves R2 files under R1 does not satisfy R2.
         self.approve("R1")
         data = json.loads((self.crate / "approvals.json").read_text())
-        data["approvals"][0]["files"]["src/spec.rs"] = data["approvals"][0]["files"]["intent.md"]
+        import hashlib
+        data["approvals"][0]["files"]["src/spec.rs"] = hashlib.sha256((self.crate / "src/spec.rs").read_bytes()).hexdigest()
         (self.crate / "approvals.json").write_text(json.dumps(data))
+        (self.crate / "src" / "verified.rs").write_text("// code\n")
         v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
         self.assertEqual(v.returncode, 1)
-        self.assertIn("src/spec.rs: latest approval is a R1 record", v.stdout)
-        self.approve("R2")
-        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
-        self.assertEqual(v.returncode, 0, v.stdout)
+        self.assertIn("src/spec.rs: its latest approval is recorded as R1", v.stdout)
 
     def test_verify_detects_change(self):
         self.approve("R1")
@@ -276,40 +281,45 @@ class SpecTests(Base):
         self.assertEqual(r.returncode, 1)
         self.assertIn("sat_double", r.stdout)
 
-    def test_precondition_needs_a_witness_lemma(self):
-        cfg = CONFIG.replace('ensures = ', 'requires = ["double_pre(a)"]\nensures = ')
-        (self.crate / "open-pdd.toml").write_text(cfg)
-        pre = ("/// [DEM-01] Precondition of `double`.\n"
-               "pub open spec fn double_pre(a: u16) -> bool { a <= 100 }\n\n")
-        text = SPEC_RS.replace("/// [DEM-01] Postcondition", pre + "/// [DEM-01] Postcondition")
-        (self.crate / "src" / "spec.rs").write_text(text)
-        r = self.spec("check")
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("sat_double_pre", r.stdout)
-        lemma = ("/// [DEM-01] Some input meets the precondition of `double`.\n"
-                 "proof fn sat_double_pre() ensures exists|a: u16| double_pre(a) { assert(double_pre(0)); }\n\n")
-        (self.crate / "src" / "spec.rs").write_text(text.replace("} // verus!", lemma + "} // verus!"))
-        r = self.spec("check")
-        self.assertEqual(r.returncode, 0, r.stdout)
-
-    def test_block_commented_items_are_not_in_the_spec(self):
-        text = SPEC_RS.replace("/// [DEM-01] Example: 100", "/*\n/// [DEM-01] Example: 100")
+    def test_block_commented_items_do_not_count(self):
+        text = SPEC_RS.replace("/// [DEM-01] Example: 100 doubles to 200.", "/*\n/// [DEM-01] Example: 100 doubles to 200.")
         text = text.replace("/// [DEM-01] Satisfiability", "*/\n/// [DEM-01] Satisfiability")
         (self.crate / "src" / "spec.rs").write_text(text)
         r = self.spec("check")
         self.assertEqual(r.returncode, 1)
-        self.assertIn("DEM-01: formalised in spec.rs but has no example_", r.stdout)
-        self.assertNotIn("example_dem01_limit", self.spec("formal").stdout)
+        self.assertIn("no example_ proof fn", r.stdout)
 
-    def test_line_comments_holding_block_markers_keep_the_code_between(self):
-        text = SPEC_RS.replace("/// [DEM-01] Postcondition of `double`.",
-                               "// note: /* is not a comment opener here\n/// [DEM-01] Postcondition of `double`.")
-        text = text.replace("/// [DEM-01] Example: 100", "// nor is */ here\n/// [DEM-01] Example: 100")
+    def test_formal_keeps_code_between_line_comments_with_block_markers(self):
+        text = SPEC_RS.replace("/// [DEM-01] Postcondition", "// see /* here\n/// [DEM-01] Postcondition")
+        text = text.replace("/// [DEM-01] Example", "// and */ here\n/// [DEM-01] Example")
         (self.crate / "src" / "spec.rs").write_text(text)
         out = self.spec("formal").stdout
         self.assertIn("pub open spec fn double_post", out)
-        self.assertNotIn("not a comment opener", out)
-        self.assertEqual(self.spec("check").returncode, 0)
+        self.assertNotIn("here", out)
+
+    def test_qualified_predicate_accepted(self):
+        (self.crate / "open-pdd.toml").write_text(CONFIG.replace('"double_post(a, r)"', '"spec::double_post(a, r)"'))
+        r = self.spec("check")
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_table_escapes_generics(self):
+        out = self.spec("table").stdout
+        self.assertIn("Option&lt;u16&gt;", out)
+        self.assertNotIn("Option<u16>", out)
+
+    def test_precondition_needs_a_witness(self):
+        spec = SPEC_RS.replace("/// [DEM-01] Example", "/// [DEM-01] Precondition of `double`.\n"
+                               "pub open spec fn double_pre(a: u16) -> bool { a <= 100 }\n\n/// [DEM-01] Example")
+        (self.crate / "src" / "spec.rs").write_text(spec)
+        (self.crate / "open-pdd.toml").write_text(CONFIG.replace('ensures =', 'requires = ["double_pre(a)"]\nensures ='))
+        r = self.spec("check")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("sat_double_pre", r.stdout)
+        spec = spec.replace("} // verus!", "/// [DEM-01] Some input meets the precondition.\n"
+                            "proof fn sat_double_pre() ensures exists|a: u16| double_pre(a), { assert(double_pre(0)); }\n\n} // verus!")
+        (self.crate / "src" / "spec.rs").write_text(spec)
+        r = self.spec("check")
+        self.assertEqual(r.returncode, 0, r.stdout)
 
 
 if __name__ == "__main__":

@@ -10,14 +10,14 @@ Arguments: `$ARGUMENTS` (the crate directory).
 
 ## Preconditions
 
-- `intent.md` exists, is listed in `approvals.json` under review R1, and is **unchanged** since that approval: `python3 agents/tools/pdd_approve.py status <crate>` must show its R1 line ending in `unchanged`. If it is not approved, or shows `CHANGED since approval` (for example after a change request edited it), stop: the requirements you would formalise are not the approved ones, so R1 must be repeated first.
+- `intent.md` has an R1 approval and is **unchanged** since it: `python3 agents/tools/pdd_approve.py status <crate>` shows `R1  intent.md ... unchanged`. If it is not approved, or shows `CHANGED since approval` or `MISSING`, stop: the requirements you would formalise are not the approved ones. A changed intent goes back to review R1 first.
 - Every open question in `intent.md` is answered.
 - `src/spec.rs` is **not** in `approvals.json`. If it is, the spec is locked: use `/pdd-change-request`.
 
 ## What to produce
 
 - `<crate>/src/spec.rs`, following `agents/workflow/templates/spec.rs`, and `src/lib.rs` declaring `pub mod spec;` (the code modules come at stage 4).
-- `<crate>/open-pdd.toml`, the gate configuration, following `agents/workflow/templates/open-pdd.toml` (format: docs/cli.md section 3), with one `[[contract]]` entry per public function. Replace every `<path from this crate to the workspace root>` with the real relative path (`../..` for `examples/<name>`, `..` for a crate directly under the root), and check that the toolchain file it names exists: `open-pdd lock` fails without it.
+- `<crate>/open-pdd.toml`, the gate configuration, following `agents/workflow/templates/open-pdd.toml` (format: docs/cli.md section 3), with one `[[contract]]` entry per public function.
 
 No implementation yet: `src/verified.rs` must not exist.
 
@@ -46,15 +46,15 @@ No implementation yet: `src/verified.rs` must not exist.
    }
    ```
    Include boundaries (lowest and highest valid input, just outside each limit), every abnormal case in the requirements, and at least one case per derived requirement. Use `by (compute)` or `by (compute_only)` for arithmetic that needs it.
-6. **Satisfiability lemmas.** For every contract, prove that every input meeting the precondition has at least one result meeting the postcondition, and, where there is a precondition, prove separately that some input meets it:
+6. **Satisfiability lemmas.** For every contract, prove that every input meeting the precondition has at least one result meeting the postcondition. Where the contract has a precondition, also prove separately that some input meets it: on its own, `sat_f` holds vacuously when `f_pre` is never true.
    ```rust
    proof fn sat_f(a: u16, b: u32) requires f_pre(a, b) ensures exists|r: Option<u16>| f_post(a, b, r) { ... }
    proof fn sat_f_pre() ensures exists|a: u16, b: u32| f_pre(a, b) { assert(f_pre(1013, 3000)); }
    ```
-   For a postcondition of the form `r == spec_f(...)` the first is immediate; still write it, it costs one line. A contract with no result for some admitted input makes every proof that uses it vacuous, and so does a precondition no input can meet: `sat_f` would then hold for nothing. `pdd_spec.py check` requires `sat_f` for every contract and `sat_f_pre` for every contract with `requires`.
+   For a postcondition of the form `r == spec_f(...)` the first is immediate; still write it, it costs one line. A contract with no result for some admitted input, or a precondition no input meets, makes every proof that uses it vacuous. `pdd_spec.py check` requires `sat_f` for every contract and `sat_f_pre` for every contract with `requires`.
 7. **Properties of the spec itself.** Where a requirement states a property (for example "never below the transition altitude plus the buffer"), prove it as a lemma about the spec functions. This turns part of "does the spec mean what the requirement says" into a proved result.
 8. **No escape hatches** in `spec.rs`: no `assume`, `admit`, `external_body`, `uninterp` without a body, or `#[verifier::...]` switches.
-9. **Check what you can.** Run `python3 agents/tools/pdd_spec.py check <crate>` (contract clauses call spec fns, IDs and English on every item, an example per formalised requirement, a satisfiability lemma per contract). Run the gate runner for the `verify` gate if Verus is available (`python3 agents/tools/pdd_gates.py <crate> verify`): examples, satisfiability and spec lemmas must all verify before review.
+9. **Check what you can.** Run `python3 agents/tools/pdd_spec.py check <crate>` (contract clauses call spec fns, IDs and English on every item, an example per formalised requirement, a satisfiability lemma per contract and a precondition witness where there is a precondition). Run the gate runner for the `verify` gate if Verus is available (`python3 agents/tools/pdd_gates.py <crate> verify`): examples, satisfiability and spec lemmas must all verify before review.
 
 ## Finish
 

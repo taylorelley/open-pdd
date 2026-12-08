@@ -19,11 +19,12 @@ The contracts are the `[[contract]]` entries in the crate's open-pdd.toml
 and `ensures` clauses, each a call to a spec fn in a spec file. The CLI's
 `contract` gate checks that the code states exactly these; this script checks
 the spec side before any code exists: every clause calls a spec fn that
-exists, every contract has a satisfiability lemma (and, if it has a
-precondition, a lemma that the precondition can be met), every formalised
+exists, every contract has a satisfiability lemma (and a precondition witness
+where it has `requires`), every formalised
 requirement has an example, and every spec item has plain English and an ID.
 """
 
+import html
 import pathlib
 import re
 import sys
@@ -37,28 +38,22 @@ ESCAPES = re.compile(r"\bassume\s*\(|\badmit\s*\(|external_body|external_fn_spec
                      r"\bunsafe\b|\buninterp\b")
 
 
-CHAR_LIT = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]{1,6}\}|.)|[^\\'\n])'")
-RAW_STR = re.compile(r'b?r(#*)"')
+def mask_comments(text: str, keep_line_comments: bool = False) -> str:
+    """Blank out Rust comments, keeping every newline so line numbers hold.
 
-
-def mask_comments(text: str, line: bool = True, block: bool = True) -> str:
-    """Blank out Rust comments, keeping every newline so line numbers stay put.
-
-    Rust-aware: block comments nest, and `//` or `/*` inside a string, raw
-    string or char literal is not a comment. line=False keeps line comments
-    (so `///` doc comments survive); block=False keeps block comments.
+    Handles line comments, nested block comments, string literals (with
+    escapes), raw strings and char literals, so a comment marker inside a
+    string, or a `/*` inside a line comment, is not taken as syntax. With
+    keep_line_comments, `//` comments (including `///` docs) are kept and only
+    block comments are blanked.
     """
     out, i, n = [], 0, len(text)
-
-    def ident(k: int) -> bool:
-        return k >= 0 and (text[k].isalnum() or text[k] == "_")
-
     while i < n:
         c = text[i]
         if text.startswith("//", i):
             j = text.find("\n", i)
             j = n if j < 0 else j
-            out.append(" " * (j - i) if line else text[i:j])
+            out.append(text[i:j] if keep_line_comments else "")
             i = j
         elif text.startswith("/*", i):
             depth, j = 1, i + 2
@@ -69,12 +64,12 @@ def mask_comments(text: str, line: bool = True, block: bool = True) -> str:
                     depth, j = depth - 1, j + 2
                 else:
                     j += 1
-            chunk = text[i:j]
-            out.append(re.sub(r"[^\n]", " ", chunk) if block else chunk)
+            out.append(re.sub(r"[^\n]", " ", text[i:j]))
             i = j
-        elif (m := RAW_STR.match(text, i)) and not ident(i - 1):
-            end = text.find('"' + m.group(1), m.end())
-            j = n if end < 0 else end + 1 + len(m.group(1))
+        elif (m := re.match(r'b?r(#*)"', text[i:i + 260])) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            close = '"' + m.group(1)
+            j = text.find(close, i + m.end())
+            j = n if j < 0 else j + len(close)
             out.append(text[i:j])
             i = j
         elif c == '"':
@@ -83,9 +78,9 @@ def mask_comments(text: str, line: bool = True, block: bool = True) -> str:
                 j += 2 if text[j] == "\\" else 1
             out.append(text[i:j + 1])
             i = j + 1
-        elif c == "'" and (m := CHAR_LIT.match(text, i)):
+        elif c == "'" and (m := re.match(r"'(\\.[^']*|[^'\\])'", text[i:i + 12])):
             out.append(m.group(0))
-            i = m.end()
+            i += m.end()
         else:
             out.append(c)
             i += 1
@@ -93,7 +88,7 @@ def mask_comments(text: str, line: bool = True, block: bool = True) -> str:
 
 
 def strip_comments(text: str) -> str:
-    return "\n".join(line.rstrip() for line in mask_comments(text).splitlines())
+    return "\n".join(line.rstrip() for line in mask_comments(text).split("\n"))
 
 
 def squash(s: str) -> str:
@@ -122,12 +117,8 @@ def read_crate(crate: pathlib.Path):
 
 
 def spec_items(spec: str):
-    """Yield (kind, name, doc_lines, start_line) for each spec/proof fn.
-
-    Declarations and doc comments inside block comments are not part of the
-    spec Verus sees, so they are blanked out first (line numbers kept).
-    """
-    spec = mask_comments(spec, line=False)
+    """Yield (kind, name, doc_lines, start_line) for each spec/proof fn."""
+    spec = mask_comments(spec, keep_line_comments=True)
     lines = spec.splitlines()
     for m in FN_DEF.finditer(spec):
         line_no = spec.count("\n", 0, m.start())
@@ -142,10 +133,9 @@ def spec_items(spec: str):
 
 def item_text(spec: str, start_line: int) -> str:
     """The item from its `fn` line to the matching closing brace, comments removed."""
-    lines = mask_comments(spec).splitlines()[start_line - 1:]
+    lines = strip_comments(spec).split("\n")[start_line - 1:]
     out, depth, seen = [], 0, False
-    for line in lines:
-        code = line
+    for code in lines:
         out.append(code.rstrip())
         depth += code.count("{") - code.count("}")
         seen = seen or "{" in code
@@ -188,7 +178,7 @@ def cmd_check(crate: pathlib.Path) -> int:
             problems.append(f"contract {name}: no ensures clauses")
         for part in ("requires", "ensures"):
             for clause in c.get(part, []):
-                pred = re.fullmatch(r"\s*(\w+)\s*\(([^()]*)\)\s*", clause)
+                pred = re.fullmatch(r"\s*(?:(?:crate|spec|self|super)\s*::\s*)*(\w+)\s*\(([^()]*)\)\s*", clause)
                 if not pred or pred.group(1) not in spec_fns:
                     problems.append(f"contract {name}: {part} clause '{clause}' must be one call to a "
                                     "spec fn in the spec files, with plain arguments")
@@ -198,7 +188,7 @@ def cmd_check(crate: pathlib.Path) -> int:
             problems.append(f"contract {name}: no satisfiability lemma `proof fn sat_{name}` in the spec")
         if c.get("requires") and f"sat_{name}_pre" not in proof_fns:
             problems.append(f"contract {name}: has a precondition but no lemma `proof fn sat_{name}_pre` "
-                            f"proving some input meets it (otherwise sat_{name} holds vacuously)")
+                            "proving some input meets it (otherwise sat_" + name + " holds vacuously)")
     for line, f in uncited_spec:
         if f in used_preds:
             problems.append(f"spec.rs:{line}: spec fn {f} is a contract predicate but cites no requirement ID")
@@ -257,11 +247,12 @@ def cmd_table(crate: pathlib.Path) -> int:
     for kind, name, doc, line in spec_items(spec):
         ids = ", ".join(sorted(set(ID_CITE.findall(" ".join(doc))))) or "**none**"
         english = re.sub(r"\[[A-Z]{2,}-\d+[a-z]?\]\s*", "", " ".join(doc)).replace("|", "\\|")
-        formal = item_text(spec, line).replace("|", "\\|").replace("\n", "<br>")
+        formal = html.escape(item_text(spec, line), quote=False).replace("|", "\\|").replace("\n", "<br>")
         print(f"| {ids} | `{kind} fn {name}` | <code>{formal}</code> | {english} |")
     for c in contracts(crate):
         pre = (" requires " + ", ".join(c["requires"])) if c.get("requires") else ""
         post = ", ".join(c.get("ensures", []))
+        pre, post = (html.escape(x, quote=False).replace("|", "\\|") for x in (pre, post))
         print(f"| {c.get('req', '')} | `fn {c.get('fn')}` (contract) | <code>{pre} ensures {post}</code> "
               "| see the spec fns it calls |")
     return 0

@@ -18,7 +18,7 @@ Adding another agent means adding one render function to `scripts/pdd_agents.py`
 python3 /path/to/open-pdd/scripts/pdd_agents.py install /path/to/project
 ```
 
-This copies the workflow, tools and guard into `<project>/pdd/agent/`, writes the adapters, adds an open-pdd block to `AGENTS.md`, and creates `pdd-agent.json` (guard configuration, strict defaults). Re-run it after updating open-pdd; `check` instead of `install` reports drift. The open-pdd repository itself uses the content in place (`agents/`) with a lighter guard configuration, because here the scripts and CI are what is being developed.
+This copies the workflow, tools and guard into `<project>/pdd/agent/`, writes the adapters, adds an open-pdd block to `AGENTS.md`, and creates `pdd-agent.json` (guard configuration, strict defaults) if it does not exist. Re-run it after updating open-pdd: it also removes adapters it generated earlier that are no longer generated (only files carrying its marker). `check` instead of `install` reports drift. The open-pdd repository itself uses the content in place (`agents/`) with a lighter guard configuration, because here the scripts and CI are what is being developed.
 
 It also copies `toolchain/verus.env` (the pinned Verus release that each crate's `[lock] files` names) into a project that has none; after that the project owns it and changes it only by a reviewed change.
 

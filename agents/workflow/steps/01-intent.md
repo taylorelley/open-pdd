@@ -11,9 +11,12 @@ Arguments: `$ARGUMENTS`. The first word is the crate directory (for example `exa
 
 ## What to produce
 
-`<crate>/intent.md`, following `{{WORKFLOW}}/templates/intent.md`. If the crate does not exist yet, create the directory, a `Cargo.toml` following `{{WORKFLOW}}/templates/Cargo.toml`, a `src/lib.rs` holding only a one-line `//!` doc comment (so the workspace still builds) and an empty `tests/`, and add the crate to the workspace `members` in the root `Cargo.toml`. Do not change any other line of the root `Cargo.toml`. Then run `cargo update --workspace` so `Cargo.lock` gains the new package (CI builds with `--locked`, which fails if the lock file is missing a member), and commit `Cargo.lock` with the crate.
+`<crate>/intent.md`, following `{{WORKFLOW}}/templates/intent.md`. If the crate does not exist yet:
 
-The crate template inherits its edition, licence, `vstd` dependency and lints from the workspace. If the root `Cargo.toml` has no `[workspace]` table, or lacks `[workspace.package]` `edition` and `license`, `[workspace.dependencies]` `vstd` or `[workspace.lints]`, stop before creating the crate: setting up the workspace is a one-off step for a person (docs/agents.md section 1 has the block to add), not something to do inside this stage.
+1. **Check the workspace first.** The crate template inherits settings from the root `Cargo.toml`, which must have `[workspace.package]` with `edition` and `license`, `vstd` under `[workspace.dependencies]` (the version that matches the Verus release in `toolchain/verus.env`), and `[workspace.lints.rust]` with the Verus `cfg` names. The open-pdd repository's root `Cargo.toml` shows all three. If any is missing, stop and show the person the lines to add: the root manifest is theirs to change, not yours.
+2. Create the directory, a `Cargo.toml` following `{{WORKFLOW}}/templates/Cargo.toml`, a `src/lib.rs` holding only a one-line `//!` doc comment (so the workspace still builds) and an empty `tests/`.
+3. Add the crate to the workspace `members` in the root `Cargo.toml`. Do not change any other line of it.
+4. Run `cargo update --workspace` so `Cargo.lock` gains the new package (CI builds with `--locked`), and check that the only change to `Cargo.lock` is the new package entry.
 
 If `intent.md` is listed in `approvals.json`, it is locked: stop and use `/pdd-change-request` instead.
 

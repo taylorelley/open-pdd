@@ -22,7 +22,9 @@ What it refuses:
     filling one in (agents may add new `_pending_` lines);
   * shell commands that run `pdd_approve.py approve` or `open-pdd lock`
     (simulated approvals excepted: they are never evidence), skip git hooks, force
-    push, or write to a locked or protected path with a common write command.
+    push, write to a locked, protected or sign-off path with a common write
+    command or a `>` redirection, or delete, move or restore a directory that
+    holds locked files.
 
 This is an early warning, not the enforcement. The CI gates (approvals,
 binding, evidence) are what stop an unapproved change; a determined agent can
@@ -62,11 +64,13 @@ DEFAULT_CONFIG = {
     "signoff_files": ["**/intent.md", "**/trusted.md", "**/change-requests/*.md"],
 }
 ALWAYS_PROTECTED = ["**/approvals.json", "**/pdd.lock", "pdd-agent.json"]
+TABLE_RULE = re.compile(r"\|[\s:|-]*\|?")
 SIGNOFF_HEADING = re.compile(r"^#+\s.*\b(sign-?off|decision|approval)", re.I)
-TABLE_SEPARATOR = re.compile(r"\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?")
 WRITE_CMD = re.compile(
     r"(^|[\s;&|(])(>>?|tee|sed\s+(-[a-zA-Z]*i|--in-place)|perl\s+-[a-zA-Z]*i|mv|cp|rm|truncate|dd|install|ln|chmod|"
     r"git\s+(checkout|restore|mv|rm|apply|stash|reset)|patch)(?=[\s>]|$)")
+# Commands that can delete, move or overwrite everything under a directory.
+TREE_CMD = re.compile(r"(^|[\s;&|(])(rm|mv|cp|rsync|git\s+(checkout|restore|reset|stash|clean|rm|mv))(?=\s|$)")
 LOCK_HINT = ("If the change is needed, raise a change request (/pdd-change-request) and let a person "
              "decide; see the rules in AGENTS.md.")
 
@@ -176,9 +180,9 @@ def signoff_lines(text: str) -> set[str]:
             in_section = bool(SIGNOFF_HEADING.match(s))
             continue
         is_bullet = re.match(r"[-*]\s*\*\*(sign-?off|approved by|decision)\b", s, re.I)
-        is_row = in_section and s.startswith("|") and not TABLE_SEPARATOR.fullmatch(s)
-        if is_row and n + 1 < len(lines) and TABLE_SEPARATOR.fullmatch(lines[n + 1].strip()):
-            continue  # a table's header row (the line above its |---| separator) is not a sign-off
+        is_row = in_section and s.startswith("|") and not TABLE_RULE.fullmatch(s)
+        if is_row and n + 1 < len(lines) and TABLE_RULE.fullmatch(lines[n + 1].strip()):
+            continue  # a table's header row (the next line is its |---| rule), not a sign-off
         if not (is_bullet or is_row):
             continue
         if "_pending_" in s:
@@ -237,13 +241,14 @@ def check_bash(command: str, cwd: pathlib.Path, root: pathlib.Path, cfg: dict) -
         deny("skipping git hooks is not allowed.")
     if re.search(r"\bgit\s+push\b[^|;&]*\s(--force\b|--force-with-lease\b|-f\b)", command):
         deny("force-pushing is not allowed.")
-    if not WRITE_CMD.search(command):
+    if not (WRITE_CMD.search(command) or ">" in command):
         return
     try:
         tokens = shlex.split(command, posix=True)
     except ValueError:
         tokens = command.split()
     locks = locked_paths(root)
+    tree_wide = TREE_CMD.search(command)
     for tok in tokens:
         for piece in re.split(r"[<>|;&]+", tok):
             if not piece or piece.startswith("-"):
@@ -256,6 +261,15 @@ def check_bash(command: str, cwd: pathlib.Path, root: pathlib.Path, cfg: dict) -
             pat = matches(rel, cfg["protected"])
             if pat:
                 deny(f"this command may write {rel}, which is protected (pattern '{pat}').")
+            if matches(rel, cfg["signoff_files"]):
+                deny(f"this command may write {rel}, which holds sign-offs. Change it with the edit or "
+                     "write tool so the change can be checked.")
+            if tree_wide and (root / rel).is_dir():
+                prefix = "" if rel == "." else rel.rstrip("/") + "/"
+                inside = sorted(f for f in locks if f.startswith(prefix))
+                if inside:
+                    deny(f"this command acts on the directory {rel}, which holds locked files "
+                         f"({', '.join(inside[:3])}{', ...' if len(inside) > 3 else ''}).")
 
 
 def normalise_claude(event: dict) -> tuple[str, dict, str]:

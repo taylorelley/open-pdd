@@ -2,7 +2,7 @@
 
 Prepared by an agent for review R2. Advisory: nothing here is a review. The reviewer approves each **formal clause** against its requirement; the English is an aid.
 
-Spec file: `src/spec.rs`, SHA-256 `<from pdd_approve.py status>`.
+Spec file: `src/spec.rs`, SHA-256 `<output of sha256sum <crate>/src/spec.rs; recompute after every spec change>`.
 
 ## 1. Mechanical checks
 

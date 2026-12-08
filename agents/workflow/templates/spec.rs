@@ -51,6 +51,12 @@ proof fn example_xxx01_above_limit()
 // ---------------------------------------------------------------------------
 // Satisfiability: every admitted input has at least one allowed result
 // ---------------------------------------------------------------------------
+//
+// `f` has no precondition. For a function `g` with `requires g_pre(...)`, also
+// prove that some input meets it, or `sat_g` holds vacuously:
+//
+//     /// [XXX-02] Some input meets the precondition of `g`.
+//     proof fn sat_g_pre() ensures exists|a: u16| g_pre(a), { assert(g_pre(0)); }
 
 /// [XXX-01] `f` can always return something its postcondition allows.
 proof fn sat_f(a: u16)

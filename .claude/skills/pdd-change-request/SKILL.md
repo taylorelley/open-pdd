@@ -25,6 +25,6 @@ Use this whenever a locked file would have to change, a hook blocked an edit, or
 
 ## Finish
 
-Tell the person in two or three sentences what you found and what you propose, and that a person decides. If accepted, a person edits the locked file, repeats the affected reviews (each `pdd_approve.py approve` records the new hashes), runs `open-pdd lock` again and sets the change request's status to accepted.
+Tell the person in two or three sentences what you found and what you propose, and that a person decides.
 
-In CI, the change-control step compares locked files with the base branch and fails on any difference, so even an accepted, re-reviewed change shows as a failed check. Merging past it is a person's decision under the project's change control; agents must not change the workflow or any check to get it through.
+If it is accepted, the path is, all by people: edit the locked file; repeat each affected review and record it with `pdd_approve.py approve` (which records the new hashes, so the `approvals` gate passes again); run `open-pdd lock` so `pdd.lock` matches; set the change request's status and decision. In CI, a `spec-lock --baseline` check against the base branch fails on that pull request by design: it is how the change to approved files is made visible. The code owner who approved the change accepts that failure when merging, under the project's branch protection. Once merged, the baseline moves and the check passes again.

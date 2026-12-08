@@ -30,9 +30,9 @@ also runs `open-pdd --config <crate> lock`.
 
 `verify` fails (exit 1) if any recorded file is missing or differs from its
 approved hash, if an approval record names the same person as author and
-approver, if a file in the list above was last approved at a different
-review (R1 cannot stand in for R2 or R3), or if the crate is past a review
-that has no record.
+approver, if the crate has moved past a review with no record of it, or if a
+file's latest approval was recorded at the wrong review (intent.md at R1,
+src/spec.rs and open-pdd.toml at R2, trusted.md at R3).
 
 This is a convenience, not access control. A person (or an agent) with write
 access to the repository can edit approvals.json; protect it with code owners
@@ -89,11 +89,11 @@ def cmd_approve(args) -> int:
         return 2
     crate = pathlib.Path(args.crate)
     files = args.file or DEFAULT_FILES[args.review]
-    owners = {f: r for r, fs in DEFAULT_FILES.items() for f in fs}
-    wrong = [f"{f} (approved at {owners[f]})" for f in files if owners.get(f, args.review) != args.review]
-    if wrong:
-        print(f"Refusing: {', '.join(wrong)} cannot be approved at {args.review}.", file=sys.stderr)
-        return 2
+    for f in files:
+        owner = next((r for r, fs in DEFAULT_FILES.items() if f in fs), None)
+        if owner and owner != args.review:
+            print(f"Refusing: {f} is approved at review {owner}, not {args.review}.", file=sys.stderr)
+            return 2
     hashes = {}
     for f in files:
         p = crate / f
@@ -160,17 +160,15 @@ def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str]
             if f not in locked_files(data):
                 lines.append(f"{review}  {f}  not approved")
     latest = locked_files(data)
-    for review, files in DEFAULT_FILES.items():
-        for f in files:
-            if f in latest and latest[f]["review"] != review:
-                errors.append(f"{f}: latest approval is a {latest[f]['review']} record, but this file is "
-                              f"approved at {review}; record a {review} approval for it")
     for review, needed_by in REQUIRED_BY.items():
         if any((crate / later).exists() for later in needed_by):
             for f in DEFAULT_FILES[review]:
                 if f not in latest:
                     errors.append(f"{f}: no {review} approval recorded, but the crate has moved past "
                                   f"{review} ({', '.join(x for x in needed_by if (crate / x).exists())} exists)")
+                elif latest[f]["review"] != review:
+                    errors.append(f"{f}: its latest approval is recorded as {latest[f]['review']}, but this "
+                                  f"file is approved at {review}")
     return lines, errors
 
 

@@ -6,10 +6,9 @@
 [project]
 name = "<human-readable name>"
 package = "<cargo package name>"
-# Path from this crate's directory to the workspace root (the directory with
-# the root Cargo.toml): "../.." for examples/<name>, ".." for a crate directly
-# under the root. Gate commands run there.
-workspace = "<path from this crate to the workspace root>"
+# Path from this crate to the workspace root (the directory holding the root
+# Cargo.toml): "../.." for a crate at examples/<name>, ".." for one at <name>.
+workspace = "<path to the workspace root>"
 assurance_level = "<from the applicant's safety assessment>"
 
 [requirements]
@@ -29,17 +28,18 @@ tests = ["tests"]
 
 [lock]
 file = "pdd.lock"
-# Written by the approver with `open-pdd lock` after review R3. Add
-# "mutants.json" once the mutants have been reviewed, and lock again.
+# Written by the approver with `open-pdd lock` after review R3. Adding
+# "mutants.json" later changes this R2-approved file: it needs a change
+# request, R2 re-approval, then `open-pdd lock` again.
 files = [
     "open-pdd.toml",
     "intent.md",
     "trusted.md",
     "src/spec.rs",
-    # The pinned Verus release, relative to this crate (the same prefix as
-    # `workspace` above). The installer copies toolchain/verus.env into a
-    # project that has none; it must exist before `open-pdd lock`.
-    "<path from this crate to the workspace root>/toolchain/verus.env",
+    # The Verus pin, relative to this crate. The installer creates
+    # toolchain/verus.env at the project root if the project has none; the
+    # file must exist before `open-pdd lock`.
+    "<path to the workspace root>/toolchain/verus.env",
 ]
 
 [results]

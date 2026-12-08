@@ -20,13 +20,14 @@ it for each supported agent:
                opencode.json                      permission rules
   All agents   AGENTS.md                          the rules (managed block)
                pdd-agent.json                     guard configuration (created once)
-               toolchain/verus.env                pinned Verus release (created once,
-                                                  other projects only)
+               toolchain/verus.env                Verus pin the crate templates lock (created once)
 
 For another project, the workflow, tools and hook are copied into
 <project>/pdd/agent/. For the open-pdd repository itself they are used in
 place. `check` exits 1 if any generated file differs from what `install`
-would write; CI runs it so the adapters never drift from the workflow.
+would write, or if an adapter it wrote earlier is no longer generated;
+`install` removes those stale adapters (only files carrying its marker). CI
+runs `check` so the adapters never drift from the workflow.
 
 Adding an agent means adding one render function below.
 """
@@ -83,10 +84,10 @@ def render(target: pathlib.Path) -> dict[str, str]:
         for sub in ("workflow", "tools", "hooks"):
             for f in sorted((SRC / sub).rglob("*")):
                 if f.is_file() and "__pycache__" not in f.parts:
-                    files[f"pdd/agent/{sub}/{f.relative_to(SRC / sub).as_posix()}"] = fill(f.read_text(), p)
+                    files[f"pdd/agent/{sub}/{f.relative_to(SRC / sub).as_posix()}"] = fill(f.read_text(encoding="utf-8"), p)
 
-    steps = [(f, *parse(f.read_text())) for f in sorted((SRC / "workflow" / "steps").glob("*.md"))]
-    subagents = [(f, *parse(f.read_text())) for f in sorted((SRC / "workflow" / "subagents").glob("*.md"))]
+    steps = [(f, *parse(f.read_text(encoding="utf-8"))) for f in sorted((SRC / "workflow" / "steps").glob("*.md"))]
+    subagents = [(f, *parse(f.read_text(encoding="utf-8"))) for f in sorted((SRC / "workflow" / "subagents").glob("*.md"))]
 
     # ---- Claude Code ----
     for f, meta, body in steps:
@@ -116,23 +117,22 @@ def render(target: pathlib.Path) -> dict[str, str]:
             f"---\ndescription: {yaml_str(meta['description'])}\nmode: subagent\npermission:\n"
             "  read: deny\n  edit: deny\n  bash: deny\n  webfetch: deny\n---\n\n"
             + GENERATED.format(src=src) + "\n\n" + fill(body, p))
-    files[".opencode/plugins/pdd-guard.ts"] = fill((SRC / "adapters" / "opencode" / "pdd-guard.ts").read_text(), p)
+    files[".opencode/plugins/pdd-guard.ts"] = fill((SRC / "adapters" / "opencode" / "pdd-guard.ts").read_text(encoding="utf-8"), p)
 
     # ---- Shared and merged files ----
-    rules = fill((SRC / "workflow" / "rules.md").read_text(), p).strip()
+    rules = fill((SRC / "workflow" / "rules.md").read_text(encoding="utf-8"), p).strip()
     files["AGENTS.md"] = merge_block(target / "AGENTS.md", rules)
     files["CLAUDE.md"] = merge_claude_md(target / "CLAUDE.md")
     files[".claude/settings.json"] = merge_claude_settings(target / ".claude" / "settings.json", p)
     files["opencode.json"] = merge_opencode(target / "opencode.json")
+    if not p["in_place"] and not (target / "toolchain" / "verus.env").exists():
+        # The Verus pin the crate templates lock (created once; the project owns it after that).
+        files["toolchain/verus.env"] = (SRC.parent / "toolchain" / "verus.env").read_text(encoding="utf-8")
     if not (target / "pdd-agent.json").exists():
-        cfg = json.loads((SRC / "adapters" / "pdd-agent.default.json").read_text())
+        cfg = json.loads((SRC / "adapters" / "pdd-agent.default.json").read_text(encoding="utf-8"))
         if not p["in_place"]:
             cfg["open_pdd_root"] = str(SRC.parent)
         files["pdd-agent.json"] = json.dumps(cfg, indent=2) + "\n"
-    # The pinned Verus release that crate lock files name (created once; the
-    # project owns it afterwards and changes it only by reviewed change).
-    if not p["in_place"] and not (target / "toolchain" / "verus.env").exists():
-        files["toolchain/verus.env"] = (SRC.parent / "toolchain" / "verus.env").read_text()
     return files
 
 
@@ -140,7 +140,7 @@ def merge_block(path: pathlib.Path, rules: str) -> str:
     block = f"{BEGIN}\n{rules}\n{END}\n"
     if not path.exists():
         return block
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     if BEGIN in text and END in text:
         start, end = text.index(BEGIN), text.index(END) + len(END)
         return text[:start] + block.rstrip("\n") + text[end:]
@@ -152,12 +152,12 @@ def merge_claude_md(path: pathlib.Path) -> str:
     if not path.exists():
         return ("# Claude Code instructions\n\nThe open-pdd rules for coding agents are in AGENTS.md, "
                 "imported here.\n\n" + line + "\n")
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     return text if re.search(r"^@AGENTS\.md\s*$", text, re.M) else text.rstrip("\n") + "\n\n" + line + "\n"
 
 
 def merge_claude_settings(path: pathlib.Path, p: dict) -> str:
-    data = json.loads(path.read_text()) if path.exists() else {}
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     hooks = data.setdefault("hooks", {})
     pre = [h for h in hooks.get("PreToolUse", []) if "pdd_guard.py" not in json.dumps(h)]
     pre.append({
@@ -170,7 +170,7 @@ def merge_claude_settings(path: pathlib.Path, p: dict) -> str:
 
 
 def merge_opencode(path: pathlib.Path) -> str:
-    data = json.loads(path.read_text()) if path.exists() else {}
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     data.setdefault("$schema", "https://opencode.ai/config.json")
     perm = data.setdefault("permission", {})
     for key, rules in (("edit", {"*approvals.json": "deny", "*pdd-agent.json": "deny"}),
@@ -184,6 +184,27 @@ def merge_opencode(path: pathlib.Path) -> str:
     return json.dumps(data, indent=2) + "\n"
 
 
+MANAGED_DIRS = (".claude/skills", ".claude/agents", ".opencode/commands", ".opencode/agents")
+
+
+def stale(target: pathlib.Path, files: dict[str, str]) -> list[str]:
+    """Adapters this script wrote earlier (they carry its marker) that it no longer generates.
+
+    Files without the marker are the project's own and are never touched.
+    """
+    out = []
+    for d in MANAGED_DIRS:
+        base = target / d
+        for f in sorted(base.glob("pdd-*")) if base.exists() else []:
+            f = f / "SKILL.md" if f.is_dir() else f
+            rel = f.relative_to(target).as_posix()
+            if rel in files or not f.is_file():
+                continue
+            if "Generated by scripts/pdd_agents.py" in f.read_text(encoding="utf-8", errors="replace"):
+                out.append(rel)
+    return out
+
+
 def main() -> int:
     if len(sys.argv) != 3 or sys.argv[1] not in ("install", "check"):
         print(__doc__)
@@ -192,16 +213,8 @@ def main() -> int:
     files = render(target)
     if sys.argv[1] == "check":
         drift = [rel for rel, text in files.items()
-                 if not (target / rel).exists() or (target / rel).read_text() != text]
-        managed = {".claude/skills": "pdd-", ".claude/agents": "pdd-", ".opencode/commands": "pdd-",
-                   ".opencode/agents": "pdd-"}
-        for d, prefix in managed.items():
-            for f in (target / d).glob(f"{prefix}*") if (target / d).exists() else []:
-                rel = f.relative_to(target).as_posix()
-                if f.is_dir():
-                    rel += "/SKILL.md"
-                if rel not in files:
-                    drift.append(f"{rel} (stale: no longer generated)")
+                 if not (target / rel).exists() or (target / rel).read_text(encoding="utf-8") != text]
+        drift += [f"{rel} (stale: no longer generated)" for rel in stale(target, files)]
         if drift:
             print("Agent adapters are out of date; run: python3 scripts/pdd_agents.py install " + sys.argv[2])
             for d in drift:
@@ -209,10 +222,16 @@ def main() -> int:
             return 1
         print(f"Agent adapters are current ({len(files)} files).")
         return 0
+    for rel in stale(target, files):
+        old = target / rel
+        old.unlink()
+        if old.name == "SKILL.md" and not any(old.parent.iterdir()):
+            old.parent.rmdir()
+        print(f"Removed stale adapter {rel}")
     for rel, text in files.items():
         out = target / rel
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(text)
+        out.write_text(text, encoding="utf-8")
     if not paths_for(target)["in_place"]:
         for tool in (target / "pdd/agent/tools").glob("*.py"):
             tool.chmod(0o755)

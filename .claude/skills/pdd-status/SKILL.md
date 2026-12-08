@@ -24,7 +24,8 @@ Arguments: `$ARGUMENTS` (the crate directory; if empty, list crates that have an
 | spec drafted, no `spec-review.md` or the spec changed since | 2a | `/pdd-spec-check` |
 | pack ready, R2 not approved | waiting on R2 | a person reviews and approves |
 | R2 approved, `trusted.md` missing or R3 not approved | 3 | `/pdd-boundary`, then a person approves R3 |
-| R3 approved, gates failing or code missing | 4 and 5 | `/pdd-prove` |
+| R3 approved, no `pdd.lock` | waiting on lock | the approver runs `open-pdd --config <crate> lock` |
+| R3 approved and `pdd.lock` present, gates failing or code missing | 4 and 5 | `/pdd-prove` |
 | gates pass, no `mutants.json` or tests missing | 6 | `/pdd-tests` |
 | all of the above, receipt missing or stale | 8 | `/pdd-receipt` |
 | any approved file changed since approval | blocked | change request, re-review |
