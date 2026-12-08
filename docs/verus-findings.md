@@ -50,7 +50,7 @@ Status: 8 December 2026 (NZDT). Based on `examples/sector-handover`, an **illust
 
 ### What Verus handled well for stateful logic
 
-- **Single-step safety properties were automatic.** "No transfer without acceptance", "timeouts revert safely", "refused events change nothing", "offers only by the controller, one at a time" and "every step keeps the state well formed" all verified with empty proof bodies. Z3 case-splits the five event kinds and the protocol branches on its own.
+- **Single-step safety properties were automatic.** "No transfer without acceptance", "timeouts revert safely", "refused events never change control or open an offer", "offers only by the controller, one at a time" and "every step keeps the state well formed" all verified with empty proof bodies. Z3 case-splits the five event kinds and the protocol branches on its own.
 - **"Result equals spec" scales to a state machine.** `step` ensures `r == spec_step(h, e, now)`, a single clause that fixes the whole transition relation. All 13 code mutants were caught through it.
 - **Mutable state in a `Vec`.** `FlightTable::step_flight` proves the named flight moves as specified and every other flight is untouched (a frame property), plus the table invariant, with one lemma call and no other hints. `Vec::set` and `push` specs from `vstd` did the work.
 - **Encapsulation.** A private `Vec` field with `closed spec` view and invariant keeps unverified callers from breaking the invariant.

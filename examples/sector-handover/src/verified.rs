@@ -613,8 +613,9 @@ pub proof fn lemma_reject_cancel_rules(h: Handover, e: Event, now: u64)
 pub proof fn lemma_refused_changes_nothing(h: Handover, e: Event, now: u64)
     ensures
         // [HO-06] A refused event never changes control, and never opens or
-        // changes an offer. The only change it can cause is closing an offer
-        // that has lapsed by this time.
+        // changes an offer. The only changes it can cause are moving the clock
+        // to the event's time stamp (HO-07) and closing an offer that has
+        // lapsed by this time.
         is_refused(spec_step(h, e, now).1) ==> {
             let n = spec_step(h, e, now).0;
             &&& n.controller == h.controller

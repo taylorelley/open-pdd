@@ -11,7 +11,7 @@ The reviewer reads this instead of the code. Each requirement is either **proved
 | HO-03 | No transfer without acceptance by the offered sector | proved | `lemma_no_transfer_without_acceptance` |
 | HO-04 | Unanswered offers lapse at the timeout; control stays; late accept refused | proved | `lemma_timeout_reverts`; `lemma_handover_can_happen` (boundary) |
 | HO-05 | Reject by receiver, cancel by controller; control unchanged | proved | `lemma_reject_cancel_rules`; `lemma_no_transfer_without_acceptance` |
-| HO-06 | Refused events change nothing (derived) | proved | `lemma_refused_changes_nothing` |
+| HO-06 | Refused events never change control or open an offer; the clock may advance (derived) | proved | `lemma_refused_changes_nothing` |
 | HO-07 | Time going backwards is refused and changes nothing (derived) | proved | `lemma_refused_changes_nothing` |
 | HO-08 | Properties hold over any history of events | proved | `lemma_history` (induction), `run_events` ensures |
 | HO-09 | Many flights; one flight's events never touch another | proved | `FlightTable::step_flight` and `add_flight` ensures |

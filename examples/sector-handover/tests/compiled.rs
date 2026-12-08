@@ -181,6 +181,10 @@ fn ho08_random_histories_keep_the_safety_properties() {
         if n.controller != h.controller {
             assert_eq!(out, Outcome::Transferred);
             assert_eq!(e, Event::Accept { by: n.controller });
+            // The offer to the new controller was open and still live.
+            let Phase::Offered { to, at } = h.phase else { panic!("transfer without an open offer") };
+            assert_eq!(to, n.controller);
+            assert!(t >= h.clock && t - at < OFFER_TIMEOUT);
             transfers += 1;
         }
         h = n;
