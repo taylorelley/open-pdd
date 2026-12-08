@@ -32,6 +32,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 
 HERE = pathlib.Path(__file__).resolve().parent
 OURS = ["spec", "approvals"]
@@ -61,6 +62,23 @@ def find_cli(root: pathlib.Path) -> list[str] | None:
         if subprocess.run(["cargo", "build", "-q", "-p", "open-pdd"], cwd=root).returncode == 0:
             return [str(root / "target" / "debug" / "open-pdd")]
     return None
+
+
+def direct_command(crate: pathlib.Path, gate: str, root: pathlib.Path) -> tuple[list[str], pathlib.Path]:
+    """The `verify` or `test` command and its working directory, as the CLI would use them.
+
+    Reads `[verify] command`, `[test] command` and `[project] workspace` from
+    open-pdd.toml (docs/cli.md section 3), keeping the CLI's defaults when they
+    are absent, without needing the register or core files to exist yet.
+    """
+    cfg = tomllib.loads((crate / "open-pdd.toml").read_text(encoding="utf-8"))
+    project = cfg.get("project", {})
+    pkg = project.get("package") or package_name(crate)
+    default = ["cargo", "verus", "verify", "-p", pkg] if gate == "verify" else ["cargo", "test", "-p", pkg]
+    cmd = cfg.get(gate, {}).get("command") or default
+    ws = project.get("workspace")
+    cwd = (crate / ws).resolve() if ws else root
+    return [str(c) for c in cmd], cwd
 
 
 def package_name(crate: pathlib.Path) -> str:
@@ -144,10 +162,8 @@ def main() -> int:
             if gate in ("verify", "test") and not (have["trusted.md"] and have["src/verified.rs"]):
                 # The CLI loads the whole project (register and core included)
                 # before any gate, so before stage 4 run the tool directly.
-                pkg = package_name(crate)
-                cmd = (["cargo", "verus", "verify", "-p", pkg] if gate == "verify"
-                       else ["cargo", "test", "-p", pkg])
-                code, out = run(cmd, root)
+                cmd, cwd = direct_command(crate, gate, root)
+                code, out = run(cmd, cwd)
                 if gate == "verify" and code == 0 and not re.search(r"\b0 errors\b", out):
                     code = 1
                 print(f"===== {gate} (direct, before stage 4) =====\n{out}\n")

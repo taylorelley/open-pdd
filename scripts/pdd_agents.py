@@ -173,6 +173,8 @@ def merge_opencode(path: pathlib.Path) -> str:
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     data.setdefault("$schema", "https://opencode.ai/config.json")
     perm = data.setdefault("permission", {})
+    if isinstance(perm, str):  # "permission": "ask" is shorthand for {"*": "ask"}
+        perm = data["permission"] = {"*": perm}
     for key, rules in (("edit", {"*approvals.json": "deny", "*pdd-agent.json": "deny"}),
                        ("bash", {"*pdd_approve.py approve*": "deny", "*--no-verify*": "deny"})):
         cur = perm.get(key, {})

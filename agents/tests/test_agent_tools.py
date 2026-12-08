@@ -322,5 +322,31 @@ class SpecTests(Base):
         self.assertEqual(r.returncode, 0, r.stdout)
 
 
+class GateRunnerAndInstallerTests(Base):
+    def test_direct_verify_and_test_use_configured_commands(self):
+        sys.path.insert(0, str(AGENTS / "tools"))
+        import pdd_gates
+        cmd, cwd = pdd_gates.direct_command(self.crate, "test", self.root)
+        self.assertEqual(cmd, ["cargo", "test", "-p", "demo"])
+        self.assertEqual(cwd, self.root)
+        (self.crate / "open-pdd.toml").write_text(CONFIG.replace(
+            'package = "demo"', 'package = "demo"\nworkspace = "../.."') +
+            '\n[test]\ncommand = ["cargo", "test", "-p", "demo", "--features", "spec-support"]\n')
+        cmd, cwd = pdd_gates.direct_command(self.crate, "test", self.root)
+        self.assertEqual(cmd[-2:], ["--features", "spec-support"])
+        self.assertEqual(cwd, self.root.resolve())
+        cmd, _ = pdd_gates.direct_command(self.crate, "verify", self.root)
+        self.assertEqual(cmd, ["cargo", "verus", "verify", "-p", "demo"])
+
+    def test_installer_accepts_root_permission_shorthand(self):
+        sys.path.insert(0, str(AGENTS.parent / "scripts"))
+        import pdd_agents
+        cfg = self.root / "opencode.json"
+        cfg.write_text(json.dumps({"permission": "ask"}))
+        perm = json.loads(pdd_agents.merge_opencode(cfg))["permission"]
+        self.assertEqual(perm["*"], "ask")
+        self.assertEqual(perm["edit"]["*approvals.json"], "deny")
+
+
 if __name__ == "__main__":
     unittest.main()
