@@ -44,6 +44,7 @@ pub struct RegisterEntry {
 
 pub struct Project {
     pub loaded: Loaded,
+    pub req_id_re: Regex,
     pub cite_re: Regex,
     pub reg_tag_re: Regex,
     pub reg_id_re: Regex,
@@ -61,6 +62,7 @@ impl Project {
         let rp = &cfg.requirements.id_pattern;
         let gp = &cfg.register.id_pattern;
         let bad = |e: regex::Error| format!("invalid id_pattern: {e}");
+        let req_id_re = Regex::new(&format!("^(?:{rp})$")).map_err(bad)?;
         let cite_re = Regex::new(&format!(r"\[((?:{rp}))\]")).map_err(bad)?;
         let reg_tag_re = Regex::new(&format!(r"TRUSTED:\s*((?:{gp}))")).map_err(bad)?;
         let reg_id_re = Regex::new(&format!("^(?:{gp})$")).map_err(bad)?;
@@ -70,8 +72,20 @@ impl Project {
         let register_text = read(&loaded, &cfg.register.file)?;
         let register = parse_register(&register_text, gp, rp)?;
 
+        for s in &cfg.sources.spec {
+            if cfg
+                .sources
+                .core
+                .iter()
+                .any(|c| same(c, s.trim_start_matches("./")))
+            {
+                return Err(format!(
+                    "{s} is listed as both spec and core in [sources]; a file is one or the other"
+                ));
+            }
+        }
         let mut sources = Vec::new();
-        for path in rs_files(&loaded.resolve(&cfg.sources.src)) {
+        for path in rs_files(&loaded.resolve(&cfg.sources.src))? {
             let rel = rel_path(&loaded.dir, &path);
             let role = if cfg.sources.spec.iter().any(|s| same(s, &rel)) {
                 Role::Spec
@@ -92,13 +106,22 @@ impl Project {
         }
         let mut tests = Vec::new();
         for t in &cfg.sources.tests {
-            for path in rs_files(&loaded.resolve(t)) {
+            let root = loaded.resolve(t);
+            // An absent tests path is allowed; any other error is not.
+            if !root
+                .try_exists()
+                .map_err(|e| format!("cannot read {}: {e}", root.display()))?
+            {
+                continue;
+            }
+            for path in rs_files(&root)? {
                 let rel = rel_path(&loaded.dir, &path);
                 tests.push(source(&path, rel, Role::Other)?);
             }
         }
         Ok(Self {
             loaded,
+            req_id_re,
             cite_re,
             reg_tag_re,
             reg_id_re,
@@ -130,13 +153,13 @@ impl Project {
     }
 
     /// Requirements a test file cites: `[ID]` anywhere, or a test function
-    /// named after a known requirement (`fpv01_...` cites FPV-01).
+    /// named after a requirement (`fpv01_...` cites FPV-01). Names that look
+    /// like an ID but name no requirement are kept, so `trace` reports them.
     pub fn test_citations(&self, file: &SourceFile) -> BTreeSet<String> {
         let mut out = self.citations(&file.text);
-        let known = self.req_ids();
         for name in test_fn_names(&file.code) {
             if let Some(id) = id_from_test_name(&name) {
-                if known.contains(&id) {
+                if self.req_id_re.is_match(&id) && !self.reg_id_re.is_match(&id) {
                     out.insert(id);
                 }
             }
@@ -172,29 +195,39 @@ fn same(listed: &str, rel: &str) -> bool {
     listed.trim_start_matches("./") == rel
 }
 
-/// All `.rs` files under a path (or the path itself), sorted.
-pub fn rs_files(root: &Path) -> Vec<PathBuf> {
+/// All `.rs` files under a path (or the path itself), sorted. Any directory
+/// or entry that cannot be read is an error, so no gate sees a partial
+/// inventory. Directory symlinks are not followed (no cycles, no duplicates);
+/// a `.rs` symlink must resolve to a readable file.
+pub fn rs_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let err = |p: &Path, e: std::io::Error| format!("cannot read {}: {e}", p.display());
     let mut out = Vec::new();
     if root.is_file() {
         out.push(root.to_path_buf());
-        return out;
+        return Ok(out);
     }
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
+        for e in std::fs::read_dir(&dir).map_err(|e| err(&dir, e))? {
+            let e = e.map_err(|e| err(&dir, e))?;
             let p = e.path();
-            if p.is_dir() {
+            let ty = e.file_type().map_err(|e| err(&p, e))?;
+            if ty.is_dir() {
                 stack.push(p);
             } else if p.extension().is_some_and(|x| x == "rs") {
-                out.push(p);
+                // A symlinked `.rs` entry must resolve: an unreadable or
+                // dangling target is an error, not a silent omission.
+                let is_file = ty.is_file()
+                    || (ty.is_symlink()
+                        && std::fs::metadata(&p).map_err(|e| err(&p, e))?.is_file());
+                if is_file {
+                    out.push(p);
+                }
             }
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 pub fn rel_path(base: &Path, path: &Path) -> String {
@@ -217,16 +250,18 @@ struct Section {
 fn sections(text: &str, id_pattern: &str) -> Result<Vec<Section>, String> {
     let head = Regex::new(&format!(r"(?m)^#{{2,4}}[ \t]+((?:{id_pattern}))\b"))
         .map_err(|e| format!("invalid id_pattern: {e}"))?;
-    let any_head = Regex::new(r"(?m)^#").unwrap();
+    let any_head = Regex::new(r"(?m)^#{1,6}[ \t]").unwrap();
+    // Headings inside fenced code blocks do not count.
+    let masked = mask_fences(text);
     let mut out = Vec::new();
-    for c in head.captures_iter(text) {
+    for c in head.captures_iter(&masked) {
         let m = c.get(0).unwrap();
         let body_start = text[m.end()..]
             .find('\n')
             .map(|p| m.end() + p + 1)
             .unwrap_or(text.len());
         let body_end = any_head
-            .find_at(text, body_start)
+            .find_at(&masked, body_start)
             .map(|n| n.start())
             .unwrap_or(text.len());
         out.push(Section {
@@ -240,6 +275,46 @@ fn sections(text: &str, id_pattern: &str) -> Result<Vec<Section>, String> {
 
 /// Requirements, and IDs defined more than once (with their line).
 type ParsedRequirements = (Vec<Requirement>, Vec<(String, usize)>);
+
+/// The text with every line inside a ``` or ~~~ fence blanked (same length).
+fn mask_fences(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // CommonMark: a fence is 3 or more backticks or tildes; it closes only on
+    // a line of the same character, at least as long, with nothing after it.
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.split_inclusive('\n') {
+        let t = line.trim_start();
+        let run = |c: char| t.chars().take_while(|&x| x == c).count();
+        let marker = ['`', '~']
+            .into_iter()
+            .map(|c| (c, run(c)))
+            .find(|&(_, n)| n >= 3);
+        let inside = fence.is_some();
+        let mut is_fence_line = false;
+        match (fence, marker) {
+            (None, Some(m)) => {
+                fence = Some(m);
+                is_fence_line = true;
+            }
+            (Some((fc, fl)), Some((c, n))) if c == fc && n >= fl && t[n..].trim().is_empty() => {
+                fence = None;
+            }
+            _ => {}
+        }
+        if inside || is_fence_line {
+            for c in line.chars() {
+                if c == '\n' {
+                    out.push('\n');
+                } else {
+                    out.extend(std::iter::repeat_n(' ', c.len_utf8()));
+                }
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
 
 fn parse_requirements(text: &str, id_pattern: &str) -> Result<ParsedRequirements, String> {
     let evidence_re = Regex::new(r"(?m)^\s*\**Evidence:?\**:?\s*\**([A-Za-z]+)").unwrap();

@@ -4,8 +4,15 @@
 use crate::project::{Project, Role};
 use crate::report::{Findings, GateResult};
 use crate::rust::{self, FnKind};
+use regex::Regex;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+fn use_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\buse\s[^;]*;").unwrap())
+}
 
 pub fn run(p: &Project) -> GateResult {
     let mut f = Findings::default();
@@ -44,6 +51,55 @@ pub fn run(p: &Project) -> GateResult {
                     format!(
                         "defines '{}', which has the same name as a locked spec function",
                         h.name
+                    ),
+                );
+            } else if h.kind == FnKind::Spec {
+                f.error(
+                    format!("{}:{}", s.rel, h.line),
+                    format!(
+                        "defines spec fn '{}' outside the locked spec files; spec functions belong in a spec file",
+                        h.name
+                    ),
+                );
+            }
+        }
+        // An explicit import (or `use ... as`) of a locked name takes
+        // precedence over a glob import, so it could swap in another
+        // definition. Only glob imports of the spec module are allowed.
+        for m in use_re().find_iter(&s.code) {
+            for name in rust::words(m.as_str()) {
+                if spec_fns.contains(name) {
+                    f.error(
+                        format!("{}:{}", s.rel, rust::line_of(&s.code, m.start())),
+                        format!(
+                            "imports '{name}' by name; import the spec module with a glob (`use crate::spec::*;`) so locked names cannot be redirected"
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    // A glob import from any other module could also bring in a function
+    // with a locked name. In core files, only the spec modules and the
+    // pinned vstd prelude may be glob-imported.
+    let mut allowed_globs: BTreeSet<String> = BTreeSet::from(["vstd::prelude::*".to_string()]);
+    for s in p.sources.iter().filter(|s| s.role == Role::Spec) {
+        if let Some(m) = module_path(&cfg.sources.src, &s.rel) {
+            allowed_globs.insert(format!("{m}::*"));
+        }
+    }
+    for s in p.sources.iter().filter(|s| s.role == Role::Core) {
+        for m in use_re().find_iter(&s.code) {
+            let item: String = m.as_str().chars().filter(|c| !c.is_whitespace()).collect();
+            let item = item.trim_end_matches(';');
+            let item = item.split_once("use").map(|x| x.1).unwrap_or(item);
+            if item.contains('*') && !allowed_globs.contains(item) {
+                f.error(
+                    format!("{}:{}", s.rel, rust::line_of(&s.code, m.start())),
+                    format!(
+                        "glob import '{item}' in a core file; only {} may be glob-imported, so a locked name cannot come from elsewhere",
+                        allowed_globs.iter().cloned().collect::<Vec<_>>().join(", ")
                     ),
                 );
             }
@@ -164,4 +220,22 @@ fn compare(
             );
         }
     }
+}
+
+/// The module path of a source file, for example `src/spec.rs` -> `crate::spec`
+/// and `src/a/mod.rs` -> `crate::a`. None for the crate root.
+fn module_path(src: &str, rel: &str) -> Option<String> {
+    let src = src.trim_start_matches("./").trim_end_matches('/');
+    let inner = rel
+        .strip_prefix(src)?
+        .trim_start_matches('/')
+        .strip_suffix(".rs")?;
+    let mut parts: Vec<&str> = inner.split('/').collect();
+    if parts.last() == Some(&"mod") {
+        parts.pop();
+    }
+    if parts.is_empty() || parts == ["lib"] || parts == ["main"] {
+        return None;
+    }
+    Some(format!("crate::{}", parts.join("::")))
 }

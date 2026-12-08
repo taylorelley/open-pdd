@@ -39,7 +39,7 @@ pub fn run(p: &Project) -> GateResult {
         .collect();
     let mut test_cites: BTreeMap<String, String> = BTreeMap::new();
     for t in &p.tests {
-        for c in p.citations(&t.text) {
+        for c in p.test_citations(t) {
             test_cites.entry(c).or_insert_with(|| t.rel.clone());
         }
     }

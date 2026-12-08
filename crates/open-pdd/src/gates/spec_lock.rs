@@ -67,6 +67,7 @@ pub fn run(l: &Loaded, baseline: Option<&str>) -> GateResult {
     let lock_rel = cfg.lock.file.as_str();
     let conf = l.config_rel();
     let locked = |name: &str| {
+        let name = name.trim_start_matches("./");
         cfg.lock
             .files
             .iter()
@@ -158,16 +159,40 @@ pub fn run(l: &Loaded, baseline: Option<&str>) -> GateResult {
     f.into_result("spec-lock", summary, data)
 }
 
+/// `git show <base>:./<rel>` run in the config directory.
+fn git_show(dir: &Path, base: &str, rel: &str) -> Option<String> {
+    let o = Command::new("git")
+        .args([
+            "show",
+            &format!("{base}:./{}", rel.trim_start_matches("./")),
+        ])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    o.status
+        .success()
+        .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// The lock file path that the baseline's own configuration names, so a
+/// change that moves the lock file is compared with the old one.
+fn baseline_lock_rel(l: &Loaded, base: &str) -> Option<String> {
+    let mut names = vec![l.config_rel()];
+    if names[0] != crate::config::CONFIG_FILE {
+        names.push(crate::config::CONFIG_FILE.to_string());
+    }
+    let text = names.iter().find_map(|n| git_show(&l.dir, base, n))?;
+    let v: toml::Value = toml::from_str(&text).ok()?;
+    Some(
+        v.get("lock")
+            .and_then(|t| t.get("file"))
+            .and_then(|f| f.as_str())
+            .unwrap_or("pdd.lock")
+            .to_string(),
+    )
+}
+
 fn compare_baseline(l: &Loaded, base: &str, now: &str, f: &mut Findings) -> &'static str {
-    let lock_path = l.resolve(&l.cfg.lock.file);
-    let dir = lock_path
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let name = lock_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
     let lock_rel = l.cfg.lock.file.as_str();
     let ok = Command::new("git")
         .args([
@@ -176,7 +201,7 @@ fn compare_baseline(l: &Loaded, base: &str, now: &str, f: &mut Findings) -> &'st
             "--quiet",
             &format!("{base}^{{commit}}"),
         ])
-        .current_dir(dir)
+        .current_dir(&l.dir)
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
@@ -187,16 +212,21 @@ fn compare_baseline(l: &Loaded, base: &str, now: &str, f: &mut Findings) -> &'st
         );
         return "error";
     }
-    let out = Command::new("git")
-        .args(["show", &format!("{base}:./{name}")])
-        .current_dir(dir)
-        .output();
+    let base_rel = baseline_lock_rel(l, base).unwrap_or_else(|| lock_rel.to_string());
+    let moved = base_rel.trim_start_matches("./") != lock_rel.trim_start_matches("./");
+    let out = git_show(&l.dir, base, &base_rel);
+    if moved && out.is_some() {
+        f.error(
+            lock_rel,
+            format!("the lock file moved from {base_rel} (at {base}) to {lock_rel}: needs a change request and re-review"),
+        );
+    }
     match out {
-        Ok(o) if o.status.success() => {
-            let old = parse(&String::from_utf8_lossy(&o.stdout));
+        Some(text) => {
+            let old = parse(&text);
             let new = parse(now);
             if old == new {
-                return "unchanged";
+                return if moved { "moved" } else { "unchanged" };
             }
             for (file, h) in &new {
                 match old.get(file) {

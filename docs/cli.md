@@ -16,7 +16,7 @@ cargo install --path crates/open-pdd --locked
 cargo install --git https://github.com/taylorelley/open-pdd open-pdd --locked
 
 # Or run it in place
-cargo run -q -p open-pdd -- check
+cargo run -q -p open-pdd -- --config examples/flight-plan-validator check
 ```
 
 The tool itself builds with stable Rust. The `verify` and `mutate` gates call Verus, so they need the pinned Verus release on `PATH` (`scripts/setup-verus.sh`). All other gates are plain text checks and run anywhere.
@@ -42,7 +42,7 @@ open-pdd check [--gate <name>]... [--all] [--baseline <git-ref>] [--json]
 | (none) | Run the static gates: `spec-lock`, `trace`, `escape-hatch`, `contract`. These need no Verus and take well under a second. |
 | `--gate <name>` | Run only the named gate. Repeat to run several. |
 | `--all` | Run every gate: the static gates, then `verify`, `test` and `mutate`. |
-| `--baseline <git-ref>` | Also fail `spec-lock` if the lock file differs from the one at `<git-ref>` (for example the pull request's base branch). Use in CI to flag any change to approved files. |
+| `--baseline <git-ref>` | Also fail `spec-lock` if the lock file differs from the one at `<git-ref>` (for example the pull request's base branch), or was moved from the path the baseline's own configuration names. Use in CI to flag any change to approved files. |
 | `--json` | Print one JSON report on stdout instead of text (format in section 5). |
 
 Gates:
@@ -208,13 +208,14 @@ Any other text in the entry is for people.
 - `status` is `pass` or `fail`, for the whole run and for each gate. Warnings do not fail a gate.
 - A gate may add a `data` object with counts (for example `verify` gives `results`, `verus_version`; `test` gives `passed`, `failed`; `mutate` gives `mutants`). Treat its fields as informative; they may grow.
 - `severity` is `error` or `warning`. `location` is a path relative to the config directory, optionally with `:line`, or empty.
-- Each gate also writes its own object, in the same shape, to `<results dir>/<gate>.json`. `verify` also writes `verify-output.txt`, `test` writes `test-output.txt` and `mutate` writes `mutate.json` with one entry per mutant (`id`, `req`, `what`, `status`: `caught`, `survived` or `invalid`).
+- Each gate also writes its own object, in the same shape, to `<results dir>/<gate>.json`. `verify` also writes `verify-output.txt`, `test` writes `test-output.txt` and `mutate` lists one entry per mutant (`id`, `req`, `what`, `status`: `caught`, `survived` or `invalid`) under `data.mutants` in `mutate.json`, and as a plain array in `mutate-mutants.json`.
 
 Agent adapters should run `open-pdd check --json`, show failing findings to the developer with their locations, and never edit a locked file to make a gate pass. If `contract` or `spec-lock` fails, the right response is a change request, not a code change.
 
 ## 6. Limits of this version
 
 - `contract`, `trace` and `escape-hatch` read source text, not Verus's internal view of each function, as architecture.md asks for. They are conservative (they fail on anything they do not recognise), but a determined author could hide a clause with macros. Reading Verus's own output is planned.
+- `contract` rejects `spec fn` definitions outside the spec files and any `use` that names a locked spec function, so a locked name cannot be redirected. In core files the only glob imports allowed are the spec modules (for example `crate::spec::*`) and `vstd::prelude::*`. Names that come from macros or from dependencies other than `vstd` are not resolved.
 - `contract` checks the clauses, not the function signature. A change to parameter types would show up as a compile or proof failure in the shell, not as a contract finding.
 - The lock protects files only if the lock file is itself protected (code owners, branch protection) and `--baseline` runs on pull requests.
 - No gate runs proofs with several solver seeds yet, and there is no `dataflow`, `kani` or `lint` gate.

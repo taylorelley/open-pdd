@@ -122,6 +122,12 @@ fn is_ident_byte(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
 }
 
+/// The identifiers in a piece of code.
+pub fn words(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+}
+
 /// 1-based line number of a byte offset.
 pub fn line_of(text: &str, offset: usize) -> usize {
     text[..offset.min(text.len())]
@@ -185,16 +191,17 @@ fn word_re() -> &'static Regex {
 /// Find every function header in comment-free source text.
 pub fn fn_headers(code: &str) -> Vec<FnHeader> {
     let b = code.as_bytes();
+    let masked = mask_attrs_and_literals(code);
     let mut out = Vec::new();
-    for m in fn_re().captures_iter(code) {
+    for m in fn_re().captures_iter(&masked) {
         let whole = m.get(0).unwrap();
         let name = m[1].to_string();
         // Modifiers: text back to the previous item boundary.
-        let start = code[..whole.start()]
+        let start = masked[..whole.start()]
             .rfind([';', '{', '}'])
             .map(|p| p + 1)
             .unwrap_or(0);
-        let prefix = &code[start..whole.start()];
+        let prefix = &masked[start..whole.start()];
         let mut public = false;
         let mut kind = FnKind::Exec;
         for w in word_re().find_iter(prefix) {
@@ -350,9 +357,160 @@ pub fn split_top_level(s: &str) -> Vec<String> {
     out
 }
 
-/// A clause with all whitespace removed, for comparison.
+/// A clause in canonical form, for comparison: whitespace inside string and
+/// character literals is kept; elsewhere a run of whitespace is dropped
+/// unless it separates two word characters (so `x as u8` never equals
+/// `xasu8`), where it becomes one space.
 pub fn normalise_clause(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).collect()
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let chars: Vec<char> = s.trim().chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        // Raw strings (r"..", r#".."#, br#".."#): copy through to the closing
+        // quote followed by the same number of hashes.
+        if c == 'r'
+            && (i == 0
+                || !word(chars[i - 1])
+                || (chars[i - 1] == 'b' && (i < 2 || !word(chars[i - 2]))))
+        {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] == '#' {
+                j += 1;
+            }
+            if j < chars.len() && chars[j] == '"' {
+                let hashes = j - i - 1;
+                let mut k = j + 1;
+                let mut end = chars.len();
+                while k < chars.len() {
+                    if chars[k] == '"'
+                        && k + hashes < chars.len()
+                        && chars[k + 1..=k + hashes].iter().all(|&h| h == '#')
+                    {
+                        end = k + 1 + hashes;
+                        break;
+                    }
+                    k += 1;
+                }
+                out.extend(&chars[i..end]);
+                i = end;
+                continue;
+            }
+        }
+        if c == '"' || c == '\'' {
+            // Copy the literal through unchanged (a lifetime has no closing quote
+            // on the same token, so only copy when one is found nearby).
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] != c {
+                if chars[j] == '\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            if c == '"' || j <= i + 3 {
+                let end = (j + 1).min(chars.len());
+                out.extend(&chars[i..end]);
+                i = end;
+                continue;
+            }
+        }
+        if c.is_whitespace() {
+            let mut j = i;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            let before = out.chars().last();
+            let after = chars.get(j).copied();
+            if let (Some(b), Some(a)) = (before, after) {
+                if word(b) && word(a) {
+                    out.push(' ');
+                }
+            }
+            i = j;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// Blank out attributes (`#[...]`, `#![...]`) and string literals, keeping
+/// byte offsets and newlines, so text inside them is never read as an item
+/// boundary or a `spec`/`proof`/`pub` modifier.
+fn mask_attrs_and_literals(code: &str) -> String {
+    let b = code.as_bytes();
+    let mut out = b.to_vec();
+    let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
+        for c in out.iter_mut().take(to.min(b.len())).skip(from) {
+            if *c != b'\n' {
+                *c = b' ';
+            }
+        }
+    };
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'#' {
+            let mut j = i + 1;
+            if j < b.len() && b[j] == b'!' {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b'[' {
+                if let Some(close) = matching_skipping_strings(b, j) {
+                    blank(&mut out, i, close + 1);
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        if b[i] == b'"' {
+            let end = string_end(b, i);
+            blank(&mut out, i, end);
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    // Blanked ranges start and end on ASCII delimiters, so whole characters
+    // are replaced and the result is valid UTF-8 of the same length.
+    String::from_utf8(out).unwrap_or_else(|_| code.to_string())
+}
+
+/// Index just past the string literal starting at `open` (a `"`).
+fn string_end(b: &[u8], open: usize) -> usize {
+    let mut j = open + 1;
+    while j < b.len() && b[j] != b'"' {
+        if b[j] == b'\\' {
+            j += 1;
+        }
+        j += 1;
+    }
+    (j + 1).min(b.len())
+}
+
+/// Like `matching`, but brackets inside string literals do not count.
+fn matching_skipping_strings(b: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut k = open;
+    while k < b.len() {
+        match b[k] {
+            b'"' => {
+                k = string_end(b, k);
+                continue;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(k);
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    None
 }
 
 /// If the clause is exactly one call `path::name(args)`, return `name`.
@@ -433,6 +591,22 @@ pub(crate) fn internal() {}
         );
         assert_eq!(h[3].clauses("decreases"), ["n"]);
         assert!(!h[4].public);
+    }
+
+    #[test]
+    fn raw_strings_keep_their_contents() {
+        assert_ne!(
+            normalise_clause(r##"post(r#"a " : b"#, r)"##),
+            normalise_clause(r##"post(r#"a ":b"#, r)"##)
+        );
+        assert_eq!(
+            normalise_clause(r##"post( r#"a " : b"# , r )"##),
+            r##"post(r#"a " : b"#,r)"##
+        );
+        assert_ne!(
+            normalise_clause("post(x as u8, r)"),
+            normalise_clause("post(xasu8, r)")
+        );
     }
 
     #[test]

@@ -169,6 +169,9 @@ fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
             .filter(|g| a.gates.iter().any(|s| s == g))
             .collect()
     };
+    if a.baseline.is_some() && !selected.contains(&"spec-lock") {
+        return Err("--baseline applies only to the spec-lock gate, which is not selected".into());
+    }
     let project = Project::load(loaded)?;
     let mut results: Vec<GateResult> = Vec::new();
     for g in selected {

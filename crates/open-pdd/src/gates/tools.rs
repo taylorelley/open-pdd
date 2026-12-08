@@ -275,14 +275,43 @@ pub fn mutate(p: &Project) -> GateResult {
             return f.into_result("mutate", "not run", json!(null));
         }
     };
+    // The mutated file must be inside the copy, never the real tree.
+    if cfg_abs.strip_prefix(&ws_abs).is_err() {
+        f.error(
+            l.config_rel(),
+            format!(
+                "the config directory {} is not inside the workspace {}; mutation needs it there",
+                cfg_abs.display(),
+                ws_abs.display()
+            ),
+        );
+        return f.into_result("mutate", "not run", json!(null));
+    }
     let crate_rel = rel_path(&ws_abs, &cfg_abs);
     let work = std::env::temp_dir().join(format!("open-pdd-mutate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     if let Err(e) = copy_tree(&ws_abs, &work) {
+        let _ = std::fs::remove_dir_all(&work);
         f.error("", format!("cannot copy the workspace: {e}"));
         return f.into_result("mutate", "not run", json!(null));
     }
     let target: PathBuf = work.join(&crate_rel).join(&spec.file);
+    // The target must be a regular file (not a symlink) whose full resolved
+    // path is inside the copy, so writes can never reach the real tree.
+    let not_link = std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_file());
+    let inside = not_link
+        && match (target.canonicalize(), work.canonicalize()) {
+            (Ok(t), Ok(w)) => t.starts_with(w),
+            _ => false,
+        };
+    if !inside {
+        let _ = std::fs::remove_dir_all(&work);
+        f.error(
+            mfile,
+            format!("{} does not resolve inside the workspace copy", spec.file),
+        );
+        return f.into_result("mutate", "not run", json!(null));
+    }
     let cmd = l.mutate_command();
 
     let mut results = Vec::new();
@@ -347,7 +376,7 @@ pub fn mutate(p: &Project) -> GateResult {
     let data = json!({"command": cmd, "mutants": results});
     save(
         l,
-        "mutate.json",
+        "mutate-mutants.json",
         &serde_json::to_string_pretty(&data["mutants"]).unwrap_or_default(),
     );
     f.into_result(
