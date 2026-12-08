@@ -622,7 +622,11 @@ pub proof fn lemma_refused_changes_nothing(h: Handover, e: Event, now: u64)
         },
         // [HO-07] An event stamped before the latest event processed leaves the
         // state exactly as it was.
-        now < h.clock ==> spec_step(h, e, now) == (h, Outcome::Refused(Refusal::ClockWentBack)),
+        well_formed(h) && now < h.clock ==> spec_step(h, e, now) == (h, Outcome::Refused(
+            Refusal::ClockWentBack,
+        )),
+        // [HO-01] A state that is not well formed is refused and left as it is.
+        !well_formed(h) ==> spec_step(h, e, now) == (h, Outcome::Refused(Refusal::InvalidState)),
 {
 }
 
