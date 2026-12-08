@@ -25,6 +25,15 @@ fn ho01_starts_under_one_known_sector() {
     assert_eq!(h.phase, Phase::Steady);
     assert_eq!(new_handover(NUM_SECTORS, 0), None);
     assert_eq!(new_handover(255, 0), None);
+    // A state built by hand outside the verified constructors, with an
+    // unknown controller or a self-offer, is refused and left unchanged.
+    for bad in [
+        Handover { controller: 200, phase: Phase::Steady, clock: 0 },
+        Handover { controller: 1, phase: Phase::Offered { to: 1, at: 0 }, clock: 0 },
+        Handover { controller: 1, phase: Phase::Offered { to: 2, at: 9 }, clock: 0 },
+    ] {
+        assert_eq!(step(bad, Event::Tick, 5), (bad, Outcome::Refused(Refusal::InvalidState)));
+    }
 }
 
 #[test]
@@ -111,6 +120,11 @@ fn ho07_clock_going_back_is_refused() {
     let (h, out) = step(o, Event::Accept { by: 2 }, 49);
     assert_eq!(out, Outcome::Refused(Refusal::ClockWentBack));
     assert_eq!(h, o);
+    // A refused event still moves the clock (documented in HO-07), so a
+    // later message stamped before it is refused too.
+    let (h, out) = step(o, Event::Offer { by: 5, to: 6 }, 60);
+    assert_eq!(out, Outcome::Refused(Refusal::NotController));
+    assert_eq!(step(h, Event::Accept { by: 2 }, 55).1, Outcome::Refused(Refusal::ClockWentBack));
 }
 
 #[test]
@@ -206,7 +220,10 @@ fn ho10_no_panic_on_extreme_values() {
     for h in [odd, start(0), offered(0, 1, u64::MAX)] {
         for t in [0, 1, OFFER_TIMEOUT, u64::MAX - 1, u64::MAX] {
             for e in [Event::Tick, Event::Accept { by: 255 }, Event::Offer { by: 255, to: 0 }] {
-                let _ = step(h, e, t);
+                let (n, out) = step(h, e, t);
+                if h == odd {
+                    assert_eq!((n, out), (odd, Outcome::Refused(Refusal::InvalidState)));
+                }
             }
         }
     }

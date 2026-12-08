@@ -70,7 +70,9 @@ pub struct Handover {
     pub controller: u8,
     /// Whether a handover offer is open.
     pub phase: Phase,
-    /// Time of the last event accepted for this flight.
+    /// Time stamp of the latest event processed for this flight, whether
+    /// it was carried out or refused (an event stamped in the past does not
+    /// move it).
     pub clock: u64,
 }
 
@@ -92,6 +94,7 @@ pub enum Event {
 /// Why an event was refused.
 #[derive(PartialEq, Eq, Debug, Clone, Copy)]
 pub enum Refusal {
+    InvalidState,
     ClockWentBack,
     UnknownSector,
     UnknownFlight,
@@ -165,9 +168,14 @@ pub open spec fn no_offer_refusal(h: Handover, now: u64) -> Refusal {
 
 /// What one event does to one flight: the new state and the outcome.
 pub open spec fn spec_step(h: Handover, e: Event, now: u64) -> (Handover, Outcome) {
-    if now < h.clock {
-        // [HO-07] An event stamped before the last accepted event is refused
-        // and changes nothing at all.
+    if !well_formed(h) {
+        // [HO-01] A state that is not well formed (built outside the verified
+        // constructors, since `Handover` has public fields) is refused and
+        // left as it is, so no step ever starts from a bad state.
+        (h, Outcome::Refused(Refusal::InvalidState))
+    } else if now < h.clock {
+        // [HO-07] An event stamped before the latest event already processed
+        // is refused and changes nothing at all.
         (h, Outcome::Refused(Refusal::ClockWentBack))
     } else {
         // [HO-04] Time moves first, so an offer that has lapsed is closed
@@ -284,6 +292,16 @@ fn lapsed_exec(h: Handover, now: u64) -> (r: bool)
     }
 }
 
+fn well_formed_exec(h: Handover) -> (r: bool)
+    ensures
+        r == well_formed(h),
+{
+    h.controller < NUM_SECTORS && match h.phase {
+        Phase::Steady => true,
+        Phase::Offered { to, at } => to < NUM_SECTORS && to != h.controller && at <= h.clock,
+    }
+}
+
 /// Apply one event, stamped with time `now`, to one flight.
 pub fn step(h: Handover, e: Event, now: u64) -> (r: (Handover, Outcome))
     ensures
@@ -292,6 +310,9 @@ pub fn step(h: Handover, e: Event, now: u64) -> (r: (Handover, Outcome))
         // every state, event and time.
         r == spec_step(h, e, now),
 {
+    if !well_formed_exec(h) {
+        return (h, Outcome::Refused(Refusal::InvalidState));
+    }
     if now < h.clock {
         return (h, Outcome::Refused(Refusal::ClockWentBack));
     }
@@ -599,7 +620,7 @@ pub proof fn lemma_refused_changes_nothing(h: Handover, e: Event, now: u64)
             &&& n.controller == h.controller
             &&& (n.phase == h.phase || (offer_lapsed(h, now) && n.phase == Phase::Steady))
         },
-        // [HO-07] An event stamped before the last accepted event leaves the
+        // [HO-07] An event stamped before the latest event processed leaves the
         // state exactly as it was.
         now < h.clock ==> spec_step(h, e, now) == (h, Outcome::Refused(Refusal::ClockWentBack)),
 {

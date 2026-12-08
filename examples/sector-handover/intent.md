@@ -13,7 +13,7 @@ Assurance level (illustrative): AL3. This is an example only; no safety assessme
 Each requirement has an ID. The spec clauses in `src/verified.rs`, the tests and `receipt.md` cite these IDs, and `scripts/check_evidence.py` checks the links.
 
 ### HO-01
-Single control. Every tracked flight is controlled by exactly one sector at all times, and that sector is one of the known sectors (synthetic: 0 to 7). A flight can only start being tracked under a known sector.
+Single control. Every tracked flight is controlled by exactly one sector at all times, and that sector is one of the known sectors (synthetic: 0 to 7). A flight can only start being tracked under a known sector, and an invalid state handed in from outside the verified code is refused and left unchanged.
 
 ### HO-02
 Offer rules. Only the controlling sector may offer a flight, only to a different known sector, and only when no offer for that flight is open. Making an offer does not change control, and while an offer is open the receiving sector does not have control.
@@ -31,7 +31,7 @@ Reject and cancel. The sector named in an open offer may reject it, and the cont
 Derived requirement: a refused event never changes control and never opens or changes an offer. The only change it can cause is closing an offer that has lapsed by that time (HO-04). Not stated by the user; added when formalising so that a stream of bad messages cannot move a flight.
 
 ### HO-07
-Derived requirement: an event stamped earlier than the last accepted event for that flight is refused and changes nothing. Not stated by the user; added because the timeout (HO-04) is only meaningful if time does not go backwards. Derived requirements go back to the safety assessment for review (DO-278A expects this **[verify clause]**).
+Derived requirement: an event stamped earlier than the latest event already processed for that flight is refused and changes nothing. Every other event, including a refused one, moves the flight's clock to its time stamp, so that offers lapse on time (HO-04). Not stated by the user; added because the timeout (HO-04) is only meaningful if time does not go backwards. Consequence for review: a refused message stamped far in the future moves the clock forward, which lapses open offers early and makes later correctly stamped messages refused as `ClockWentBack`. Time stamps are trusted (TCB-04). Derived requirements go back to the safety assessment for review (DO-278A expects this **[verify clause]**).
 
 ### HO-08
 Whole histories. HO-01 to HO-07 hold over any sequence of events, not only one step at a time: from a valid start, every state reached is valid, and at the end either no transfer has happened and control never moved, or control is with the sector whose acceptance was the most recent transfer.

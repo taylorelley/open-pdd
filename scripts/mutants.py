@@ -50,7 +50,7 @@ def failing_functions(out: str, text: str, rel_file: str) -> set[str]:
     lines = text.splitlines()
     names = set()
     for path, line in LOC_RE.findall(out):
-        if not path.endswith(rel_file):
+        if not path.endswith(str(rel_file)):
             continue
         for n in range(min(int(line), len(lines)) - 1, -1, -1):
             m = FN_RE.search(lines[n])

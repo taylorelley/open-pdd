@@ -138,8 +138,8 @@
       "id": "S05",
       "req": "HO-07",
       "what": "protocol accepts events stamped in the past",
-      "from": "    if now < h.clock {\n        // [HO-07] An event stamped before the last accepted event is refused\n        // and changes nothing at all.\n        (h, Outcome::Refused(Refusal::ClockWentBack))",
-      "to": "    if false {\n        // [HO-07] An event stamped before the last accepted event is refused\n        // and changes nothing at all.\n        (h, Outcome::Refused(Refusal::ClockWentBack))",
+      "from": "    } else if now < h.clock {\n        // [HO-07] An event stamped before the latest event already processed\n        // is refused and changes nothing at all.\n        (h, Outcome::Refused(Refusal::ClockWentBack))",
+      "to": "    } else if false {\n        // [HO-07] An event stamped before the latest event already processed\n        // is refused and changes nothing at all.\n        (h, Outcome::Refused(Refusal::ClockWentBack))",
       "expect_fail_in": [
         "lemma_refused_changes_nothing"
       ]
