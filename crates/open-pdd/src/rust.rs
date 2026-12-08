@@ -442,7 +442,7 @@ pub fn normalise_clause(s: &str) -> String {
 /// Blank out attributes (`#[...]`, `#![...]`) and string literals, keeping
 /// byte offsets and newlines, so text inside them is never read as an item
 /// boundary or a `spec`/`proof`/`pub` modifier.
-fn mask_attrs_and_literals(code: &str) -> String {
+pub fn mask_attrs_and_literals(code: &str) -> String {
     let b = code.as_bytes();
     let mut out = b.to_vec();
     let blank = |out: &mut Vec<u8>, from: usize, to: usize| {

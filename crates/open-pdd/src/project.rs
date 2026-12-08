@@ -288,7 +288,10 @@ fn mask_fences(text: &str) -> String {
         let marker = ['`', '~']
             .into_iter()
             .map(|c| (c, run(c)))
-            .find(|&(_, n)| n >= 3);
+            .find(|&(_, n)| n >= 3)
+            // A backtick fence's info string may not contain a backtick
+            // (```code``` on one line is inline code, not a fence).
+            .filter(|&(c, n)| fence.is_some() || c != '`' || !t[n..].contains('`'));
         let inside = fence.is_some();
         let mut is_fence_line = false;
         match (fence, marker) {

@@ -194,6 +194,9 @@ pub fn mutate(p: &Project) -> GateResult {
     let l = &p.loaded;
     let mut f = Findings::default();
     let mfile = l.cfg.mutate.file.as_str();
+    // Clear the per-mutant list first, so a run that stops early never
+    // leaves an earlier run's entries looking current.
+    save(l, "mutate-mutants.json", "[]");
     let spec = match load_mutants(l) {
         Ok(s) => s,
         Err(e) => {
@@ -201,12 +204,14 @@ pub fn mutate(p: &Project) -> GateResult {
             return f.into_result("mutate", "no mutants", json!(null));
         }
     };
-    if l.cfg
-        .sources
-        .spec
-        .iter()
-        .any(|s| s.trim_start_matches("./") == spec.file)
-    {
+    let same_file = |a: &str, b: &str| {
+        let (pa, pb) = (l.resolve(a), l.resolve(b));
+        match (pa.canonicalize(), pb.canonicalize()) {
+            (Ok(x), Ok(y)) => x == y,
+            _ => lexical(&pa) == lexical(&pb),
+        }
+    };
+    if l.cfg.sources.spec.iter().any(|s| same_file(s, &spec.file)) {
         f.error(
             mfile,
             format!(
@@ -433,4 +438,19 @@ fn clean_up(work: &Path, f: &mut Findings) {
     if let Err(e) = remove_copy(work) {
         f.warn("", format!("{e}; remove it by hand"));
     }
+}
+
+/// A path with `.` components removed and `..` applied, without touching disk.
+fn lexical(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }

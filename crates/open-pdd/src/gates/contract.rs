@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 fn use_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\buse\s[^;]*;").unwrap())
+    RE.get_or_init(|| Regex::new(r"\buse\b[^;]*;").unwrap())
 }
 
 pub fn run(p: &Project) -> GateResult {
@@ -66,11 +66,12 @@ pub fn run(p: &Project) -> GateResult {
         // An explicit import (or `use ... as`) of a locked name takes
         // precedence over a glob import, so it could swap in another
         // definition. Only glob imports of the spec module are allowed.
-        for m in use_re().find_iter(&s.code) {
+        let code = rust::mask_attrs_and_literals(&s.code);
+        for m in use_re().find_iter(&code) {
             for name in rust::words(m.as_str()) {
                 if spec_fns.contains(name) {
                     f.error(
-                        format!("{}:{}", s.rel, rust::line_of(&s.code, m.start())),
+                        format!("{}:{}", s.rel, rust::line_of(&code, m.start())),
                         format!(
                             "imports '{name}' by name; import the spec module with a glob (`use crate::spec::*;`) so locked names cannot be redirected"
                         ),
@@ -90,13 +91,14 @@ pub fn run(p: &Project) -> GateResult {
         }
     }
     for s in p.sources.iter().filter(|s| s.role == Role::Core) {
-        for m in use_re().find_iter(&s.code) {
+        let code = rust::mask_attrs_and_literals(&s.code);
+        for m in use_re().find_iter(&code) {
             let item: String = m.as_str().chars().filter(|c| !c.is_whitespace()).collect();
             let item = item.trim_end_matches(';');
             let item = item.split_once("use").map(|x| x.1).unwrap_or(item);
             if item.contains('*') && !allowed_globs.contains(item) {
                 f.error(
-                    format!("{}:{}", s.rel, rust::line_of(&s.code, m.start())),
+                    format!("{}:{}", s.rel, rust::line_of(&code, m.start())),
                     format!(
                         "glob import '{item}' in a core file; only {} may be glob-imported, so a locked name cannot come from elsewhere",
                         allowed_globs.iter().cloned().collect::<Vec<_>>().join(", ")

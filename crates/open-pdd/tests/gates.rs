@@ -706,6 +706,67 @@ fn trace_fence_closes_only_on_long_enough_marker() {
     assert_eq!(code, 0, "{out}");
 }
 
+#[test]
+fn trace_inline_code_line_is_not_a_fence() {
+    let f = Fixture::new();
+    f.edit("intent.md", "### FPV-02", "```inline```\n\n### FPV-02");
+    f.edit(
+        "intent.md",
+        "no other code.\n\nEvidence: proved\n",
+        "no other code.\n",
+    );
+    f.relock();
+    assert_fails(
+        f.check("trace"),
+        "FPV-02 has no 'Evidence: proved|tested|assumed' line",
+    );
+}
+
+#[test]
+fn contract_ignores_use_in_string_literal() {
+    let f = Fixture::new();
+    f.edit(
+        "src/verified.rs",
+        "pub use crate::spec::*;\n",
+        "pub use crate::spec::*;\n\npub const HELP: &str = \"use crate::shell::*; use x::emergency_post;\";\n",
+    );
+    let (code, out) = f.check("contract");
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn contract_catches_braced_use_alias() {
+    let f = Fixture::new();
+    f.edit(
+        "src/verified.rs",
+        "pub use crate::spec::*;\n",
+        "pub use crate::spec::*;\nuse{crate::spec::parse_ssr_post as emergency_post};\n",
+    );
+    let (code, out) = f.check("contract");
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("imports 'emergency_post' by name"), "{out}");
+}
+
+#[test]
+fn mutate_refuses_spec_file_by_another_spelling() {
+    let f = Fixture::new();
+    f.edit(
+        "mutants.json",
+        "\"file\": \"src/verified.rs\"",
+        "\"file\": \"./src/spec.rs\"",
+    );
+    std::fs::create_dir_all(f.path("pdd/results")).unwrap();
+    std::fs::write(
+        f.path("pdd/results/mutate-mutants.json"),
+        "[{\"id\": \"old\"}]",
+    )
+    .unwrap();
+    let (code, out) = f.check("mutate");
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("a spec file"), "{out}");
+    assert_eq!(f.read("pdd/results/mutate-mutants.json").trim(), "[]");
+}
+
 #[cfg(unix)]
 #[test]
 fn mutate_refuses_symlinked_target() {
