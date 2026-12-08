@@ -28,6 +28,7 @@ open-pdd repository. Set OPEN_PDD to override.
 
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -60,6 +61,11 @@ def find_cli(root: pathlib.Path) -> list[str] | None:
         if subprocess.run(["cargo", "build", "-q", "-p", "open-pdd"], cwd=root).returncode == 0:
             return [str(root / "target" / "debug" / "open-pdd")]
     return None
+
+
+def package_name(crate: pathlib.Path) -> str:
+    m = re.search(r'^name\s*=\s*"([^"]+)"', (crate / "Cargo.toml").read_text(), re.M)
+    return m.group(1) if m else crate.name
 
 
 def have_verus() -> bool:
@@ -136,6 +142,18 @@ def main() -> int:
                 continue
             if gate == "mutate" and not have["mutants.json"]:
                 skip(gate, "no mutants.json yet (stage 6)")
+                continue
+            if gate in ("verify", "test") and not have["trusted.md"]:
+                # The CLI loads the whole project (register included) before any
+                # gate, so before stage 3 run the configured tool directly.
+                pkg = package_name(crate)
+                cmd = (["cargo", "verus", "verify", "-p", pkg] if gate == "verify"
+                       else ["cargo", "test", "-p", pkg])
+                code, out = run(cmd, root)
+                if gate == "verify" and code == 0 and not re.search(r"\b0 errors\b", out):
+                    code = 1
+                print(f"===== {gate} (direct, before stage 3) =====\n{out}\n")
+                results.append((gate, "passed" if code == 0 else "FAILED", f"exit {code}"))
                 continue
             if cli is None:
                 cli = find_cli(root)

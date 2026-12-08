@@ -6,7 +6,8 @@ Spec file: `src/spec.rs`, SHA-256 `<from pdd_approve.py status>`.
 
 ## 1. Mechanical checks
 
-<Output of `pdd_spec.py check`, as printed.>
+<!-- pdd:check -->
+<!-- /pdd:check -->
 
 ## 2. Verus on the spec alone
 
@@ -14,7 +15,8 @@ Spec file: `src/spec.rs`, SHA-256 `<from pdd_approve.py status>`.
 
 ## 3. Clause table
 
-<Output of `pdd_spec.py table`: requirement, spec item, formal text, author's English.>
+<!-- pdd:table -->
+<!-- /pdd:table -->
 
 ## 4. Back-translation compared
 

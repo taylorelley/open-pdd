@@ -8,6 +8,11 @@ Usage:
                                 contracts: the input for independent
                                 back-translation
   pdd_spec.py table   <crate>   markdown table of spec items for the R2 pack
+  pdd_spec.py pack    <crate> <template>
+                                write (or refresh) <crate>/spec-review.md from
+                                the template, filling the check output and the
+                                clause table between their markers and keeping
+                                everything else as it is
 
 The contracts are the `[[contract]]` entries in the crate's open-pdd.toml
 (docs/cli.md section 3): for each public core function, the exact `requires`
@@ -199,7 +204,32 @@ def cmd_table(crate: pathlib.Path) -> int:
     return 0
 
 
+def cmd_pack(crate: pathlib.Path, template: pathlib.Path) -> int:
+    import contextlib
+    import io
+    out = crate / "spec-review.md"
+    text = out.read_text() if out.exists() else template.read_text().replace("<crate>", crate.name)
+    for marker, fn in (("check", cmd_check), ("table", cmd_table)):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            fn(crate)
+        start, end = f"<!-- pdd:{marker} -->", f"<!-- /pdd:{marker} -->"
+        if start not in text or end not in text:
+            print(f"{out}: markers {start} ... {end} not found; section not filled")
+            continue
+        a, b = text.index(start) + len(start), text.index(end)
+        body = buf.getvalue().strip()
+        if marker == "check":
+            body = "```\n" + body + "\n```"
+        text = text[:a] + "\n" + body + "\n" + text[b:]
+    out.write_text(text)
+    print(f"Wrote {out}: mechanical check and clause table filled; the other sections are for the author.")
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) == 4 and sys.argv[1] == "pack":
+        return cmd_pack(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]))
     if len(sys.argv) != 3 or sys.argv[1] not in ("check", "formal", "table"):
         print(__doc__)
         return 2

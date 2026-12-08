@@ -16,10 +16,10 @@ A proof only shows that code meets a spec. Nothing in the proof shows the spec i
 2. **Verify the spec on its own.** Run `python3 agents/tools/pdd_gates.py <crate> verify`. Examples, satisfiability lemmas and spec lemmas must verify. If Verus is not available locally, say so and note that the CI run on the branch is the record.
 3. **Independent back-translation (advisory).** Produce the formal view with comments removed:
    `python3 agents/tools/pdd_spec.py formal <crate>`
-   Hand that output, and nothing else, to the `pdd-back-translator` subagent. It must not see `intent.md`, the English comments or your summary. It returns, for each requirement ID and contract, a plain-English reading of what the formal text actually says.
+   Hand that output, unchanged and in full however long it is, and nothing else, to the `pdd-back-translator` subagent. Do not abridge, summarise or reorder it: the point is that the reader sees exactly what Verus sees. It must not see `intent.md`, the English comments or your summary. It returns, for each requirement ID and contract, a plain-English reading of what the formal text actually says.
 4. **Compare.** For each clause, put three things side by side: the requirement text from `intent.md`, the author's English comment, and the back-translation. Flag every difference in meaning, however small (a boundary included or excluded, a unit, a missing abnormal case, a rounding direction). Do not resolve the differences yourself; list them for the reviewer.
 5. **Coverage of the requirements.** For each requirement, list which spec functions and contracts formalise it and which examples exercise it. Flag requirements with no formal clause, clauses with no requirement, and abnormal cases in the requirements with no example.
-6. **Write `<crate>/spec-review.md`** following `agents/workflow/templates/spec-review.md`, including the clause table from `python3 agents/tools/pdd_spec.py table <crate>`, the comparison, the flags, and the gate results exactly as printed.
+6. **Write `<crate>/spec-review.md`.** Start it with `python3 agents/tools/pdd_spec.py pack <crate> agents/workflow/templates/spec-review.md`, which fills the mechanical check and the clause table (re-run it after any spec change). Then fill in the other sections: the Verus result exactly as printed, the comparison, the coverage and the flags.
 
 ## Finish
 
