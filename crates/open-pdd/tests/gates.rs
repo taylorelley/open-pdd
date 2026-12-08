@@ -685,6 +685,33 @@ fn dangling_rs_symlink_is_an_error() {
     assert!(out.contains("ghost.rs"), "{out}");
 }
 
+#[cfg(unix)]
+#[test]
+fn dangling_configured_tests_symlink_is_an_error() {
+    let f = Fixture::new();
+    f.edit(
+        "open-pdd.toml",
+        "tests = [\"tests\"]",
+        "tests = [\"tests\", \"ghost.rs\"]",
+    );
+    std::os::unix::fs::symlink(f.path("no-such-target.rs"), f.path("ghost.rs")).unwrap();
+    let (code, out) = f.check("trace");
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("ghost.rs"), "{out}");
+}
+
+#[test]
+fn absent_configured_tests_path_is_allowed() {
+    let f = Fixture::new();
+    f.edit(
+        "open-pdd.toml",
+        "tests = [\"tests\"]",
+        "tests = [\"tests\", \"no-such-dir\"]",
+    );
+    let (code, out) = f.check("trace");
+    assert_eq!(code, 0, "{out}");
+}
+
 #[test]
 fn unreadable_source_dir_is_an_error() {
     let f = Fixture::new();

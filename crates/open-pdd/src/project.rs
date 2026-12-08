@@ -107,12 +107,12 @@ impl Project {
         let mut tests = Vec::new();
         for t in &cfg.sources.tests {
             let root = loaded.resolve(t);
-            // An absent tests path is allowed; any other error is not.
-            if !root
-                .try_exists()
-                .map_err(|e| format!("cannot read {}: {e}", root.display()))?
-            {
-                continue;
+            // An absent tests path is allowed; any other error is not. A
+            // symlink counts as present, so a dangling one fails below.
+            match std::fs::symlink_metadata(&root) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("cannot read {}: {e}", root.display())),
             }
             for path in rs_files(&root)? {
                 let rel = rel_path(&loaded.dir, &path);
