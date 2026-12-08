@@ -24,25 +24,9 @@ It also copies `toolchain/verus.env` (the pinned Verus release that each crate's
 
 The gates come from the open-pdd CLI (`cargo install --path crates/open-pdd`, see [cli.md](cli.md)).
 
-**Workspace prerequisites.** The crate template (`agents/workflow/templates/Cargo.toml`) inherits its edition, licence, `vstd` dependency and lints from the workspace, and `/pdd-intent` only adds the new crate to `members`. Before the first crate, a person makes sure the root `Cargo.toml` has at least this (the `vstd` version must match the Verus release in `toolchain/verus.env`; copy it from open-pdd's own root `Cargo.toml`):
+**Workspace prerequisites.** The crate template (`agents/workflow/templates/Cargo.toml`) inherits its edition, licence, `vstd` dependency and lints from the workspace, and `/pdd-intent` only adds the new crate to `members`. Before the first crate, a person makes sure the root `Cargo.toml` has at least what `agents/workflow/templates/workspace-Cargo.toml` shows (installed with the workflow, at `pdd/agent/workflow/templates/workspace-Cargo.toml`). Its `vstd` version must match the Verus release pinned in **the project's own** `toolchain/verus.env`, which the installer leaves alone if it already exists; do not copy the version from a newer open-pdd checkout.
 
-```toml
-[workspace]
-resolver = "2"
-members = []
-
-[workspace.package]
-edition = "2021"
-license = "Apache-2.0"   # your project's licence
-
-[workspace.dependencies]
-vstd = "=<version matching toolchain/verus.env>"
-
-[workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)', 'cfg(verus_keep_ghost)', 'cfg(verus_keep_ghost_body)'] }
-```
-
-**CI.** Each crate needs a CI job that runs its gates, `receipt --check`, and keeps a `receipt --with-results` artefact (see the `verify` and `example-in-progress` jobs in `.github/workflows/verify.yml`). Until one exists, the commands report verification as pending rather than pointing at a CI record that does not exist.
+**CI.** Each crate needs a CI job that runs its gates, `receipt --check`, and keeps a `receipt --with-results` artefact (see the `verify` and `example-in-progress` jobs in `.github/workflows/verify.yml`). `/pdd-spec-check`, `/pdd-prove` and `/pdd-receipt` are told to check for such a job, and for a run on the commit under review, and to report verification as pending if there is none. That is an instruction to the agent, not a mechanical check: the gate runner itself only reports that Verus did not run.
 
 ## 2. The commands
 

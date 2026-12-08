@@ -51,7 +51,10 @@ No implementation yet: `src/verified.rs` must not exist.
    Include boundaries (lowest and highest valid input, just outside each limit), every abnormal case in the requirements, and at least one case per derived requirement. Use `by (compute)` or `by (compute_only)` for arithmetic that needs it.
 6. **Satisfiability lemmas.** For every contract, prove that every input meeting the precondition has at least one result meeting the postcondition, and, where there is a precondition, prove separately that some input meets it:
    ```rust
+   /// [XXX-01] Every admitted input has a result meeting the postcondition of `f`.
    proof fn sat_f(a: u16, b: u32) requires f_pre(a, b) ensures exists|r: Option<u16>| f_post(a, b, r) { ... }
+
+   /// [XXX-01] Some input meets the precondition of `f` (QNH 1013, TA 3000 ft).
    proof fn sat_f_pre() ensures exists|a: u16, b: u32| f_pre(a, b) { assert(f_pre(1013, 3000)); }
    ```
    For a postcondition of the form `r == spec_f(...)` the first is immediate; still write it, it costs one line. A contract with no result for some admitted input makes every proof that uses it vacuous, and so does a precondition no input can meet: `sat_f` would then hold for nothing. `pdd_spec.py check` requires `sat_f` for every contract and `sat_f_pre` for every contract with `requires`.
