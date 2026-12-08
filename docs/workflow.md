@@ -105,7 +105,9 @@ What this does **not** remove: DO-278A source code review objectives also cover 
 | Software assurance level (AL1 to AL6) and plans (PSAA etc.) | Not in skeleton | Not started |
 
 ## 4. Not covered yet
-- Agent integration (OpenCode and Claude Code commands for each step).
+
+Agent integration for Claude Code and OpenCode is in [agents.md](agents.md).
+
 - Coding standard and its checker.
 - Structural coverage strategy under DO-333.
 - Building erased Verus code with a qualified compiler (for example Ferrocene).
