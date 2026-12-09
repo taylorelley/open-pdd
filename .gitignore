@@ -1,4 +1,5 @@
 /target
 /.verus
 Cargo.lock.bak
+**/pdd/results/
 __pycache__/

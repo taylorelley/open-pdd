@@ -1,0 +1,94 @@
+# open-pdd gate configuration for this crate. See docs/cli.md.
+#
+# This file is gate configuration, so it is locked with the spec: a change
+# needs review and a new `open-pdd lock` by the approver.
+
+[project]
+name = "Sector handover state machine"
+package = "sector-handover"
+workspace = "../.."
+assurance_level = "AL3 (illustrative example, no safety assessment done)"
+
+[requirements]
+file = "intent.md"
+
+[register]
+file = "trusted.md"
+id_pattern = "TCB-[0-9]+"
+# Sign-offs are placeholders in this example. Set true for a real baseline.
+require_signoff = false
+
+[sources]
+src = "src"
+spec = ["src/spec.rs"]
+core = ["src/spec/verified.rs"]
+tests = ["tests"]
+
+[lock]
+file = "pdd.lock"
+files = [
+    "open-pdd.toml",
+    "intent.md",
+    "trusted.md",
+    "src/spec.rs",
+    "mutants.json",
+    "../../toolchain/verus.env",
+]
+
+[results]
+dir = "pdd/results"
+
+[receipt]
+file = "receipt.md"
+
+[verify]
+command = ["cargo", "verus", "verify", "-p", "sector-handover"]
+
+[test]
+command = ["cargo", "test", "-p", "sector-handover"]
+
+[mutate]
+file = "mutants.json"
+
+# Contract bindings: each public function in the verified core states exactly
+# these clauses, each a call to a spec fn in src/spec.rs.
+
+[[contract]]
+fn = "step"
+req = "HO-03"
+ensures = ["step_post(h, e, now, r)"]
+
+[[contract]]
+fn = "new_handover"
+req = "HO-01"
+ensures = ["new_handover_post(controller, now, r)"]
+
+[[contract]]
+fn = "run_events"
+req = "HO-08"
+ensures = ["run_events_post(h, events@, r)"]
+
+[[contract]]
+fn = "new"
+req = "HO-09"
+ensures = ["new_table_post(r.view_flights())"]
+
+[[contract]]
+fn = "len"
+req = "HO-09"
+ensures = ["table_len_post(self.view_flights(), r)"]
+
+[[contract]]
+fn = "flight"
+req = "HO-09"
+ensures = ["flight_post(self.view_flights(), idx, r)"]
+
+[[contract]]
+fn = "add_flight"
+req = "HO-09"
+ensures = ["add_flight_post(old(self).view_flights(), final(self).view_flights(), controller, now, r)"]
+
+[[contract]]
+fn = "step_flight"
+req = "HO-09"
+ensures = ["step_flight_post(old(self).view_flights(), final(self).view_flights(), idx, e, now, r)"]

@@ -1,4 +1,4 @@
-//! Verified core: a state machine for a synthetic sector handover.
+//! Locked specification for the sector handover state machine.
 //!
 //! ILLUSTRATIVE ONLY. The protocol below is invented for this example and is
 //! not based on any real air traffic procedure. Sectors are numbered 0 to 7,
@@ -16,22 +16,26 @@
 //!     └─ timeout: control stays where it was. ◄─────────┘
 //! ```
 //!
-//! Everything in this file is inside `verus!` and is checked by Verus. Each
-//! `requires`/`ensures` clause carries a plain English comment and the
-//! requirement ID from `intent.md` that it formalises, so a reviewer can read
-//! the specification without reading the implementation or the proof.
+//! This file is the formal specification (low-level requirements): the
+//! protocol (`spec_step`), the safety properties proved about it (the
+//! `lemma_*` proof functions) and the contract predicates (`*_post`) that the
+//! verified implementation in `spec/verified.rs` is bound to in
+//! `open-pdd.toml`. It is approved at spec review (R2) and locked: its SHA-256
+//! is recorded in `pdd.lock`, and `open-pdd check` fails if it changes without
+//! a new lock. The coding agent may not edit it. If a proof cannot be
+//! completed against it, the agent raises a change request instead.
 //!
-//! [HO-10] Verus also checks, for every function here and every input, that no
-//! arithmetic overflows or underflows, no vector is indexed out of bounds, and
-//! every loop and recursion terminates. No `assume`, `admit` or
-//! `external_body` is used in this file; `scripts/check_evidence.py` enforces
-//! that.
+//! Each clause carries a plain English comment and the requirement ID from
+//! `intent.md` that it formalises, so a reviewer can read the specification
+//! without reading the implementation.
 //!
-//! Public executable functions have no `requires` clauses on their inputs, so
-//! unverified callers (the shell, tests, other crates) cannot break them by
-//! passing bad values. Bad values are refused, and the refusal is specified.
+//! The implementation lives in the child module `verified`, so that it can see
+//! the private vector inside `FlightTable` while the trusted shell and every
+//! other caller cannot.
 
 use vstd::prelude::*;
+
+pub mod verified;
 
 verus! {
 
@@ -273,170 +277,6 @@ pub open spec fn spec_step(h: Handover, e: Event, now: u64) -> (Handover, Outcom
                 }
             },
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Implementation: one step
-// ---------------------------------------------------------------------------
-
-fn lapsed_exec(h: Handover, now: u64) -> (r: bool)
-    ensures
-        r == offer_lapsed(h, now),
-{
-    match h.phase {
-        Phase::Steady => false,
-        // The `at <= now` test comes first, so the subtraction cannot underflow
-        // even on a state that is not well formed.
-        Phase::Offered { at, .. } => at <= now && now - at >= OFFER_TIMEOUT,
-    }
-}
-
-fn well_formed_exec(h: Handover) -> (r: bool)
-    ensures
-        r == well_formed(h),
-{
-    h.controller < NUM_SECTORS && match h.phase {
-        Phase::Steady => true,
-        Phase::Offered { to, at } => to < NUM_SECTORS && to != h.controller && at <= h.clock,
-    }
-}
-
-/// Apply one event, stamped with time `now`, to one flight.
-pub fn step(h: Handover, e: Event, now: u64) -> (r: (Handover, Outcome))
-    ensures
-        // [HO-02] [HO-03] [HO-04] [HO-05] [HO-06] [HO-07] The new state and
-        // outcome are exactly what the specification `spec_step` says, for
-        // every state, event and time.
-        r == spec_step(h, e, now),
-{
-    if !well_formed_exec(h) {
-        return (h, Outcome::Refused(Refusal::InvalidState));
-    }
-    if now < h.clock {
-        return (h, Outcome::Refused(Refusal::ClockWentBack));
-    }
-    let lapsed = lapsed_exec(h, now);
-    let t = Handover {
-        controller: h.controller,
-        phase: if lapsed {
-            Phase::Steady
-        } else {
-            h.phase
-        },
-        clock: now,
-    };
-    let no_offer = if lapsed {
-        Refusal::OfferLapsed
-    } else {
-        Refusal::NoOpenOffer
-    };
-    match e {
-        Event::Tick => (
-            t,
-            if lapsed {
-                Outcome::Lapsed
-            } else {
-                Outcome::NoChange
-            },
-        ),
-        Event::Offer { by, to } => {
-            if by >= NUM_SECTORS || to >= NUM_SECTORS {
-                (t, Outcome::Refused(Refusal::UnknownSector))
-            } else if by != t.controller {
-                (t, Outcome::Refused(Refusal::NotController))
-            } else if to == by {
-                (t, Outcome::Refused(Refusal::OfferToSelf))
-            } else {
-                match t.phase {
-                    Phase::Offered { .. } => (t, Outcome::Refused(Refusal::OfferAlreadyOpen)),
-                    Phase::Steady => (
-                        Handover {
-                            controller: t.controller,
-                            phase: Phase::Offered { to, at: now },
-                            clock: now,
-                        },
-                        Outcome::Offered,
-                    ),
-                }
-            }
-        },
-        Event::Accept { by } => {
-            if by >= NUM_SECTORS {
-                (t, Outcome::Refused(Refusal::UnknownSector))
-            } else {
-                match t.phase {
-                    Phase::Steady => (t, Outcome::Refused(no_offer)),
-                    Phase::Offered { to, .. } => {
-                        if to != by {
-                            (t, Outcome::Refused(Refusal::NotOfferedSector))
-                        } else {
-                            (
-                                Handover { controller: by, phase: Phase::Steady, clock: now },
-                                Outcome::Transferred,
-                            )
-                        }
-                    },
-                }
-            }
-        },
-        Event::Reject { by } => {
-            if by >= NUM_SECTORS {
-                (t, Outcome::Refused(Refusal::UnknownSector))
-            } else {
-                match t.phase {
-                    Phase::Steady => (t, Outcome::Refused(no_offer)),
-                    Phase::Offered { to, .. } => {
-                        if to != by {
-                            (t, Outcome::Refused(Refusal::NotOfferedSector))
-                        } else {
-                            (
-                                Handover {
-                                    controller: t.controller,
-                                    phase: Phase::Steady,
-                                    clock: now,
-                                },
-                                Outcome::Rejected,
-                            )
-                        }
-                    },
-                }
-            }
-        },
-        Event::Cancel { by } => {
-            if by >= NUM_SECTORS {
-                (t, Outcome::Refused(Refusal::UnknownSector))
-            } else if by != t.controller {
-                (t, Outcome::Refused(Refusal::NotController))
-            } else {
-                match t.phase {
-                    Phase::Steady => (t, Outcome::Refused(no_offer)),
-                    Phase::Offered { .. } => (
-                        Handover { controller: t.controller, phase: Phase::Steady, clock: now },
-                        Outcome::Cancelled,
-                    ),
-                }
-            }
-        },
-    }
-}
-
-/// Start tracking a flight under sector `controller` at time `now`.
-pub fn new_handover(controller: u8, now: u64) -> (r: Option<Handover>)
-    ensures
-        // [HO-01] A flight starts under exactly one known sector, with no
-        // offer open. An unknown sector is refused.
-        r == if is_sector(controller) {
-            Some(Handover { controller, phase: Phase::Steady, clock: now })
-        } else {
-            None::<Handover>
-        },
-        r matches Some(h) ==> well_formed(h),
-{
-    if controller < NUM_SECTORS {
-        Some(Handover { controller, phase: Phase::Steady, clock: now })
-    } else {
-        None
     }
 }
 
@@ -726,41 +566,14 @@ pub proof fn lemma_history(h: Handover, es: Seq<(Event, u64)>)
     }
 }
 
-/// [HO-08] Apply a history of events to one flight, in order.
-pub fn run_events(h: Handover, events: &[(Event, u64)]) -> (r: Handover)
-    ensures
-        // [HO-08] The result is the specified state after the whole history.
-        r == run(h, events@),
-{
-    let mut cur = h;
-    let mut i: usize = 0;
-    while i < events.len()
-        invariant
-            0 <= i <= events@.len(),
-            cur == run(h, events@.take(i as int)),
-        decreases events@.len() - i,
-    {
-        let (e, t) = events[i];
-        proof {
-            assert(events@.take(i as int + 1).drop_last() =~= events@.take(i as int));
-            assert(events@.take(i as int + 1).last() == events@[i as int]);
-        }
-        let (next, _) = step(cur, e, t);
-        cur = next;
-        i += 1;
-    }
-    proof {
-        assert(events@.take(i as int) =~= events@);
-    }
-    cur
-}
-
 // ---------------------------------------------------------------------------
 // Flight table (HO-09): many flights, one state machine each
 // ---------------------------------------------------------------------------
 
 /// The handover state of every tracked flight, indexed by flight number.
-/// The vector is private: only the verified methods below can change it.
+/// The vector is private: only this module and the verified implementation
+/// (its child module `verified`) can see it, so only the verified methods can
+/// change it.
 pub struct FlightTable {
     flights: Vec<Handover>,
 }
@@ -770,124 +583,125 @@ impl FlightTable {
     pub closed spec fn view_flights(&self) -> Seq<Handover> {
         self.flights@
     }
+}
 
-    /// [HO-01] [HO-09] Table invariant: no more than MAX_FLIGHTS flights, and
-    /// every flight is in a well-formed state.
-    pub closed spec fn inv(&self) -> bool {
-        &&& self.flights@.len() <= MAX_FLIGHTS
-        &&& forall|i: int| 0 <= i < self.flights@.len() ==> well_formed(#[trigger] self.flights@[i])
+/// [HO-01] [HO-09] Table invariant: no more than MAX_FLIGHTS flights, and
+/// every flight is in a well-formed state.
+pub open spec fn table_inv(s: Seq<Handover>) -> bool {
+    &&& s.len() <= MAX_FLIGHTS
+    &&& forall|i: int| 0 <= i < s.len() ==> well_formed(#[trigger] s[i])
+}
+
+// ---------------------------------------------------------------------------
+// Contracts of the public functions in `verified` (bound in open-pdd.toml)
+// ---------------------------------------------------------------------------
+
+/// Contract of `step`.
+pub open spec fn step_post(h: Handover, e: Event, now: u64, r: (Handover, Outcome)) -> bool {
+    // [HO-02] [HO-03] [HO-04] [HO-05] [HO-06] [HO-07] The new state and
+    // outcome are exactly what the specification `spec_step` says, for
+    // every state, event and time.
+    r == spec_step(h, e, now)
+}
+
+/// Contract of `new_handover`.
+pub open spec fn new_handover_post(controller: u8, now: u64, r: Option<Handover>) -> bool {
+    // [HO-01] A flight starts under exactly one known sector, with no
+    // offer open. An unknown sector is refused.
+    &&& r == if is_sector(controller) {
+        Some(Handover { controller, phase: Phase::Steady, clock: now })
+    } else {
+        None::<Handover>
     }
+    &&& r matches Some(h) ==> well_formed(h)
+}
 
-    /// An empty table.
-    pub fn new() -> (r: Self)
-        ensures
-            // [HO-09] A new table is empty and meets the table invariant.
-            r.inv(),
-            r.view_flights().len() == 0,
-    {
-        FlightTable { flights: Vec::new() }
+/// Contract of `run_events`.
+pub open spec fn run_events_post(h: Handover, events: Seq<(Event, u64)>, r: Handover) -> bool {
+    // [HO-08] The result is the specified state after the whole history.
+    r == run(h, events)
+}
+
+/// Contract of `FlightTable::new`.
+pub open spec fn new_table_post(t: Seq<Handover>) -> bool {
+    // [HO-09] A new table is empty and meets the table invariant.
+    &&& table_inv(t)
+    &&& t.len() == 0
+}
+
+/// Contract of `FlightTable::len`.
+pub open spec fn table_len_post(t: Seq<Handover>, r: usize) -> bool {
+    r == t.len()
+}
+
+/// Contract of `FlightTable::flight`.
+pub open spec fn flight_post(t: Seq<Handover>, idx: usize, r: Option<Handover>) -> bool {
+    r == if idx < t.len() {
+        Some(t[idx as int])
+    } else {
+        None::<Handover>
     }
+}
 
-    /// Number of flights in the table.
-    pub fn len(&self) -> (r: usize)
-        ensures
-            r == self.view_flights().len(),
-    {
-        self.flights.len()
-    }
-
-    /// The handover state of flight `idx`, if there is one.
-    pub fn flight(&self, idx: usize) -> (r: Option<Handover>)
-        ensures
-            r == if idx < self.view_flights().len() {
-                Some(self.view_flights()[idx as int])
+/// Contract of `FlightTable::add_flight`. `old` and `new` are the table
+/// before and after the call.
+pub open spec fn add_flight_post(
+    old: Seq<Handover>,
+    new: Seq<Handover>,
+    controller: u8,
+    now: u64,
+    r: Result<usize, Refusal>,
+) -> bool {
+    // [HO-09] A flight is added, under a known sector with no offer
+    // open, exactly when the sector is known and the table has room.
+    // Nothing else in the table changes. Otherwise nothing changes.
+    &&& match r {
+        Ok(idx) => {
+            &&& is_sector(controller)
+            &&& old.len() < MAX_FLIGHTS
+            &&& idx == old.len()
+            &&& new == old.push(Handover { controller, phase: Phase::Steady, clock: now })
+        },
+        Err(why) => {
+            &&& new == old
+            &&& why == if !is_sector(controller) {
+                Refusal::UnknownSector
             } else {
-                None::<Handover>
-            },
-    {
-        if idx < self.flights.len() {
-            Some(self.flights[idx])
-        } else {
-            None
-        }
+                Refusal::TableFull
+            }
+            &&& (!is_sector(controller) || old.len() >= MAX_FLIGHTS)
+        },
     }
+    // [HO-01] [HO-09] The table invariant is kept.
+    &&& table_inv(old) ==> table_inv(new)
+}
 
-    /// Start tracking a new flight under sector `controller` at time `now`.
-    /// Returns its flight number.
-    pub fn add_flight(&mut self, controller: u8, now: u64) -> (r: Result<usize, Refusal>)
-        ensures
-            // [HO-09] A flight is added, under a known sector with no offer
-            // open, exactly when the sector is known and the table has room.
-            // Nothing else in the table changes. Otherwise nothing changes.
-            match r {
-                Ok(idx) => {
-                    &&& is_sector(controller)
-                    &&& old(self).view_flights().len() < MAX_FLIGHTS
-                    &&& idx == old(self).view_flights().len()
-                    &&& final(self).view_flights() == old(self).view_flights().push(
-                        Handover { controller, phase: Phase::Steady, clock: now },
-                    )
-                },
-                Err(why) => {
-                    &&& final(self).view_flights() == old(self).view_flights()
-                    &&& why == if !is_sector(controller) {
-                        Refusal::UnknownSector
-                    } else {
-                        Refusal::TableFull
-                    }
-                    &&& (!is_sector(controller) || old(self).view_flights().len() >= MAX_FLIGHTS)
-                },
-            },
-            // [HO-01] [HO-09] The table invariant is kept.
-            old(self).inv() ==> final(self).inv(),
-    {
-        if controller >= NUM_SECTORS {
-            return Err(Refusal::UnknownSector);
-        }
-        if self.flights.len() >= MAX_FLIGHTS {
-            return Err(Refusal::TableFull);
-        }
-        let idx = self.flights.len();
-        self.flights.push(Handover { controller, phase: Phase::Steady, clock: now });
-        Ok(idx)
+/// Contract of `FlightTable::step_flight`. `old` and `new` are the table
+/// before and after the call.
+pub open spec fn step_flight_post(
+    old: Seq<Handover>,
+    new: Seq<Handover>,
+    idx: usize,
+    e: Event,
+    now: u64,
+    r: Outcome,
+) -> bool {
+    // [HO-09] The named flight moves exactly as `spec_step` says, and
+    // the outcome is the one `spec_step` gives.
+    &&& idx < old.len() ==> {
+        &&& new == old.update(idx as int, spec_step(old[idx as int], e, now).0)
+        &&& r == spec_step(old[idx as int], e, now).1
     }
-
-    /// Apply one event, stamped with time `now`, to flight `idx`.
-    pub fn step_flight(&mut self, idx: usize, e: Event, now: u64) -> (r: Outcome)
-        ensures
-            // [HO-09] The named flight moves exactly as `spec_step` says, and
-            // the outcome is the one `spec_step` gives.
-            idx < old(self).view_flights().len() ==> {
-                &&& final(self).view_flights() == old(self).view_flights().update(
-                    idx as int,
-                    spec_step(old(self).view_flights()[idx as int], e, now).0,
-                )
-                &&& r == spec_step(old(self).view_flights()[idx as int], e, now).1
-            },
-            // [HO-09] An unknown flight number is refused and nothing changes.
-            idx >= old(self).view_flights().len() ==> {
-                &&& r == Outcome::Refused(Refusal::UnknownFlight)
-                &&& final(self).view_flights() == old(self).view_flights()
-            },
-            // [HO-09] An event for one flight never changes any other flight.
-            final(self).view_flights().len() == old(self).view_flights().len(),
-            forall|j: int|
-                0 <= j < old(self).view_flights().len() && j != idx
-                    ==> #[trigger] final(self).view_flights()[j] == old(self).view_flights()[j],
-            // [HO-01] [HO-09] The table invariant is kept.
-            old(self).inv() ==> final(self).inv(),
-    {
-        if idx >= self.flights.len() {
-            return Outcome::Refused(Refusal::UnknownFlight);
-        }
-        let h = self.flights[idx];
-        let (next, out) = step(h, e, now);
-        proof {
-            lemma_step_keeps_well_formed(h, e, now);
-        }
-        self.flights.set(idx, next);
-        out
+    // [HO-09] An unknown flight number is refused and nothing changes.
+    &&& idx >= old.len() ==> {
+        &&& r == Outcome::Refused(Refusal::UnknownFlight)
+        &&& new == old
     }
+    // [HO-09] An event for one flight never changes any other flight.
+    &&& new.len() == old.len()
+    &&& forall|j: int| 0 <= j < old.len() && j != idx ==> #[trigger] new[j] == old[j]
+    // [HO-01] [HO-09] The table invariant is kept.
+    &&& table_inv(old) ==> table_inv(new)
 }
 
 } // verus!

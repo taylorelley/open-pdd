@@ -13,7 +13,7 @@
 //! ```
 //!
 //! Sector numbers are decimal. Keep this file small: anything that can be
-//! proved belongs in `verified.rs`.
+//! proved belongs in `spec/verified.rs`.
 
 use crate::verified::{Event, FlightTable, Outcome};
 

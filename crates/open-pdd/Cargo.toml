@@ -1,0 +1,22 @@
+[package]
+name = "open-pdd"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Verification gates, spec lock and receipts for proof-driven development with Verus"
+repository = "https://github.com/taylorelley/open-pdd"
+readme = "../../docs/cli.md"
+publish = false
+
+[[bin]]
+name = "open-pdd"
+path = "src/main.rs"
+
+# Keep dependencies few and well known: the gates are meant to be qualified
+# as verification tools, so every dependency is part of what is qualified.
+[dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.8"
