@@ -1,6 +1,5 @@
 {
   "file": "src/verified.rs",
-  "verify_package": "flight-plan-validator",
   "mutants": [
     {"id": "M01", "req": "FPV-01", "what": "wrong weight for the first octal digit",
      "from": "Some(d0 * 512 + d1 * 64", "to": "Some(d0 * 511 + d1 * 64"},

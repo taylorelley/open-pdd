@@ -127,7 +127,7 @@ Replacing line-by-line review is the goal, but only for proved code. A person st
 
 ### Stage 8: receipt, baseline and quality assurance
 
-- `pdd receipt` produces, per change and per release (the evidence required at each baseline phase is set out in section 8): each requirement with its evidence label and evidence links; each TB entry with sign-off and covering test; gate results; tool versions and hashes; review records and reviewer roles. The release receipt feeds the Software Accomplishment Summary and the configuration index.
+- `pdd receipt` (built as `open-pdd receipt`, see [cli.md](cli.md)) produces, per change and per release (the evidence required at each baseline phase is set out in section 8): each requirement with its evidence label and evidence links; each TB entry with sign-off and covering test; gate results; tool versions and hashes; review records and reviewer roles. The release receipt feeds the Software Accomplishment Summary and the configuration index.
 - Software quality assurance (a separate role) audits that the process was followed and that reviews were done by people with the required independence.
 
 ## 4. Artefacts and trace links

@@ -1,0 +1,257 @@
+//! `open-pdd`: verification gates, spec lock and receipts for proof-driven
+//! development with Verus. The interface is documented in docs/cli.md.
+
+mod config;
+mod gates;
+mod project;
+mod receipt;
+mod report;
+mod rust;
+
+use config::Loaded;
+use gates::{ALL_GATES, STATIC_GATES};
+use project::Project;
+use report::{GateResult, Status};
+use serde_json::json;
+use std::process::ExitCode;
+
+const USAGE: &str = "\
+open-pdd: verification gates, spec lock and receipts for proof-driven development
+
+Usage:
+  open-pdd [--config <path>] check [--gate <name>]... [--all] [--baseline <git-ref>] [--json]
+  open-pdd [--config <path>] lock
+  open-pdd [--config <path>] receipt [--check] [--with-results] [--out <path>] [--json <path>]
+  open-pdd --version | --help
+
+Gates: spec-lock, trace, escape-hatch, contract (static, the default set),
+       verify, test, mutate (run tools; included by --all).
+
+Exit codes: 0 pass, 1 a gate failed or the receipt is stale, 2 usage or config error.
+See docs/cli.md for the configuration file and JSON output.";
+
+struct Args {
+    config: Option<String>,
+    command: String,
+    gates: Vec<String>,
+    all: bool,
+    baseline: Option<String>,
+    json: bool,
+    check: bool,
+    with_results: bool,
+    out: Option<String>,
+    json_out: Option<String>,
+}
+
+fn parse_args() -> Result<Option<Args>, String> {
+    let mut it = std::env::args().skip(1);
+    let mut a = Args {
+        config: None,
+        command: String::new(),
+        gates: vec![],
+        all: false,
+        baseline: None,
+        json: false,
+        check: false,
+        with_results: false,
+        out: None,
+        json_out: None,
+    };
+    let value = |it: &mut dyn Iterator<Item = String>, flag: &str| {
+        it.next().ok_or_else(|| format!("{flag} needs a value"))
+    };
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(None);
+            }
+            "-V" | "--version" => {
+                println!("open-pdd {}", env!("CARGO_PKG_VERSION"));
+                return Ok(None);
+            }
+            "--config" | "-c" => a.config = Some(value(&mut it, &arg)?),
+            "--gate" => a.gates.push(value(&mut it, &arg)?),
+            "--all" => a.all = true,
+            "--baseline" => a.baseline = Some(value(&mut it, &arg)?),
+            "--json" if a.command == "receipt" => a.json_out = Some(value(&mut it, &arg)?),
+            "--json" => a.json = true,
+            "--check" => a.check = true,
+            "--with-results" => a.with_results = true,
+            "--out" => a.out = Some(value(&mut it, &arg)?),
+            s if s.starts_with('-') => return Err(format!("unknown option {s}")),
+            s if a.command.is_empty() => a.command = s.to_string(),
+            s => return Err(format!("unexpected argument {s}")),
+        }
+    }
+    if a.command.is_empty() {
+        return Err("no command given".into());
+    }
+    let allowed: &[&str] = match a.command.as_str() {
+        "check" => &["gates", "all", "baseline", "json"],
+        "lock" => &[],
+        "receipt" => &["check", "with_results", "out", "json_out"],
+        c => return Err(format!("unknown command {c}")),
+    };
+    let used = [
+        ("gates", !a.gates.is_empty()),
+        ("all", a.all),
+        ("baseline", a.baseline.is_some()),
+        ("json", a.json),
+        ("check", a.check),
+        ("with_results", a.with_results),
+        ("out", a.out.is_some()),
+        ("json_out", a.json_out.is_some()),
+    ];
+    for (name, set) in used {
+        if set && !allowed.contains(&name) {
+            return Err(format!(
+                "option --{} does not apply to {}",
+                name.replace('_', "-"),
+                a.command
+            ));
+        }
+    }
+    for g in &a.gates {
+        if !ALL_GATES.contains(&g.as_str()) {
+            return Err(format!(
+                "unknown gate {g}; gates are {}",
+                ALL_GATES.join(", ")
+            ));
+        }
+    }
+    Ok(Some(a))
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(Some(a)) => a,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("open-pdd: {e}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(args) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("open-pdd: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(a: Args) -> Result<bool, String> {
+    let loaded = Loaded::load(a.config.as_deref())?;
+    match a.command.as_str() {
+        "lock" => {
+            println!("open-pdd lock: {}", spec_lock::write(&loaded)?);
+            Ok(true)
+        }
+        "check" => check(loaded, &a),
+        "receipt" => receipt_cmd(loaded, &a),
+        _ => unreachable!(),
+    }
+}
+
+use gates::spec_lock;
+
+fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
+    let selected: Vec<&str> = if a.all {
+        ALL_GATES.to_vec()
+    } else if a.gates.is_empty() {
+        STATIC_GATES.to_vec()
+    } else {
+        ALL_GATES
+            .iter()
+            .copied()
+            .filter(|g| a.gates.iter().any(|s| s == g))
+            .collect()
+    };
+    if a.baseline.is_some() && !selected.contains(&"spec-lock") {
+        return Err("--baseline applies only to the spec-lock gate, which is not selected".into());
+    }
+    let project = Project::load(loaded)?;
+    let mut results: Vec<GateResult> = Vec::new();
+    for g in selected {
+        let r = match g {
+            "spec-lock" => spec_lock::run(&project.loaded, a.baseline.as_deref()),
+            "trace" => gates::trace::run(&project),
+            "escape-hatch" => gates::escape::run(&project),
+            "contract" => gates::contract::run(&project),
+            "verify" => gates::tools::verify(&project.loaded),
+            "test" => gates::tools::test(&project.loaded),
+            "mutate" => gates::tools::mutate(&project),
+            _ => unreachable!(),
+        };
+        save_result(&project.loaded, &r);
+        results.push(r);
+    }
+    let pass = results.iter().all(|r| r.status == Status::Pass);
+    let name = &project.loaded.cfg.project.name;
+    if a.json {
+        let out = json!({
+            "tool": "open-pdd",
+            "version": env!("CARGO_PKG_VERSION"),
+            "project": name,
+            "status": if pass { "pass" } else { "fail" },
+            "gates": results,
+        });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    } else {
+        report::print_text(name, &results);
+    }
+    Ok(pass)
+}
+
+fn save_result(l: &Loaded, r: &GateResult) {
+    let dir = l.results_dir();
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = std::fs::write(
+            dir.join(format!("{}.json", r.gate)),
+            serde_json::to_string_pretty(r).unwrap_or_default() + "\n",
+        );
+    }
+}
+
+fn receipt_cmd(loaded: Loaded, a: &Args) -> Result<bool, String> {
+    let project = Project::load(loaded)?;
+    let r = receipt::build(&project, a.with_results);
+    let md = receipt::markdown(&r, &project);
+    let target = project
+        .loaded
+        .resolve(a.out.as_deref().unwrap_or(&project.loaded.cfg.receipt.file));
+    if let Some(j) = &a.json_out {
+        let p = project.loaded.resolve(j);
+        std::fs::write(
+            &p,
+            serde_json::to_string_pretty(&r).unwrap_or_default() + "\n",
+        )
+        .map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+    }
+    if a.check {
+        let current = std::fs::read_to_string(&target).unwrap_or_default();
+        if current == md {
+            println!("open-pdd receipt: {} is up to date", target.display());
+            return Ok(true);
+        }
+        println!(
+            "open-pdd receipt: {} is out of date or was edited by hand. Run `open-pdd receipt` and commit the result.",
+            target.display()
+        );
+        for (n, (old, new)) in current.lines().zip(md.lines()).enumerate() {
+            if old != new {
+                println!(
+                    "  first difference at line {}:\n  - {old}\n  + {new}",
+                    n + 1
+                );
+                break;
+            }
+        }
+        return Ok(false);
+    }
+    std::fs::write(&target, &md).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+    println!("open-pdd receipt: wrote {}", target.display());
+    Ok(true)
+}
