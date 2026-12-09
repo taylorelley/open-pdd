@@ -3,8 +3,11 @@ name: verify
 on:
   push:
   pull_request:
+    # labeled/unlabeled so the pdd-change-approved label (see change control
+    # below) takes effect without a new push.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
-
+  
 permissions:
   contents: read
 
@@ -34,13 +37,29 @@ jobs:
       - name: Static gates (spec-lock, trace, escape-hatch, contract)
         run: $PDD --config "$CRATE" check
 
+      # Fails on any locked-file change against the base branch. For a change
+      # that has been accepted and re-reviewed (agents/workflow/steps/
+      # 08-change-request.md), a maintainer (write access needed to label)
+      # adds the pdd-change-approved label. Only the run started by that
+      # labelling, on the commit that was head at the time, reports the
+      # differences as a warning; any later push fails again until the label
+      # is removed and re-added for the new commit. Spec-lock against the new
+      # pdd.lock, the receipt check and the Verus job all still run. This job
+      # has no approvals gate: the approver checks the review records.
       - name: Change control (locked files unchanged since the base branch)
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
+          APPROVED_CHANGE: ${{ github.event.action == 'labeled' && github.event.label.name == 'pdd-change-approved' }}
         run: |
           git fetch --no-tags --depth=50 origin "$BASE_REF"
-          $PDD --config "$CRATE" check --gate spec-lock --baseline FETCH_HEAD
+          if [ "$APPROVED_CHANGE" = "true" ]; then
+            if ! $PDD --config "$CRATE" check --gate spec-lock --baseline FETCH_HEAD; then
+              echo "::warning::Locked files differ from $BASE_REF; allowed because a maintainer set the pdd-change-approved label"
+            fi
+          else
+            $PDD --config "$CRATE" check --gate spec-lock --baseline FETCH_HEAD
+          fi
 
       - name: Receipt is up to date
         run: $PDD --config "$CRATE" receipt --check
@@ -101,3 +120,55 @@ jobs:
             setup.log
             ${{ env.CRATE }}/pdd/results/
           if-no-files-found: warn
+
+  example-in-progress:
+    name: Agent-built example (transition-level), all gates that apply
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Verus release
+        uses: actions/cache@v4
+        with:
+          path: .verus
+          key: verus-${{ runner.os }}-${{ hashFiles('toolchain/verus.env') }}
+      - name: Install pinned Verus and its Rust toolchain
+        run: |
+          bash scripts/setup-verus.sh | tee setup.log
+          grep '^VERUS_HOME=' setup.log | cut -d= -f2 >> "$GITHUB_PATH"
+      - name: Build open-pdd (stable Rust)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          cargo +stable build --release --locked -p open-pdd
+      # Approvals in this example are simulated stand-ins (it was built by an
+      # agent to test the workflow), so they are allowed here and only here.
+      - name: Gates
+        env:
+          OPEN_PDD: target/release/open-pdd
+        run: python3 agents/tools/pdd_gates.py examples/transition-level --all --allow-simulated
+      - name: Receipt is up to date
+        run: target/release/open-pdd --config examples/transition-level receipt --check
+      - name: Receipt with this run's results
+        if: always()
+        run: |
+          target/release/open-pdd --config examples/transition-level receipt --with-results \
+            --out pdd/results/receipt.md --json pdd/results/receipt.json
+          cat examples/transition-level/pdd/results/receipt.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep verification record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-record-transition-level
+          path: |
+            setup.log
+            examples/transition-level/pdd/results/
+          if-no-files-found: warn
+
+  agents:
+    name: Agent integrations (adapters current, guard and tool tests)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Adapters match agents/workflow
+        run: python3 scripts/pdd_agents.py check .
+      - name: Guard, approvals and spec helper tests
+        run: python3 -m unittest discover -s agents/tests -v

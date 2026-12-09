@@ -1,0 +1,8 @@
+{
+  "file": "src/verified.rs",
+  "verify_package": "<package name>",
+  "mutants": [
+    {"id": "M01", "req": "XXX-01", "what": "off by one at the upper limit",
+     "from": "a <= 100", "to": "a <= 101"}
+  ]
+}
