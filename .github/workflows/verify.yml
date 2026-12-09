@@ -40,14 +40,17 @@ jobs:
       # Fails on any locked-file change against the base branch. For a change
       # that has been accepted and re-reviewed (agents/workflow/steps/
       # 08-change-request.md), a maintainer (write access needed to label)
-      # adds the pdd-change-approved label: the differences are then reported
-      # as a warning, not fatal. Approvals, spec-lock against the new
-      # pdd.lock, the receipt check and the Verus job all still run.
+      # adds the pdd-change-approved label. Only the run started by that
+      # labelling, on the commit that was head at the time, reports the
+      # differences as a warning; any later push fails again until the label
+      # is removed and re-added for the new commit. Spec-lock against the new
+      # pdd.lock, the receipt check and the Verus job all still run. This job
+      # has no approvals gate: the approver checks the review records.
       - name: Change control (locked files unchanged since the base branch)
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
-          APPROVED_CHANGE: ${{ contains(github.event.pull_request.labels.*.name, 'pdd-change-approved') }}
+          APPROVED_CHANGE: ${{ github.event.action == 'labeled' && github.event.label.name == 'pdd-change-approved' }}
         run: |
           git fetch --no-tags --depth=50 origin "$BASE_REF"
           if [ "$APPROVED_CHANGE" = "true" ]; then
