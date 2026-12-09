@@ -1,9 +1,9 @@
 # open-pdd lock file. Written by `open-pdd lock` when the files below are
 # approved (R2 spec review, R3 register sign-off). Do not edit by hand.
 # SHA-256 and path, relative to the directory of open-pdd.toml.
-2a2f7e841afd528e32b8f79ed6513eb6d740152d9a23814f3fc72b5440278588  open-pdd.toml
-de8f4062036d7850237a83fff471ccb5b762ce1547eb0bcbce23ff21ab3590a4  intent.md
-7932d541bbca418a26550dea5e262123f62963e4f2d2b22a0af6597fc268377b  trusted.md
-9c7715c6d83b039a2d074644974d1c7758001df3f8a5a61993d75a2bc13972d8  src/spec.rs
-8457e650c2db8fa7dd96f27e5bd4c5a6ebe84c2ef8a2add48621fc06d396e20f  mutants.json
+19a56ebd34994b0a4ef64a0990f549d7ffdc4b136aa1a362269347cf0ec42bc3  open-pdd.toml
+01cb41007ba4f41cad22d23397d3f0e6360d16eb5d68f7374ce0760c90873fbc  intent.md
+aa6a9cacc6c76871b602f3c3c150ec2dadd7b587dfddfce96512437c08b7f096  trusted.md
+141dedb6674c3e994706a1be16a42c45c8e343ea6ea5f3adf6793687a9cdfa21  src/spec.rs
+11767ac33998078cc9373316d9785c38c4ae1a3ee5741974a45c1f5bc98dedd8  mutants.json
 348081cf50fb872f99cd29a4c605ad25048d4c05d2141dbbef200c6bdef9cee3  ../../toolchain/verus.env

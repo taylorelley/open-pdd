@@ -170,6 +170,25 @@ pub fn test(l: &Loaded) -> GateResult {
 pub struct MutantsFile {
     pub file: String,
     pub mutants: Vec<Mutant>,
+    /// Planted errors in the specification itself, each of which a named
+    /// proof function (a safety lemma) must reject. Optional.
+    #[serde(default)]
+    pub spec_mutants: Vec<SpecMutant>,
+}
+
+/// A planted error in a spec file. It counts as caught only if Verus reports
+/// an error located inside every function named in `expect_fail_in`, which
+/// shows the safety lemmas, not only the "code equals spec" contracts, would
+/// notice a wrong specification (for example a wrong protocol).
+#[derive(Deserialize, Serialize, Clone)]
+pub struct SpecMutant {
+    pub id: String,
+    pub req: String,
+    pub what: String,
+    pub file: String,
+    pub from: String,
+    pub to: String,
+    pub expect_fail_in: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -179,19 +198,6 @@ pub struct Mutant {
     pub what: String,
     pub from: String,
     pub to: String,
-    /// The file this mutant changes, if not the mutants file's `file`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<String>,
-    /// Spec mutant: the proof functions (safety lemmas) that must each
-    /// report a verification error for the mutant to count as caught.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub expect_fail_in: Vec<String>,
-}
-
-impl Mutant {
-    pub fn target<'a>(&'a self, spec: &'a MutantsFile) -> &'a str {
-        self.file.as_deref().unwrap_or(&spec.file)
-    }
 }
 
 #[derive(Serialize)]
@@ -200,12 +206,38 @@ struct MutantResult {
     req: String,
     what: String,
     status: &'static str,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    expect_fail_in: Vec<String>,
-    /// For a spec mutant: the functions of the mutated file that Verus
-    /// reported an error in.
     #[serde(skip_serializing_if = "Option::is_none")]
-    errors_in: Option<Vec<String>>,
+    expect_fail_in: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed_in: Option<Vec<String>>,
+}
+
+/// Names of the functions in `text` (the mutated file) that contain an error
+/// location Verus reported for that file. `file_suffix` is the file's path as
+/// Verus prints it, relative to the workspace (for example
+/// `examples/x/src/spec.rs`). A location maps to the last function header at
+/// or above its line, so a failing `ensures` clause maps to its function.
+pub fn failing_functions(output: &str, text: &str, file_suffix: &str) -> Vec<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"-->\s+(\S+?):(\d+):\d+").unwrap());
+    let headers = crate::rust::fn_headers(text);
+    let want = file_suffix.trim_start_matches("./");
+    let mut names = std::collections::BTreeSet::new();
+    for c in re.captures_iter(output) {
+        let path = c[1].replace('\\', "/");
+        if !(path == want || path.ends_with(&format!("/{want}"))) {
+            continue;
+        }
+        let line: usize = c[2].parse().unwrap_or(0);
+        if let Some(h) = headers
+            .iter()
+            .filter(|h| h.line <= line)
+            .max_by_key(|h| h.line)
+        {
+            names.insert(h.name.clone());
+        }
+    }
+    names.into_iter().collect()
 }
 
 pub fn load_mutants(l: &Loaded) -> Result<MutantsFile, String> {
@@ -213,51 +245,6 @@ pub fn load_mutants(l: &Loaded) -> Result<MutantsFile, String> {
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("invalid {}: {e}", path.display()))
-}
-
-/// Names of the functions in `text` (the mutated file) that contain the
-/// location of an error Verus reported. Only `-->` locations of diagnostics
-/// whose severity is `error` count; warnings and notes are ignored. `file` is
-/// the mutated file's path relative to the crate, and `crate_rel` the crate's
-/// path relative to the workspace root. A location matches if its path ends
-/// with `crate_rel/file`, or is `file` itself (a path relative to the crate).
-pub fn failing_functions(output: &str, text: &str, crate_rel: &Path, file: &str) -> Vec<String> {
-    static LOC: OnceLock<Regex> = OnceLock::new();
-    let loc = LOC.get_or_init(|| Regex::new(r"^\s*-->\s+(.+?):(\d+):\d+\s*$").unwrap());
-    let headers = crate::rust::fn_headers(&crate::rust::strip_comments(text));
-    let want = lexical(&crate_rel.join(file));
-    let bare = lexical(Path::new(file));
-    let mut in_error = false;
-    let mut names: Vec<String> = Vec::new();
-    for line in output.lines() {
-        if line.starts_with("error") {
-            in_error = true;
-        } else if line.starts_with("warning") || line.starts_with("note") {
-            in_error = false;
-        }
-        if !in_error {
-            continue;
-        }
-        let Some(c) = loc.captures(line) else {
-            continue;
-        };
-        let at = lexical(Path::new(&c[1]));
-        if !at.ends_with(&want) && at != bare {
-            continue;
-        }
-        let n: usize = c[2].parse().unwrap_or(0);
-        if let Some(h) = headers
-            .iter()
-            .filter(|h| h.line <= n)
-            .max_by_key(|h| h.line)
-        {
-            if !names.contains(&h.name) {
-                names.push(h.name.clone());
-            }
-        }
-    }
-    names.sort();
-    names
 }
 
 pub fn mutate(p: &Project) -> GateResult {
@@ -287,71 +274,21 @@ pub fn mutate(p: &Project) -> GateResult {
             _ => lexical(&pa) == lexical(&pb),
         }
     };
-    let is_spec = |file: &str| l.cfg.sources.spec.iter().any(|s| same_file(s, file));
-    let reqs = p.req_ids();
-    // Each distinct target file, in first-use order, with its text.
-    let mut targets: Vec<(String, String)> = Vec::new();
-    for m in &spec.mutants {
-        let file = m.target(&spec);
-        if !targets.iter().any(|(t, _)| same_file(t, file)) {
-            match std::fs::read_to_string(l.resolve(file)) {
-                Ok(text) => targets.push((file.to_string(), text)),
-                Err(e) => {
-                    f.error(mfile, format!("cannot read {file}: {e}"));
-                    return f.into_result("mutate", "no mutants run", json!(null));
-                }
-            }
-        }
+    if l.cfg.sources.spec.iter().any(|s| same_file(s, &spec.file)) {
+        f.error(
+            mfile,
+            format!(
+                "mutants change {}, a spec file; mutate the implementation, never the spec",
+                spec.file
+            ),
+        );
     }
-    let text_of = |file: &str| -> usize {
-        targets
-            .iter()
-            .position(|(t, _)| same_file(t, file))
-            .expect("every target was read above")
-    };
+    let reqs = p.req_ids();
     for m in &spec.mutants {
         if !reqs.contains(&m.req) {
             f.error(
                 mfile,
                 format!("{} names {}, which is not a requirement", m.id, m.req),
-            );
-        }
-        let file = m.target(&spec);
-        let original = &targets[text_of(file)].1;
-        if is_spec(file) && m.expect_fail_in.is_empty() {
-            f.error(
-                mfile,
-                format!(
-                    "{}: mutates {file}, a spec file; mutate the implementation, never the spec, unless the mutant is a spec mutant that names in expect_fail_in the lemmas that must reject it",
-                    m.id
-                ),
-            );
-        }
-        if !m.expect_fail_in.is_empty() {
-            let headers = crate::rust::fn_headers(&crate::rust::strip_comments(original));
-            for name in &m.expect_fail_in {
-                if !headers
-                    .iter()
-                    .any(|h| &h.name == name && h.kind == crate::rust::FnKind::Proof)
-                {
-                    f.error(
-                        mfile,
-                        format!(
-                            "{}: expect_fail_in names '{name}', which is not a proof fn in {file}",
-                            m.id
-                        ),
-                    );
-                }
-            }
-        }
-        let n = original.matches(&m.from).count();
-        if n != 1 {
-            f.error(
-                mfile,
-                format!(
-                    "{}: 'from' text occurs {n} times in {file}; it must occur exactly once",
-                    m.id
-                ),
             );
         }
     }
@@ -360,7 +297,9 @@ pub fn mutate(p: &Project) -> GateResult {
         .iter()
         .filter(|r| r.evidence.as_deref() == Some("proved"))
     {
-        if !spec.mutants.iter().any(|m| m.req == r.id) {
+        if !spec.mutants.iter().any(|m| m.req == r.id)
+            && !spec.spec_mutants.iter().any(|m| m.req == r.id)
+        {
             f.warn(
                 mfile,
                 format!(
@@ -369,6 +308,93 @@ pub fn mutate(p: &Project) -> GateResult {
                 ),
             );
         }
+    }
+    let original = match std::fs::read_to_string(l.resolve(&spec.file)) {
+        Ok(t) => t,
+        Err(e) => {
+            f.error(mfile, format!("cannot read {}: {e}", spec.file));
+            return f.into_result("mutate", "no mutants run", json!(null));
+        }
+    };
+    for m in &spec.mutants {
+        let n = original.matches(&m.from).count();
+        if n != 1 {
+            f.error(
+                mfile,
+                format!(
+                    "{}: 'from' text occurs {n} times in {}; it must occur exactly once",
+                    m.id, spec.file
+                ),
+            );
+        }
+    }
+    // Spec mutants: each targets a spec file and names proof functions
+    // defined in that file that must reject it.
+    let mut spec_texts: Vec<String> = Vec::new();
+    let mut ids: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for m in spec
+        .mutants
+        .iter()
+        .map(|m| m.id.as_str())
+        .chain(spec.spec_mutants.iter().map(|m| m.id.as_str()))
+    {
+        if !ids.insert(m) {
+            f.error(mfile, format!("mutant id {m} is used more than once"));
+        }
+    }
+    for m in &spec.spec_mutants {
+        if !reqs.contains(&m.req) {
+            f.error(
+                mfile,
+                format!("{} names {}, which is not a requirement", m.id, m.req),
+            );
+        }
+        if !l.cfg.sources.spec.iter().any(|s| same_file(s, &m.file)) {
+            f.error(
+                mfile,
+                format!(
+                    "{}: spec mutant changes {}, which is not a spec file; use 'mutants' for the implementation",
+                    m.id, m.file
+                ),
+            );
+        }
+        let text = std::fs::read_to_string(l.resolve(&m.file)).unwrap_or_default();
+        let n = text.matches(&m.from).count();
+        if n != 1 {
+            f.error(
+                mfile,
+                format!(
+                    "{}: 'from' text occurs {n} times in {}; it must occur exactly once",
+                    m.id, m.file
+                ),
+            );
+        }
+        if m.expect_fail_in.is_empty() {
+            f.error(
+                mfile,
+                format!(
+                    "{}: spec mutant must name at least one proof function in expect_fail_in",
+                    m.id
+                ),
+            );
+        }
+        let proofs: Vec<String> = crate::rust::fn_headers(&text)
+            .into_iter()
+            .filter(|h| h.kind == crate::rust::FnKind::Proof)
+            .map(|h| h.name)
+            .collect();
+        for name in &m.expect_fail_in {
+            if !proofs.contains(name) {
+                f.error(
+                    mfile,
+                    format!(
+                        "{}: expect_fail_in names '{name}', which is not a proof fn in {}",
+                        m.id, m.file
+                    ),
+                );
+            }
+        }
+        spec_texts.push(text);
     }
     if f.has_errors() {
         return f.into_result(
@@ -410,26 +436,43 @@ pub fn mutate(p: &Project) -> GateResult {
         f.error("", format!("cannot copy the workspace: {e}"));
         return f.into_result("mutate", "not run", json!(null));
     }
-    // Each target must be a regular file (not a symlink) whose full resolved
+    let target: PathBuf = work.join(&crate_rel).join(&spec.file);
+    // The target must be a regular file (not a symlink) whose full resolved
     // path is inside the copy, so writes can never reach the real tree.
-    let mut paths: Vec<PathBuf> = Vec::new();
-    for (file, _) in &targets {
-        let target: PathBuf = work.join(&crate_rel).join(file);
-        let not_link = std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_file());
-        let inside = not_link
-            && match (target.canonicalize(), work.canonicalize()) {
-                (Ok(t), Ok(w)) => t.starts_with(w),
+    let not_link = std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_file());
+    let inside = not_link
+        && match (target.canonicalize(), work.canonicalize()) {
+            (Ok(t), Ok(w)) => t.starts_with(w),
+            _ => false,
+        };
+    if !inside {
+        clean_up(&work, &mut f);
+        f.error(
+            mfile,
+            format!("{} does not resolve inside the workspace copy", spec.file),
+        );
+        return f.into_result("mutate", "not run", json!(null));
+    }
+    let mut spec_targets: Vec<PathBuf> = Vec::new();
+    for m in &spec.spec_mutants {
+        let t = work.join(&crate_rel).join(&m.file);
+        let ok = std::fs::symlink_metadata(&t).is_ok_and(|md| md.file_type().is_file())
+            && match (t.canonicalize(), work.canonicalize()) {
+                (Ok(a), Ok(w)) => a.starts_with(w),
                 _ => false,
             };
-        if !inside {
+        if !ok {
             clean_up(&work, &mut f);
             f.error(
                 mfile,
-                format!("{file} does not resolve inside the workspace copy"),
+                format!(
+                    "{}: {} does not resolve inside the workspace copy",
+                    m.id, m.file
+                ),
             );
             return f.into_result("mutate", "not run", json!(null));
         }
-        paths.push(target);
+        spec_targets.push(t);
     }
     let cmd = l.mutate_command();
 
@@ -444,33 +487,48 @@ pub fn mutate(p: &Project) -> GateResult {
             ));
         }
         for m in &spec.mutants {
-            let file = m.target(&spec);
-            let i = text_of(file);
-            let (target, original) = (&paths[i], &targets[i].1);
-            let mutated = original.replacen(&m.from, &m.to, 1);
-            std::fs::write(target, &mutated).map_err(|e| e.to_string())?;
+            std::fs::write(&target, original.replacen(&m.from, &m.to, 1))
+                .map_err(|e| e.to_string())?;
             let r = run_command(&cmd, &work)?;
-            std::fs::write(target, original).map_err(|e| e.to_string())?;
             // Caught only if Verus ran and reported a verification error, not
-            // if the mutant merely broke the build. A spec mutant is caught
-            // only if every lemma it names reported an error.
-            let mut errors_in = None;
+            // if the mutant merely broke the build.
             let status = if r.ok {
                 "survived"
             } else if verus_results(&r.output).iter().any(|(_, e)| *e > 0) {
-                if m.expect_fail_in.is_empty() {
+                "caught"
+            } else {
+                save(l, &format!("mutate-{}-output.txt", m.id), &r.output);
+                "invalid"
+            };
+            results.push(MutantResult {
+                id: m.id.clone(),
+                req: m.req.clone(),
+                what: m.what.clone(),
+                status,
+                expect_fail_in: None,
+                failed_in: None,
+            });
+            std::fs::write(&target, &original).map_err(|e| e.to_string())?;
+        }
+        for ((m, text), t) in spec.spec_mutants.iter().zip(&spec_texts).zip(&spec_targets) {
+            let mutated = text.replacen(&m.from, &m.to, 1);
+            std::fs::write(t, &mutated).map_err(|e| e.to_string())?;
+            let r = run_command(&cmd, &work)?;
+            let suffix = format!(
+                "{}/{}",
+                crate_rel.trim_end_matches('/'),
+                m.file.trim_start_matches("./")
+            );
+            let suffix = suffix.trim_start_matches('/').to_string();
+            let failed = failing_functions(&r.output, &mutated, &suffix);
+            let status = if r.ok {
+                "survived"
+            } else if verus_results(&r.output).iter().any(|(_, e)| *e > 0) {
+                if m.expect_fail_in.iter().all(|n| failed.contains(n)) {
                     "caught"
                 } else {
-                    let failed =
-                        failing_functions(&r.output, &mutated, Path::new(&crate_rel), file);
-                    let all = m.expect_fail_in.iter().all(|n| failed.contains(n));
-                    errors_in = Some(failed);
-                    if all {
-                        "caught"
-                    } else {
-                        save(l, &format!("mutate-{}-output.txt", m.id), &r.output);
-                        "survived"
-                    }
+                    save(l, &format!("mutate-{}-output.txt", m.id), &r.output);
+                    "missed"
                 }
             } else {
                 save(l, &format!("mutate-{}-output.txt", m.id), &r.output);
@@ -481,9 +539,10 @@ pub fn mutate(p: &Project) -> GateResult {
                 req: m.req.clone(),
                 what: m.what.clone(),
                 status,
-                expect_fail_in: m.expect_fail_in.clone(),
-                errors_in,
+                expect_fail_in: Some(m.expect_fail_in.clone()),
+                failed_in: Some(failed),
             });
+            std::fs::write(t, text).map_err(|e| e.to_string())?;
         }
         Ok(())
     };
@@ -493,50 +552,46 @@ pub fn mutate(p: &Project) -> GateResult {
         f.error("", e);
     }
     for r in &results {
-        match (r.status, &r.errors_in) {
-            ("survived", Some(errs)) => {
-                let missing: Vec<&str> = r
-                    .expect_fail_in
-                    .iter()
-                    .filter(|n| !errs.contains(n))
-                    .map(String::as_str)
-                    .collect();
-                f.error(
-                    mfile,
-                    format!(
-                        "{} [{}] {}: SURVIVED, Verus reported no error in {} (errors only in: {}), so that safety property would not notice this wrong spec",
-                        r.id,
-                        r.req,
-                        r.what,
-                        missing.join(", "),
-                        if errs.is_empty() { "none of its functions".to_string() } else { errs.join(", ") }
-                    ),
-                )
-            }
-            ("survived", None) => f.error(
+        match r.status {
+            "survived" => f.error(
                 mfile,
                 format!(
                     "{} [{}] {}: SURVIVED, the spec is too weak to notice this bug",
                     r.id, r.req, r.what
                 ),
             ),
-            ("invalid", _) => f.error(
+            "invalid" => f.error(
                 mfile,
                 format!(
                     "{} [{}] {}: did not reach verification (fix the mutant, not the spec)",
                     r.id, r.req, r.what
                 ),
             ),
+            "missed" => {
+                let want = r.expect_fail_in.clone().unwrap_or_default();
+                let got = r.failed_in.clone().unwrap_or_default();
+                let missing: Vec<String> = want.into_iter().filter(|n| !got.contains(n)).collect();
+                f.error(
+                    mfile,
+                    format!(
+                        "{} [{}] {}: rejected, but not by {} (errors were in: {})",
+                        r.id,
+                        r.req,
+                        r.what,
+                        missing.join(", "),
+                        if got.is_empty() {
+                            "no function in that file".to_string()
+                        } else {
+                            got.join(", ")
+                        }
+                    ),
+                )
+            }
             _ => {}
         }
     }
     let caught = results.iter().filter(|r| r.status == "caught").count();
-    let spec_mutants = spec
-        .mutants
-        .iter()
-        .filter(|m| !m.expect_fail_in.is_empty())
-        .count();
-    let data = json!({"command": cmd, "mutants": results, "spec_mutants": spec_mutants});
+    let data = json!({"command": cmd, "mutants": results});
     if let Err(e) = try_save(
         l,
         "mutate-mutants.json",
@@ -544,16 +599,11 @@ pub fn mutate(p: &Project) -> GateResult {
     ) {
         f.error("", e);
     }
-    let of_which = if spec_mutants > 0 {
-        format!(" ({spec_mutants} spec mutants checked against named lemmas)")
-    } else {
-        String::new()
-    };
     f.into_result(
         "mutate",
         format!(
-            "{caught} of {} mutants caught by the specification{of_which}",
-            spec.mutants.len()
+            "{caught} of {} mutants caught by the specification",
+            spec.mutants.len() + spec.spec_mutants.len()
         ),
         data,
     )

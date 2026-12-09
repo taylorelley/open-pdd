@@ -55,7 +55,7 @@ Gates:
 | `contract` | Every `pub fn` (exec) in the core files has a contract binding in the config, and its `requires` and `ensures` clauses are exactly the bound clauses, no more and no fewer. Each bound clause must call a `spec fn` defined in a locked spec file. | No |
 | `verify` | Runs the configured Verus command. Passes if it exits 0 and reports `0 errors`. Keeps Verus's output in the results directory. | Yes |
 | `test` | Runs the configured test command (default `cargo test -p <package>`). Passes if it exits 0. Records the pass count. | No (stable Rust) |
-| `mutate` | Applies each planted bug from the mutants file to a copy of the workspace and runs Verus. Every mutant must be rejected by a verification error. A mutant that verifies means the spec is too weak to notice it. A *spec mutant* plants an error in the locked spec instead and names the safety lemmas that must reject it; it counts as caught only if Verus reports an error inside each named lemma. The unmutated baseline must verify first. Also warns about proved requirements with no mutant. | Yes |
+| `mutate` | Applies each planted bug from the mutants file to a copy of the workspace and runs Verus. Every mutant must be rejected by a verification error. A mutant that verifies means the spec is too weak to notice it. The unmutated baseline must verify first. Also warns about proved requirements with no mutant. | Yes |
 
 Planned gates (from architecture.md, not built yet): `dataflow`, `kani`, `lint`, spec examples and satisfiability checks.
 
@@ -180,17 +180,17 @@ Any other text in the entry is for people.
  "mutants": [{"id": "M01", "req": "FPV-01", "what": "wrong weight", "from": "d0 * 512", "to": "d0 * 511"}]}
 ```
 
-`from` must occur exactly once in the file it changes. A mutant changes the top-level `file` unless it gives its own `file`.
+`from` must occur exactly once in `file`. The mutated file must not be a spec file.
 
-A mutant that changes a spec file is a **spec mutant** and must name, in `expect_fail_in`, the `proof fn`s in that file (safety lemmas) that must reject it:
+**Spec mutants (optional).** For a crate whose spec is itself large, such as a state machine whose spec *is* the protocol, code mutants cannot show that the safety properties would notice a wrong spec. A `spec_mutants` list plants errors in a spec file and names the proof functions (safety lemmas) that must reject each one:
 
 ```json
-{"id": "S01", "req": "HO-03", "what": "protocol lets any sector accept",
- "file": "src/spec.rs", "from": "if to != by {", "to": "if false {",
- "expect_fail_in": ["lemma_no_transfer_without_acceptance"]}
+"spec_mutants": [{"id": "S01", "req": "HO-03", "what": "protocol lets any sector accept",
+  "file": "src/spec.rs", "from": "...", "to": "...",
+  "expect_fail_in": ["lemma_no_transfer_without_acceptance"]}]
 ```
 
-It counts as caught only if Verus reports an error (not a warning or note) whose location is inside each named function of the mutated file; errors elsewhere, such as the implementation no longer matching the changed spec, do not count. This shows that the safety properties a reviewer reads, not only the "code equals spec" contract, would notice a wrong specification. It matters where the spec is as large as the code, as for a state machine's protocol (`examples/sector-handover`). Any other mutant must not change a spec file.
+`file` must be a spec file, `from` must occur exactly once in it, and every name in `expect_fail_in` must be a `proof fn` in it. A spec mutant counts as caught only if Verus reports a verification error located inside every named function (located by the file and line Verus prints, mapped to the nearest function header above it). Rejected elsewhere only, it is reported as `missed` and fails the gate. In `mutate-mutants.json` its entry also has `expect_fail_in` and `failed_in`.
 
 ## 5. JSON output
 
@@ -218,7 +218,7 @@ It counts as caught only if Verus reports an error (not a warning or note) whose
 - `status` is `pass` or `fail`, for the whole run and for each gate. Warnings do not fail a gate.
 - A gate may add a `data` object with counts (for example `verify` gives `results`, `verus_version`; `test` gives `passed`, `failed`; `mutate` gives `mutants`). Treat its fields as informative; they may grow.
 - `severity` is `error` or `warning`. `location` is a path relative to the config directory, optionally with `:line`, or empty.
-- Each gate also writes its own object, in the same shape, to `<results dir>/<gate>.json`. `verify` also writes `verify-output.txt`, `test` writes `test-output.txt` and `mutate` lists one entry per mutant (`id`, `req`, `what`, `status`: `caught`, `survived` or `invalid`; spec mutants add `expect_fail_in` and `errors_in`, the functions of the mutated file Verus reported errors in) under `data.mutants` in `mutate.json`, and as a plain array in `mutate-mutants.json`. `mutate-mutants.json` is reset to `[]` at the start of every run, so if the gate stops early (for example on an invalid mutants file, when `mutate.json` has no `data` field) it holds no entries from an earlier run. If the reset itself cannot be written, the gate fails without running any mutant.
+- Each gate also writes its own object, in the same shape, to `<results dir>/<gate>.json`. `verify` also writes `verify-output.txt`, `test` writes `test-output.txt` and `mutate` lists one entry per mutant (`id`, `req`, `what`, `status`: `caught`, `survived`, `invalid` or, for spec mutants, `missed`) under `data.mutants` in `mutate.json`, and as a plain array in `mutate-mutants.json`. `mutate-mutants.json` is reset to `[]` at the start of every run, so if the gate stops early (for example on an invalid mutants file, when `mutate.json` has no `data` field) it holds no entries from an earlier run. If the reset itself cannot be written, the gate fails without running any mutant.
 
 Agent adapters should run `open-pdd check --json`, show failing findings to the developer with their locations, and never edit a locked file to make a gate pass. If `contract` or `spec-lock` fails, the right response is a change request, not a code change.
 

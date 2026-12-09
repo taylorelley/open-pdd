@@ -13,14 +13,18 @@ defaults:
     shell: bash
 
 env:
-  # Every verified crate. Each step runs on all of them and fails if any fails.
-  CRATES: examples/flight-plan-validator examples/sector-handover
   PDD: target/release/open-pdd
 
 jobs:
   gates:
-    name: Static gates, receipt check and open-pdd tests
+    name: Static gates, receipt check and open-pdd tests (${{ matrix.example }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        example: [flight-plan-validator, sector-handover]
+    env:
+      CRATE: examples/${{ matrix.example }}
     steps:
       - uses: actions/checkout@v4
 
@@ -33,7 +37,7 @@ jobs:
         run: cargo +stable test --locked -p open-pdd
 
       - name: Static gates (spec-lock, trace, escape-hatch, contract)
-        run: for c in $CRATES; do $PDD --config "$c" check; done
+        run: $PDD --config "$CRATE" check
 
       - name: Change control (locked files unchanged since the base branch)
         if: github.event_name == 'pull_request'
@@ -41,17 +45,21 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           git fetch --no-tags --depth=50 origin "$BASE_REF"
-          for c in $CRATES; do
-            $PDD --config "$c" check --gate spec-lock --baseline FETCH_HEAD
-          done
+          $PDD --config "$CRATE" check --gate spec-lock --baseline FETCH_HEAD
 
       - name: Receipt is up to date
-        run: for c in $CRATES; do $PDD --config "$c" receipt --check; done
+        run: $PDD --config "$CRATE" receipt --check
 
   verify:
-    name: Verus proofs, tests and mutation check
+    name: Verus proofs, tests and mutation check (${{ matrix.example }})
     needs: gates
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        example: [flight-plan-validator, sector-handover]
+    env:
+      CRATE: examples/${{ matrix.example }}
     steps:
       - uses: actions/checkout@v4
 
@@ -75,34 +83,32 @@ jobs:
           cargo +stable build --release --locked -p open-pdd
 
       - name: Static gates
-        run: for c in $CRATES; do $PDD --config "$c" check; done
+        run: $PDD --config "$CRATE" check
 
       - name: Verify (Verus)
-        run: for c in $CRATES; do $PDD --config "$c" check --gate verify; done
+        run: $PDD --config "$CRATE" check --gate verify
 
       - name: Tests (erased code built with standard stable rustc)
         env:
           RUSTUP_TOOLCHAIN: stable
-        run: for c in $CRATES; do $PDD --config "$c" check --gate test; done
+        run: $PDD --config "$CRATE" check --gate test
 
       - name: Mutation check (spec catches planted bugs)
-        run: for c in $CRATES; do $PDD --config "$c" check --gate mutate; done
+        run: $PDD --config "$CRATE" check --gate mutate
 
       - name: Receipt with this run's results
         if: always()
         run: |
-          for c in $CRATES; do
-            $PDD --config "$c" receipt --with-results \
-              --out pdd/results/receipt.md --json pdd/results/receipt.json
-            cat "$c/pdd/results/receipt.md" >> "$GITHUB_STEP_SUMMARY"
-          done
+          $PDD --config "$CRATE" receipt --with-results \
+            --out pdd/results/receipt.md --json pdd/results/receipt.json
+          cat "$CRATE/pdd/results/receipt.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep verification record
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: verification-record
+          name: verification-record-${{ matrix.example }}
           path: |
             setup.log
-            examples/*/pdd/results/
+            ${{ env.CRATE }}/pdd/results/
           if-no-files-found: warn

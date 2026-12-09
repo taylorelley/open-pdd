@@ -1,5 +1,6 @@
 # open-pdd gate configuration for this crate. See docs/cli.md.
 #
+# ILLUSTRATIVE ONLY: a synthetic protocol, not based on any real procedure.
 # This file is gate configuration, so it is locked with the spec: a change
 # needs review and a new `open-pdd lock` by the approver.
 
@@ -71,7 +72,7 @@ ensures = ["run_events_post(h, events@, r)"]
 [[contract]]
 fn = "new"
 req = "HO-09"
-ensures = ["new_table_post(r.view_flights())"]
+ensures = ["table_new_post(r.view_flights())"]
 
 [[contract]]
 fn = "len"
@@ -81,7 +82,7 @@ ensures = ["table_len_post(self.view_flights(), r)"]
 [[contract]]
 fn = "flight"
 req = "HO-09"
-ensures = ["flight_post(self.view_flights(), idx, r)"]
+ensures = ["table_flight_post(self.view_flights(), idx, r)"]
 
 [[contract]]
 fn = "add_flight"

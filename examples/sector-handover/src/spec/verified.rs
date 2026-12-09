@@ -1,24 +1,20 @@
-//! Verified core: the sector handover state machine.
+//! Verified core: the implementation of the sector handover state machine.
 //!
-//! ILLUSTRATIVE ONLY. The protocol is invented for this example and is not
-//! based on any real air traffic procedure.
+//! ILLUSTRATIVE ONLY: a synthetic protocol, not based on any real procedure.
 //!
-//! Everything in this file is inside `verus!` and is checked by Verus. This
-//! is the implementation and its proof; the specification (the protocol, the
-//! safety properties and the contract predicates) is in `spec.rs`, which is
-//! locked. Each public function's contract calls only the locked `*_post`
-//! predicate bound to it in `open-pdd.toml` (the `contract` gate checks
-//! this), so a reviewer reads `spec.rs`, not this file.
+//! Everything in this file is inside `verus!` and is checked by Verus against
+//! the locked specification in `spec.rs`. Each public function states its
+//! contract only by calling a `*_post` predicate from `spec.rs`, exactly as
+//! bound in `open-pdd.toml`; the `contract` gate checks that.
 //!
 //! [HO-10] Verus also checks, for every function here and every input, that no
 //! arithmetic overflows or underflows, no vector is indexed out of bounds, and
-//! every loop and recursion terminates. No `assume`, `admit` or
-//! `external_body` is used in this file; the `escape-hatch` gate enforces
-//! that.
+//! every loop terminates. No `assume`, `admit` or `external_body` is used in
+//! this file; the `escape-hatch` gate enforces that.
 //!
-//! Public executable functions have no `requires` clauses on their inputs, so
-//! unverified callers (the shell, tests, other crates) cannot break them by
-//! passing bad values. Bad values are refused, and the refusal is specified.
+//! Public executable functions have no `requires` clauses, so unverified
+//! callers (the shell, tests, other crates) cannot break them by passing bad
+//! values. Bad values are refused, and the refusal is specified.
 //!
 //! This module is a child of `spec` so that it can see the private vector
 //! inside `FlightTable`.
@@ -183,9 +179,6 @@ pub fn new_handover(controller: u8, now: u64) -> (r: Option<Handover>)
     }
 }
 
-// ---------------------------------------------------------------------------
-// Whole histories (HO-08)
-// ---------------------------------------------------------------------------
 
 /// [HO-08] Apply a history of events to one flight, in order.
 pub fn run_events(h: Handover, events: &[(Event, u64)]) -> (r: Handover)
@@ -216,14 +209,14 @@ pub fn run_events(h: Handover, events: &[(Event, u64)]) -> (r: Handover)
 }
 
 // ---------------------------------------------------------------------------
-// Flight table (HO-09): many flights, one state machine each
+// Flight table (HO-09)
 // ---------------------------------------------------------------------------
 
 impl FlightTable {
     /// An empty table.
     pub fn new() -> (r: Self)
         ensures
-            new_table_post(r.view_flights()),
+            table_new_post(r.view_flights()),
     {
         FlightTable { flights: Vec::new() }
     }
@@ -239,7 +232,7 @@ impl FlightTable {
     /// The handover state of flight `idx`, if there is one.
     pub fn flight(&self, idx: usize) -> (r: Option<Handover>)
         ensures
-            flight_post(self.view_flights(), idx, r),
+            table_flight_post(self.view_flights(), idx, r),
     {
         if idx < self.flights.len() {
             Some(self.flights[idx])

@@ -16,18 +16,22 @@
 //!     └─ timeout: control stays where it was. ◄─────────┘
 //! ```
 //!
-//! This file is the formal specification (low-level requirements): the
-//! protocol (`spec_step`), the safety properties proved about it (the
-//! `lemma_*` proof functions) and the contract predicates (`*_post`) that the
-//! verified implementation in `spec/verified.rs` is bound to in
-//! `open-pdd.toml`. It is approved at spec review (R2) and locked: its SHA-256
-//! is recorded in `pdd.lock`, and `open-pdd check` fails if it changes without
-//! a new lock. The coding agent may not edit it. If a proof cannot be
-//! completed against it, the agent raises a change request instead.
+//! This file is the formal specification (low-level requirements). It is
+//! approved at spec review (R2) and locked: its SHA-256 is recorded in
+//! `pdd.lock`, and `open-pdd check` fails if it changes without a new lock.
+//! The coding agent may not edit it.
 //!
-//! Each clause carries a plain English comment and the requirement ID from
-//! `intent.md` that it formalises, so a reviewer can read the specification
-//! without reading the implementation.
+//! It holds three things, each spec clause with a plain English comment and
+//! the requirement ID from `intent.md` it formalises:
+//!
+//! 1. the protocol itself (`spec_step`);
+//! 2. the safety properties, as lemmas proved for every state, event and time
+//!    (and, for HO-08, every history). A reviewer reads these instead of
+//!    re-deriving safety from `spec_step`; the `spec_mutants` in
+//!    `mutants.json` show each lemma would reject a wrong protocol;
+//! 3. the `*_post` predicates that each public function in `verified` (the
+//!    file `spec/verified.rs`) states as its contract, exactly as bound in
+//!    `open-pdd.toml`.
 //!
 //! The implementation lives in the child module `verified`, so that it can see
 //! the private vector inside `FlightTable` while the trusted shell and every
@@ -587,9 +591,9 @@ impl FlightTable {
 
 /// [HO-01] [HO-09] Table invariant: no more than MAX_FLIGHTS flights, and
 /// every flight is in a well-formed state.
-pub open spec fn table_inv(s: Seq<Handover>) -> bool {
-    &&& s.len() <= MAX_FLIGHTS
-    &&& forall|i: int| 0 <= i < s.len() ==> well_formed(#[trigger] s[i])
+pub open spec fn table_inv(t: Seq<Handover>) -> bool {
+    &&& t.len() <= MAX_FLIGHTS
+    &&& forall|i: int| 0 <= i < t.len() ==> well_formed(#[trigger] t[i])
 }
 
 // ---------------------------------------------------------------------------
@@ -599,43 +603,44 @@ pub open spec fn table_inv(s: Seq<Handover>) -> bool {
 /// Contract of `step`.
 pub open spec fn step_post(h: Handover, e: Event, now: u64, r: (Handover, Outcome)) -> bool {
     // [HO-02] [HO-03] [HO-04] [HO-05] [HO-06] [HO-07] The new state and
-    // outcome are exactly what the specification `spec_step` says, for
-    // every state, event and time.
+    // outcome are exactly what `spec_step` says, for every state, event and
+    // time.
     r == spec_step(h, e, now)
 }
 
 /// Contract of `new_handover`.
 pub open spec fn new_handover_post(controller: u8, now: u64, r: Option<Handover>) -> bool {
-    // [HO-01] A flight starts under exactly one known sector, with no
-    // offer open. An unknown sector is refused.
+    // [HO-01] A flight starts under exactly one known sector, with no offer
+    // open. An unknown sector is refused.
     &&& r == if is_sector(controller) {
         Some(Handover { controller, phase: Phase::Steady, clock: now })
     } else {
         None::<Handover>
     }
-    &&& r matches Some(h) ==> well_formed(h)
+    &&& (r matches Some(h) ==> well_formed(h))
 }
 
 /// Contract of `run_events`.
-pub open spec fn run_events_post(h: Handover, events: Seq<(Event, u64)>, r: Handover) -> bool {
+pub open spec fn run_events_post(h: Handover, es: Seq<(Event, u64)>, r: Handover) -> bool {
     // [HO-08] The result is the specified state after the whole history.
-    r == run(h, events)
+    r == run(h, es)
 }
 
 /// Contract of `FlightTable::new`.
-pub open spec fn new_table_post(t: Seq<Handover>) -> bool {
+pub open spec fn table_new_post(t: Seq<Handover>) -> bool {
     // [HO-09] A new table is empty and meets the table invariant.
-    &&& table_inv(t)
-    &&& t.len() == 0
+    t.len() == 0 && table_inv(t)
 }
 
 /// Contract of `FlightTable::len`.
 pub open spec fn table_len_post(t: Seq<Handover>, r: usize) -> bool {
+    // [HO-09] The number of tracked flights.
     r == t.len()
 }
 
 /// Contract of `FlightTable::flight`.
-pub open spec fn flight_post(t: Seq<Handover>, idx: usize, r: Option<Handover>) -> bool {
+pub open spec fn table_flight_post(t: Seq<Handover>, idx: usize, r: Option<Handover>) -> bool {
+    // [HO-09] The state of flight `idx`, or nothing if it is not tracked.
     r == if idx < t.len() {
         Some(t[idx as int])
     } else {
@@ -643,65 +648,60 @@ pub open spec fn flight_post(t: Seq<Handover>, idx: usize, r: Option<Handover>) 
     }
 }
 
-/// Contract of `FlightTable::add_flight`. `old` and `new` are the table
-/// before and after the call.
+/// Contract of `FlightTable::add_flight`.
 pub open spec fn add_flight_post(
-    old: Seq<Handover>,
-    new: Seq<Handover>,
+    before: Seq<Handover>,
+    after: Seq<Handover>,
     controller: u8,
     now: u64,
     r: Result<usize, Refusal>,
 ) -> bool {
-    // [HO-09] A flight is added, under a known sector with no offer
-    // open, exactly when the sector is known and the table has room.
-    // Nothing else in the table changes. Otherwise nothing changes.
+    // [HO-09] A flight is added, under a known sector with no offer open,
+    // exactly when the sector is known and the table has room. Nothing else
+    // in the table changes. Otherwise nothing changes.
     &&& match r {
         Ok(idx) => {
             &&& is_sector(controller)
-            &&& old.len() < MAX_FLIGHTS
-            &&& idx == old.len()
-            &&& new == old.push(Handover { controller, phase: Phase::Steady, clock: now })
+            &&& before.len() < MAX_FLIGHTS
+            &&& idx == before.len()
+            &&& after == before.push(Handover { controller, phase: Phase::Steady, clock: now })
         },
         Err(why) => {
-            &&& new == old
+            &&& after == before
             &&& why == if !is_sector(controller) {
                 Refusal::UnknownSector
             } else {
                 Refusal::TableFull
             }
-            &&& (!is_sector(controller) || old.len() >= MAX_FLIGHTS)
+            &&& (!is_sector(controller) || before.len() >= MAX_FLIGHTS)
         },
     }
     // [HO-01] [HO-09] The table invariant is kept.
-    &&& table_inv(old) ==> table_inv(new)
+    &&& (table_inv(before) ==> table_inv(after))
 }
 
-/// Contract of `FlightTable::step_flight`. `old` and `new` are the table
-/// before and after the call.
+/// Contract of `FlightTable::step_flight`.
 pub open spec fn step_flight_post(
-    old: Seq<Handover>,
-    new: Seq<Handover>,
+    before: Seq<Handover>,
+    after: Seq<Handover>,
     idx: usize,
     e: Event,
     now: u64,
     r: Outcome,
 ) -> bool {
-    // [HO-09] The named flight moves exactly as `spec_step` says, and
-    // the outcome is the one `spec_step` gives.
-    &&& idx < old.len() ==> {
-        &&& new == old.update(idx as int, spec_step(old[idx as int], e, now).0)
-        &&& r == spec_step(old[idx as int], e, now).1
-    }
+    // [HO-09] The named flight moves exactly as `spec_step` says, and the
+    // outcome is the one `spec_step` gives.
+    &&& (idx < before.len() ==> {
+        &&& after == before.update(idx as int, spec_step(before[idx as int], e, now).0)
+        &&& r == spec_step(before[idx as int], e, now).1
+    })
     // [HO-09] An unknown flight number is refused and nothing changes.
-    &&& idx >= old.len() ==> {
-        &&& r == Outcome::Refused(Refusal::UnknownFlight)
-        &&& new == old
-    }
+    &&& (idx >= before.len() ==> r == Outcome::Refused(Refusal::UnknownFlight) && after == before)
     // [HO-09] An event for one flight never changes any other flight.
-    &&& new.len() == old.len()
-    &&& forall|j: int| 0 <= j < old.len() && j != idx ==> #[trigger] new[j] == old[j]
+    &&& after.len() == before.len()
+    &&& forall|j: int| 0 <= j < before.len() && j != idx ==> #[trigger] after[j] == before[j]
     // [HO-01] [HO-09] The table invariant is kept.
-    &&& table_inv(old) ==> table_inv(new)
+    &&& (table_inv(before) ==> table_inv(after))
 }
 
 } // verus!

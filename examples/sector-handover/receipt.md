@@ -10,28 +10,28 @@ Each requirement is **proved** (Verus checks the bound contract or cited spec fo
 
 | Requirement | Summary | Evidence | Where |
 |---|---|---|---|
-| HO-01 | Single control. Every tracked flight is controlled by exactly one sector at all times, and that sector is one ... | proved | contract of `new_handover`; spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M12 |
-| HO-02 | Offer rules. Only the controlling sector may offer a flight, only to a different known sector, and only when ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M03, M04, S03, S07; trusted TCB-05 |
-| HO-03 | No transfer without acceptance. Control of a flight changes only when the sector named in an open offer ... | proved | contract of `step`; spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M01, M11, S01; trusted TCB-05 |
-| HO-04 | Timeout. An offer that has not been accepted within `OFFER_TIMEOUT` time units (synthetic: 120) lapses at the ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M02, M05, S02; trusted TCB-04 |
-| HO-05 | Reject and cancel. The sector named in an open offer may reject it, and the controlling sector may cancel it ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M06, M08, S04; trusted TCB-05 |
-| HO-06 | Derived requirement: a refused event never changes control and never opens or changes an offer. Apart from ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants S06 |
-| HO-07 | Derived requirement: an event stamped earlier than the latest event already processed for that flight is ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M07, S05; trusted TCB-04 |
+| HO-01 | Single control. Every tracked flight is controlled by exactly one sector at all times, and that sector is one ... | proved | contract of `new_handover`; spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M12; trusted TCB-01 |
+| HO-02 | Offer rules. Only the controlling sector may offer a flight, only to a different known sector, and only when ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M03, M04; spec mutants S03 (rejected by lemma_offer_rules), S07 (rejected by lemma_offer_rules); trusted TCB-05 |
+| HO-03 | No transfer without acceptance. Control of a flight changes only when the sector named in an open offer ... | proved | contract of `step`; spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M01, M11; spec mutants S01 (rejected by lemma_no_transfer_without_acceptance); trusted TCB-05 |
+| HO-04 | Timeout. An offer that has not been accepted within `OFFER_TIMEOUT` time units (synthetic: 120) lapses at the ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M02, M05; spec mutants S02 (rejected by lemma_handover_can_happen); trusted TCB-04 |
+| HO-05 | Reject and cancel. The sector named in an open offer may reject it, and the controlling sector may cancel it ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M06, M08; spec mutants S04 (rejected by lemma_no_transfer_without_acceptance, lemma_reject_cancel_rules); trusted TCB-05 |
+| HO-06 | Derived requirement: a refused event never changes control and never opens or changes an offer. Apart from ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; spec mutants S06 (rejected by lemma_refused_changes_nothing) |
+| HO-07 | Derived requirement: an event stamped earlier than the latest event already processed for that flight is ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M07; spec mutants S05 (rejected by lemma_refused_changes_nothing); trusted TCB-04 |
 | HO-08 | Whole histories. HO-01 to HO-07 hold over any sequence of events, not only one step at a time: from a valid ... | proved | contract of `run_events`; spec cited in `src/spec/verified.rs`, `src/spec.rs`; tests in `tests/compiled.rs`; mutants M13 |
 | HO-09 | Many flights. The system tracks up to `MAX_FLIGHTS` flights (synthetic: 256). An event for one flight never ... | proved | contract of `new`, `len`, `flight`, `add_flight`, `step_flight`; spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M09 |
-| HO-10 | Robustness. For every possible input, the core never panics, never overflows, never indexes outside a vector ... | proved | spec cited in `src/spec/verified.rs`; tests in `tests/compiled.rs`; mutants M10 |
+| HO-10 | Robustness. For every possible input, the core never panics, never overflows, never indexes outside a vector ... | proved | spec cited in `src/spec/verified.rs`; tests in `tests/compiled.rs`; mutants M10; trusted TCB-01 |
 | HO-11 | Text messages. Messages arrive as text in the form `OFFER <by> <to>`, `ACCEPT <by>`, `REJECT <by>`, `CANCEL` ... | tested | tests in `tests/shell.rs`; trusted TCB-01 |
 
 ## Trusted items
 
 | Entry | What | Covers | Covering evidence | Sign-off |
 |---|---|---|---|---|
-| TCB-01 | `src/shell.rs`, the text message reader (`parse_message`, `apply_message`), and ... | HO-11 | `tests/shell.rs` (each message type, whitespace and case, malformed and non-ASCII text ... | _pending_ |
+| TCB-01 | `src/shell.rs`, the text message reader (`parse_message`, `apply_message`), and ... | HO-11, HO-01, HO-10 | `tests/shell.rs` (each message type, whitespace and case, malformed and non-ASCII text ... | _pending_ |
 | TCB-05 | the sender field `by` of every event. | HO-02, HO-03, HO-05 | none in this example. A real system would need authenticated, integrity-protected messages ... | _pending_ |
 | TCB-02 | the Verus release pinned in `toolchain/verus.env`, with its bundled Z3 and its pinned Rust ... | - | pinned version and checksum, the mutation check (`open-pdd check --gate mutate` with ... | _pending_ |
 | TCB-03 | ghost-code erasure and compilation. Verus erases specs and proofs, then rustc compiles ... | - | `tests/compiled.rs` runs against the compiled code, including 200,000 random events ... | _pending_ |
 | TCB-04 | the time stamps passed to the core (`now`), which come from the caller's clock. | HO-04, HO-07 | none in this example. A real system would need a monotonic, monitored time source and its ... | _pending_ |
-| TCB-06 | the `open-pdd` gates (`crates/open-pdd`): spec-lock, trace, escape-hatch, contract and ... | - | the tool's own tests (`cargo test -p open-pdd`), including tests that plant each kind of ... | _pending_ |
+| TCB-06 | the `open-pdd` gate tool (`crates/open-pdd`): `spec-lock`, `trace`, `escape-hatch` ... | - | `crates/open-pdd/tests/gates.rs`: each gate fails on a planted defect, including spec ... | _pending_ |
 
 ## Verification run
 
