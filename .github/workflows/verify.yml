@@ -3,8 +3,11 @@ name: verify
 on:
   push:
   pull_request:
+    # labeled/unlabeled so the pdd-change-approved label (see change control
+    # below) takes effect without a new push.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
-
+  
 permissions:
   contents: read
 
@@ -34,13 +37,26 @@ jobs:
       - name: Static gates (spec-lock, trace, escape-hatch, contract)
         run: $PDD --config "$CRATE" check
 
+      # Fails on any locked-file change against the base branch. For a change
+      # that has been accepted and re-reviewed (agents/workflow/steps/
+      # 08-change-request.md), a maintainer (write access needed to label)
+      # adds the pdd-change-approved label: the differences are then reported
+      # as a warning, not fatal. Approvals, spec-lock against the new
+      # pdd.lock, the receipt check and the Verus job all still run.
       - name: Change control (locked files unchanged since the base branch)
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
+          APPROVED_CHANGE: ${{ contains(github.event.pull_request.labels.*.name, 'pdd-change-approved') }}
         run: |
           git fetch --no-tags --depth=50 origin "$BASE_REF"
-          $PDD --config "$CRATE" check --gate spec-lock --baseline FETCH_HEAD
+          if [ "$APPROVED_CHANGE" = "true" ]; then
+            if ! $PDD --config "$CRATE" check --gate spec-lock --baseline FETCH_HEAD; then
+              echo "::warning::Locked files differ from $BASE_REF; allowed because a maintainer set the pdd-change-approved label"
+            fi
+          else
+            $PDD --config "$CRATE" check --gate spec-lock --baseline FETCH_HEAD
+          fi
 
       - name: Receipt is up to date
         run: $PDD --config "$CRATE" receipt --check
