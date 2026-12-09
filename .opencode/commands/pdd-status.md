@@ -24,6 +24,7 @@ Arguments: `$ARGUMENTS` (the crate directory; if empty, list crates that have an
 | R2 approved, `trusted.md` missing or R3 not approved | 3 | `/pdd-boundary`, then a person approves R3 |
 | R3 approved, no `pdd.lock` | waiting on lock | the approver runs `open-pdd --config <crate> lock` |
 | R3 approved and `pdd.lock` present, code missing or `verify`, `contract` or `escape-hatch` failing | 4 and 5 | `/pdd-prove` |
+| `trace` failing because a *proved* requirement has no citation in `src/verified.rs` or no bound contract | 4 and 5 | `/pdd-prove` |
 | code proved, `trace` failing only because a *tested* requirement has no test citing it | 6 | `/pdd-tests` |
 | gates pass, no `mutants.json` or tests missing | 6 | `/pdd-tests` |
 | all of the above, receipt missing or stale | 8 | `/pdd-receipt` |

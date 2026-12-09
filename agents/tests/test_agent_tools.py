@@ -338,6 +338,19 @@ class GateRunnerAndInstallerTests(Base):
         cmd, _ = pdd_gates.direct_command(self.crate, "verify")
         self.assertEqual(cmd, ["cargo", "verus", "verify", "-p", "demo"])
 
+    def test_configured_verifier_is_attempted_without_verus_on_path(self):
+        sys.path.insert(0, str(AGENTS / "tools"))
+        import pdd_gates
+        from unittest import mock
+        with mock.patch.object(pdd_gates, "have_verus", return_value=False):
+            self.assertFalse(pdd_gates.verifier_available(self.crate))  # default command needs Verus on PATH
+            wrapper = self.crate / "verify.sh"
+            wrapper.write_text("#!/bin/sh\n")
+            (self.crate / "open-pdd.toml").write_text(CONFIG + '\n[verify]\ncommand = ["./verify.sh"]\n')
+            self.assertTrue(pdd_gates.verifier_available(self.crate))
+            (self.crate / "open-pdd.toml").write_text(CONFIG + '\n[verify]\ncommand = ["./missing.sh"]\n')
+            self.assertFalse(pdd_gates.verifier_available(self.crate))
+
     def test_installer_accepts_root_permission_shorthand(self):
         sys.path.insert(0, str(AGENTS.parent / "scripts"))
         import pdd_agents

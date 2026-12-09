@@ -91,6 +91,24 @@ def have_verus() -> bool:
     return shutil.which("verus") is not None or shutil.which("cargo-verus") is not None
 
 
+def verifier_available(crate: pathlib.Path) -> bool:
+    """Whether the crate's `[verify] command` can be started here.
+
+    The default (`cargo verus ...`) needs `verus` or `cargo-verus` on PATH. A
+    configured command (an absolute path or a wrapper script) is attempted by
+    the CLI as written, so only check that its program exists.
+    """
+    try:
+        cmd, cwd = direct_command(crate, "verify")
+    except (OSError, ValueError):
+        return have_verus()
+    if not cmd or cmd[:2] == ["cargo", "verus"] or cmd[0] in ("verus", "cargo-verus"):
+        return have_verus()
+    if "/" in cmd[0] or os.sep in cmd[0]:
+        return (cwd / cmd[0]).exists()  # an absolute path ignores cwd
+    return shutil.which(cmd[0]) is not None
+
+
 def run(cmd: list[str], cwd: pathlib.Path) -> tuple[int, str]:
     proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
     return proc.returncode, (proc.stdout + proc.stderr).strip()
@@ -150,7 +168,7 @@ def main() -> int:
             if gate in ("verify", "test") and not have["src/spec.rs"]:
                 skip(gate, "no src/spec.rs yet (stage 2)")
                 continue
-            if gate in ("verify", "mutate") and not have_verus():
+            if gate in ("verify", "mutate") and not verifier_available(crate):
                 skip(gate, "Verus is not installed here; pending until a CI run covering this crate and commit, "
                            "or a machine with Verus, produces the record")
                 continue
