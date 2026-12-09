@@ -28,7 +28,7 @@ Timeout. An offer that has not been accepted within `OFFER_TIMEOUT` time units (
 Reject and cancel. The sector named in an open offer may reject it, and the controlling sector may cancel it. Either closes the offer and leaves control where it was. No other sector may reject or cancel.
 
 ### HO-06
-Derived requirement: a refused event never changes control and never opens or changes an offer. The only change it can cause is closing an offer that has lapsed by that time (HO-04). Not stated by the user; added when formalising so that a stream of bad messages cannot move a flight.
+Derived requirement: a refused event never changes control and never opens or changes an offer. Apart from moving the flight's clock to the event's time stamp (HO-07), the only change it can cause is closing an offer that has lapsed by that time (HO-04). Not stated by the user; added when formalising so that a stream of bad messages cannot move a flight.
 
 ### HO-07
 Derived requirement: an event stamped earlier than the latest event already processed for that flight is refused and changes nothing. Every other event, including a refused one, moves the flight's clock to its time stamp, so that offers lapse on time (HO-04). Not stated by the user; added because the timeout (HO-04) is only meaningful if time does not go backwards. Consequence for review: a refused message stamped far in the future moves the clock forward, which lapses open offers early and makes later correctly stamped messages refused as `ClockWentBack`. Time stamps are trusted (TCB-04). Derived requirements go back to the safety assessment for review (DO-278A expects this **[verify clause]**).
