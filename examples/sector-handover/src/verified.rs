@@ -620,6 +620,9 @@ pub proof fn lemma_refused_changes_nothing(h: Handover, e: Event, now: u64)
             let n = spec_step(h, e, now).0;
             &&& n.controller == h.controller
             &&& (n.phase == h.phase || (offer_lapsed(h, now) && n.phase == Phase::Steady))
+            // [HO-07] The clock either stays where it was or moves to exactly
+            // this event's time stamp, never anywhere else.
+            &&& (n.clock == h.clock || n.clock == now)
         },
         // [HO-07] An event stamped before the latest event processed leaves the
         // state exactly as it was.
