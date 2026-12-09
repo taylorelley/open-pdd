@@ -12,9 +12,42 @@ defaults:
   run:
     shell: bash
 
+env:
+  CRATE: examples/flight-plan-validator
+  PDD: target/release/open-pdd
+
 jobs:
+  gates:
+    name: Static gates, receipt check and open-pdd tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build open-pdd (stable Rust)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          cargo +stable build --release --locked -p open-pdd
+
+      - name: open-pdd tests (each gate fails on a planted defect)
+        run: cargo +stable test --locked -p open-pdd
+
+      - name: Static gates (spec-lock, trace, escape-hatch, contract)
+        run: $PDD --config "$CRATE" check
+
+      - name: Change control (locked files unchanged since the base branch)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=50 origin "$BASE_REF"
+          $PDD --config "$CRATE" check --gate spec-lock --baseline FETCH_HEAD
+
+      - name: Receipt is up to date
+        run: $PDD --config "$CRATE" receipt --check
+
   verify:
-    name: Verus proofs, evidence check and tests
+    name: Verus proofs, tests and mutation check
+    needs: gates
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -33,23 +66,31 @@ jobs:
       - name: Verus version
         run: verus --version
 
-      - name: Verify (Verus)
-        run: |
-          set -o pipefail
-          for pkg in flight-plan-validator sector-handover; do
-            echo "=== $pkg" | tee -a verus-output.txt
-            cargo verus verify -p "$pkg" 2>&1 | tee -a verus-output.txt
-          done
-
-      - name: Evidence check (traceability and trusted-code register)
-        run: |
-          python3 scripts/check_evidence.py examples/flight-plan-validator
-          python3 scripts/check_evidence.py examples/sector-handover
-
-      - name: Tests (erased code built with standard stable rustc)
+      - name: Build open-pdd (stable Rust)
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
-          cargo +stable test --workspace
+          cargo +stable build --release --locked -p open-pdd
+
+      - name: Static gates
+        run: $PDD --config "$CRATE" check
+
+      - name: Verify (Verus)
+        run: $PDD --config "$CRATE" check --gate verify
+
+      - name: Tests (erased code built with standard stable rustc)
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: $PDD --config "$CRATE" check --gate test
+
+      - name: Mutation check (spec catches planted bugs)
+        run: $PDD --config "$CRATE" check --gate mutate
+
+      - name: Receipt with this run's results
+        if: always()
+        run: |
+          $PDD --config "$CRATE" receipt --with-results \
+            --out pdd/results/receipt.md --json pdd/results/receipt.json
+          cat "$CRATE/pdd/results/receipt.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep verification record
         if: always()
@@ -58,26 +99,5 @@ jobs:
           name: verification-record
           path: |
             setup.log
-            verus-output.txt
+            ${{ env.CRATE }}/pdd/results/
           if-no-files-found: warn
-
-  mutants:
-    name: Mutation check (spec catches planted bugs)
-    needs: verify
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Cache Verus release
-        uses: actions/cache@v4
-        with:
-          path: .verus
-          key: verus-${{ runner.os }}-${{ hashFiles('toolchain/verus.env') }}
-      - name: Install pinned Verus
-        run: |
-          bash scripts/setup-verus.sh | tee setup.log
-          grep '^VERUS_HOME=' setup.log | cut -d= -f2 >> "$GITHUB_PATH"
-      - name: Run mutants (flight-plan-validator)
-        run: python3 scripts/mutants.py examples/flight-plan-validator
-      - name: Run mutants (sector-handover)
-        if: success() || failure()
-        run: python3 scripts/mutants.py examples/sector-handover

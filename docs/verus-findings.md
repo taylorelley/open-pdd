@@ -35,7 +35,7 @@ Status: 8 December 2026 (NZDT). Based on one small example (`examples/flight-pla
 ## Things to watch
 
 - The sandbox this was built in could not download Verus, so all verification ran in GitHub Actions. That is fine for CI but means local agent loops need Verus installed on the developer's machine or a dev container.
-- `cargo-verus-mutants` (crates.io, MIT/Apache-2.0) exists and could replace our simple `scripts/mutants.py` once evaluated.
+- `cargo-verus-mutants` (crates.io, MIT/Apache-2.0) exists and could replace or feed the `mutate` gate of `open-pdd` once evaluated.
 - Spec readability: the English comment and the formal clause can drift apart. Spec review must check both, and a reviewer agent that compares them is worth adding.
 
 ## Second example: a stateful protocol (sector handover)
