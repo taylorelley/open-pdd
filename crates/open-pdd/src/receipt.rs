@@ -65,8 +65,8 @@ pub const GATE_ORDER: &[&str] = &[
 
 pub fn build(p: &Project, with_results: bool) -> Receipt {
     let cfg = &p.loaded.cfg;
-    let mutants = tools::load_mutants(&p.loaded)
-        .map(|m| m.mutants)
+    let (mutants, spec_mutants) = tools::load_mutants(&p.loaded)
+        .map(|m| (m.mutants, m.spec_mutants))
         .unwrap_or_default();
     let mut requirements = Vec::new();
     for r in &p.requirements {
@@ -107,6 +107,14 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
             .collect();
         if !ms.is_empty() {
             w.push(format!("mutants {}", ms.join(", ")));
+        }
+        let sms: Vec<String> = spec_mutants
+            .iter()
+            .filter(|m| m.req == r.id)
+            .map(|m| format!("{} (rejected by {})", m.id, m.expect_fail_in.join(", ")))
+            .collect();
+        if !sms.is_empty() {
+            w.push(format!("spec mutants {}", sms.join(", ")));
         }
         let tcb: Vec<&str> = p
             .register

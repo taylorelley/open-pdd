@@ -37,3 +37,32 @@ Status: 8 December 2026 (NZDT). Based on one small example (`examples/flight-pla
 - The sandbox this was built in could not download Verus, so all verification ran in GitHub Actions. That is fine for CI but means local agent loops need Verus installed on the developer's machine or a dev container.
 - `cargo-verus-mutants` (crates.io, MIT/Apache-2.0) exists and could replace or feed the `mutate` gate of `open-pdd` once evaluated.
 - Spec readability: the English comment and the formal clause can drift apart. Spec review must check both, and a reviewer agent that compares them is worth adding.
+
+## Second example: a stateful protocol (sector handover)
+
+Status: 8 December 2026 (NZDT). Based on `examples/sector-handover`, an **illustrative, synthetic** transfer-of-control state machine (not based on any real procedure, no operational data). Same pinned toolchain as above.
+
+| Item | Value |
+|---|---|
+| Size | about 100 lines of protocol spec, 120 lines of implementation, 8 safety lemmas, a 3-method flight table over `Vec` |
+| Result | `29 verified, 0 errors`, about 2 s; the first version verified on its first CI run with no proof changes |
+| Mutation check | 13 of 13 code mutants and 7 of 7 protocol (spec) mutants rejected |
+
+### What Verus handled well for stateful logic
+
+- **Single-step safety properties were automatic.** "No transfer without acceptance", "timeouts revert safely", "refused events never change control or open an offer", "offers only by the controller, one at a time" and "every step keeps the state well formed" all verified with empty proof bodies. Z3 case-splits the five event kinds and the protocol branches on its own.
+- **"Result equals spec" scales to a state machine.** `step` ensures `r == spec_step(h, e, now)`, a single clause that fixes the whole transition relation. All 13 code mutants were caught through it.
+- **Mutable state in a `Vec`.** `FlightTable::step_flight` proves the named flight moves as specified and every other flight is untouched (a frame property), plus the table invariant, with one lemma call and no other hints. `Vec::set` and `push` specs from `vstd` did the work.
+- **Encapsulation, then a trade-off.** The first version kept the flight table's `Vec` private behind a `closed spec` view. Under the `open-pdd` gates every spec function lives in the locked `spec.rs`, which cannot read a private field of a type implemented in `verified.rs`, so the field is now public. Nothing depends on hiding it, because every operation refuses a flight state that is not well formed.
+- **Robustness for free again.** Mutant M10 (a subtraction of time stamps without checking their order) was caught as a possible underflow.
+
+### Where it needed help, or struggled
+
+- **Properties over whole histories need hand-written induction.** `lemma_history` (control at the end is explained by the most recent accepted transfer, or never moved) took about 25 lines: a recursive spec `run`, explicit `=~=` (extensional equality) assertions to relate `take`/`drop_last` prefixes, an `assert forall ... by`, and `choose` to pick the witness. This is the part a coding agent most needs Verus idioms for, and where a human reviewer needs the most Verus knowledge to follow the proof (though not to read the statement). The loop in `run_events` needed the same two `take`/`drop_last` assertions.
+- **The spec is now as big as the code.** For the flight plan validators the spec was much smaller than the code. For a protocol, `spec_step` *is* the protocol, so "code equals spec" mostly moves the risk into the spec. Code mutants cannot notice a wrong protocol. We therefore (a) stated the safety properties as separate lemmas that a reviewer reads instead of `spec_step`, and (b) added **protocol mutants** that plant errors in `spec_step` and must each be rejected inside a named lemma (`spec_mutants` with `expect_fail_in`, now supported by the `mutate` gate of `open-pdd`). Two lemmas (`lemma_offer_rules`, `lemma_reject_cancel_rules`) were added because the first version had no lemma that would have caught protocol mutants S03 and S04.
+- **Vacuity is easy to miss.** `lemma_timeout_reverts` assumes an offer has lapsed. Protocol mutant S02 (offers never lapse) made that assumption impossible, so the lemma stayed "verified" while saying nothing. Only `lemma_handover_can_happen`, a concrete reachability check, caught it. A machine that refuses every event satisfies every safety property, so stateful specs need non-vacuity lemmas as standard.
+- **No liveness or real time.** Verus proved safety ("nothing bad happens"). It did not prove "something good eventually happens", and the timeout is measured only from the time stamps the caller supplies, at the next event; nothing guarantees an event arrives. The clock and sender identity are trusted (TCB-04, TCB-05). Temporal properties were not attempted here.
+- **Single process only.** A real handover is a distributed protocol between two systems with message loss and delay. This example models one authoritative state per flight. Verifying the distributed version (both sides' views, lossy channels) is a much larger job and was not attempted.
+- **"Exactly one controller" was cheap because of the data type.** The state holds a single `controller` field, so uniqueness is structural and the real proof obligations are that it is always a known sector and that control never moves early. A design with each sector holding its own view would make uniqueness a genuine cross-component invariant.
+- **Preconditions do not bind unverified callers.** A `requires` clause is only checked for verified callers. The public functions therefore take any input and refuse bad values in a specified way, rather than relying on `requires`. An automated code review found one gap: `Handover` has public fields, so a caller could hand `step` a state that was never well formed. `step` now refuses such a state (`InvalidState`). Private fields with getters would be the stricter alternative. The same review found that refused events still move the clock; that is now stated in HO-07 for review rather than changed.
+- **Syntax drift.** This Verus release writes the post-state of a `&mut` argument as `final(self)`; older guides use plain `self`. Agents trained on older examples will get this wrong, which argues for the agent instructions to pin the Verus version and show current idioms.

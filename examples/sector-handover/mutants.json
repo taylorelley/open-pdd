@@ -1,0 +1,176 @@
+{
+  "file": "src/verified.rs",
+  "mutants": [
+    {
+      "id": "M01",
+      "req": "HO-03",
+      "what": "accept from any sector, not only the one offered",
+      "from": "\n            if by >= NUM_SECTORS {\n                (t, Outcome::Refused(Refusal::UnknownSector))\n            } else {\n                match t.phase {\n                    Phase::Steady => (t, Outcome::Refused(no_offer)),\n                    Phase::Offered { to, .. } => {\n                        if to != by {\n                            (t, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover { controller: by, phase: Phase::Steady, clock: now },",
+      "to": "\n            if by >= NUM_SECTORS {\n                (t, Outcome::Refused(Refusal::UnknownSector))\n            } else {\n                match t.phase {\n                    Phase::Steady => (t, Outcome::Refused(no_offer)),\n                    Phase::Offered { to, .. } => {\n                        if false {\n                            (t, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover { controller: by, phase: Phase::Steady, clock: now },"
+    },
+    {
+      "id": "M02",
+      "req": "HO-04",
+      "what": "accept checks the offer before the lapse is applied",
+      "from": "\n            if by >= NUM_SECTORS {\n                (t, Outcome::Refused(Refusal::UnknownSector))\n            } else {\n                match t.phase {\n                    Phase::Steady => (t, Outcome::Refused(no_offer)),\n                    Phase::Offered { to, .. } => {\n                        if to != by {\n                            (t, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover { controller: by, phase: Phase::Steady, clock: now },",
+      "to": "\n            if by >= NUM_SECTORS {\n                (t, Outcome::Refused(Refusal::UnknownSector))\n            } else {\n                match h.phase {\n                    Phase::Steady => (t, Outcome::Refused(no_offer)),\n                    Phase::Offered { to, .. } => {\n                        if to != by {\n                            (t, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover { controller: by, phase: Phase::Steady, clock: now },"
+    },
+    {
+      "id": "M03",
+      "req": "HO-02",
+      "what": "any sector may offer the flight",
+      "from": "\n            } else if by != t.controller {\n                (t, Outcome::Refused(Refusal::NotController))\n            } else if to == by {",
+      "to": "\n            } else if false {\n                (t, Outcome::Refused(Refusal::NotController))\n            } else if to == by {"
+    },
+    {
+      "id": "M04",
+      "req": "HO-02",
+      "what": "a second offer overwrites the open one",
+      "from": "\n                    Phase::Offered { .. } => (t, Outcome::Refused(Refusal::OfferAlreadyOpen)),",
+      "to": "\n                    Phase::Offered { .. } => (Handover { controller: t.controller, phase: Phase::Offered { to, at: now }, clock: now }, Outcome::Offered),"
+    },
+    {
+      "id": "M05",
+      "req": "HO-04",
+      "what": "timeout off by one (lapses one unit late)",
+      "from": "at <= now && now - at >= OFFER_TIMEOUT",
+      "to": "at <= now && now - at > OFFER_TIMEOUT"
+    },
+    {
+      "id": "M06",
+      "req": "HO-05",
+      "what": "rejecting gives control to the rejecting sector",
+      "from": "\n                        if to != by {\n                            (t, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover {\n                                    controller: t.controller,\n                                    phase: Phase::Steady,\n                                    clock: now,\n                                },\n                                Outcome::Rejected,",
+      "to": "\n                        if to != by {\n                            (t, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover {\n                                    controller: by,\n                                    phase: Phase::Steady,\n                                    clock: now,\n                                },\n                                Outcome::Rejected,"
+    },
+    {
+      "id": "M07",
+      "req": "HO-07",
+      "what": "no check that time has not gone backwards",
+      "from": "    if now < h.clock {\n        return (h, Outcome::Refused(Refusal::ClockWentBack));\n    }\n",
+      "to": ""
+    },
+    {
+      "id": "M08",
+      "req": "HO-05",
+      "what": "any sector may cancel the offer",
+      "from": "\n            if by >= NUM_SECTORS {\n                (t, Outcome::Refused(Refusal::UnknownSector))\n            } else if by != t.controller {\n                (t, Outcome::Refused(Refusal::NotController))\n            } else {\n                match t.phase {\n                    Phase::Steady => (t, Outcome::Refused(no_offer)),",
+      "to": "\n            if by >= NUM_SECTORS {\n                (t, Outcome::Refused(Refusal::UnknownSector))\n            } else if false {\n                (t, Outcome::Refused(Refusal::NotController))\n            } else {\n                match t.phase {\n                    Phase::Steady => (t, Outcome::Refused(no_offer)),"
+    },
+    {
+      "id": "M09",
+      "req": "HO-09",
+      "what": "an event for one flight is written to flight 0",
+      "from": "self.flights.set(idx, next);",
+      "to": "self.flights.set(0, next);"
+    },
+    {
+      "id": "M10",
+      "req": "HO-10",
+      "what": "subtract without checking the order of the times (possible underflow)",
+      "from": "at <= now && now - at >= OFFER_TIMEOUT",
+      "to": "now - at >= OFFER_TIMEOUT"
+    },
+    {
+      "id": "M11",
+      "req": "HO-03",
+      "what": "accepting leaves the offer open",
+      "from": "\n            if by >= NUM_SECTORS {\n                (t, Outcome::Refused(Refusal::UnknownSector))\n            } else {\n                match t.phase {\n                    Phase::Steady => (t, Outcome::Refused(no_offer)),\n                    Phase::Offered { to, .. } => {\n                        if to != by {\n                            (t, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover { controller: by, phase: Phase::Steady, clock: now },",
+      "to": "\n            if by >= NUM_SECTORS {\n                (t, Outcome::Refused(Refusal::UnknownSector))\n            } else {\n                match t.phase {\n                    Phase::Steady => (t, Outcome::Refused(no_offer)),\n                    Phase::Offered { to, .. } => {\n                        if to != by {\n                            (t, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover { controller: by, phase: t.phase, clock: now },"
+    },
+    {
+      "id": "M12",
+      "req": "HO-01",
+      "what": "a flight can be added under an unknown sector",
+      "from": "        if controller >= NUM_SECTORS {\n            return Err(Refusal::UnknownSector);",
+      "to": "        if controller > NUM_SECTORS {\n            return Err(Refusal::UnknownSector);"
+    },
+    {
+      "id": "M13",
+      "req": "HO-08",
+      "what": "replaying a history skips the first event",
+      "from": "        cur = next;\n",
+      "to": "        if i > 0 {\n            cur = next;\n        }\n"
+    }
+  ],
+  "spec_mutants": [
+    {
+      "id": "S01",
+      "req": "HO-03",
+      "what": "protocol lets any sector accept",
+      "file": "src/spec.rs",
+      "from": "\n                        Phase::Offered { to, .. } => if to != by {\n                            (t, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover { controller: by,",
+      "to": "\n                        Phase::Offered { to, .. } => if false {\n                            (t, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover { controller: by,",
+      "expect_fail_in": [
+        "lemma_no_transfer_without_acceptance"
+      ]
+    },
+    {
+      "id": "S02",
+      "req": "HO-04",
+      "what": "protocol never lets an offer lapse",
+      "file": "src/spec.rs",
+      "from": "Phase::Offered { at, .. } => now - at >= OFFER_TIMEOUT,",
+      "to": "Phase::Offered { at, .. } => false,",
+      "expect_fail_in": [
+        "lemma_handover_can_happen"
+      ]
+    },
+    {
+      "id": "S03",
+      "req": "HO-02",
+      "what": "protocol lets a second offer replace the open one",
+      "file": "src/spec.rs",
+      "from": "\n                        Phase::Offered { .. } => (t, Outcome::Refused(Refusal::OfferAlreadyOpen)),",
+      "to": "\n                        Phase::Offered { .. } => (Handover { controller: t.controller, phase: Phase::Offered { to, at: now }, clock: now }, Outcome::Offered),",
+      "expect_fail_in": [
+        "lemma_offer_rules"
+      ]
+    },
+    {
+      "id": "S04",
+      "req": "HO-05",
+      "what": "protocol gives control to a sector that rejects",
+      "file": "src/spec.rs",
+      "from": "\n                        Phase::Offered { to, .. } => if to != by {\n                            (t, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover {\n                                    controller: t.controller,\n                                    phase: Phase::Steady,\n                                    clock: now,\n                                },\n                                Outcome::Rejected,",
+      "to": "\n                        Phase::Offered { to, .. } => if to != by {\n                            (t, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover {\n                                    controller: by,\n                                    phase: Phase::Steady,\n                                    clock: now,\n                                },\n                                Outcome::Rejected,",
+      "expect_fail_in": [
+        "lemma_no_transfer_without_acceptance",
+        "lemma_reject_cancel_rules"
+      ]
+    },
+    {
+      "id": "S05",
+      "req": "HO-07",
+      "what": "protocol accepts events stamped in the past",
+      "file": "src/spec.rs",
+      "from": "    } else if now < h.clock {\n        // [HO-07] An event stamped before the latest event already processed\n        // is refused and changes nothing at all.\n        (h, Outcome::Refused(Refusal::ClockWentBack))",
+      "to": "    } else if false {\n        // [HO-07] An event stamped before the latest event already processed\n        // is refused and changes nothing at all.\n        (h, Outcome::Refused(Refusal::ClockWentBack))",
+      "expect_fail_in": [
+        "lemma_refused_changes_nothing"
+      ]
+    },
+    {
+      "id": "S06",
+      "req": "HO-06",
+      "what": "protocol closes the offer when the wrong sector accepts",
+      "file": "src/spec.rs",
+      "from": "\n                        Phase::Offered { to, .. } => if to != by {\n                            (t, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover { controller: by,",
+      "to": "\n                        Phase::Offered { to, .. } => if to != by {\n                            (Handover { controller: t.controller, phase: Phase::Steady, clock: now }, Outcome::Refused(Refusal::NotOfferedSector))\n                        } else {\n                            (\n                                Handover { controller: by,",
+      "expect_fail_in": [
+        "lemma_refused_changes_nothing"
+      ]
+    },
+    {
+      "id": "S07",
+      "req": "HO-02",
+      "what": "protocol lets any sector offer the flight",
+      "file": "src/spec.rs",
+      "from": "\n                } else if by != t.controller {\n                    (t, Outcome::Refused(Refusal::NotController))\n                } else if to == by {",
+      "to": "\n                } else if false {\n                    (t, Outcome::Refused(Refusal::NotController))\n                } else if to == by {",
+      "expect_fail_in": [
+        "lemma_offer_rules"
+      ]
+    }
+  ]
+}

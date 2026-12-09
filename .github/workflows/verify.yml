@@ -13,13 +13,18 @@ defaults:
     shell: bash
 
 env:
-  CRATE: examples/flight-plan-validator
   PDD: target/release/open-pdd
 
 jobs:
   gates:
-    name: Static gates, receipt check and open-pdd tests
+    name: Static gates, receipt check and open-pdd tests (${{ matrix.example }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        example: [flight-plan-validator, sector-handover]
+    env:
+      CRATE: examples/${{ matrix.example }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,9 +51,15 @@ jobs:
         run: $PDD --config "$CRATE" receipt --check
 
   verify:
-    name: Verus proofs, tests and mutation check
+    name: Verus proofs, tests and mutation check (${{ matrix.example }})
     needs: gates
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        example: [flight-plan-validator, sector-handover]
+    env:
+      CRATE: examples/${{ matrix.example }}
     steps:
       - uses: actions/checkout@v4
 
@@ -96,7 +107,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: verification-record
+          name: verification-record-${{ matrix.example }}
           path: |
             setup.log
             ${{ env.CRATE }}/pdd/results/
