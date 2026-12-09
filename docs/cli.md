@@ -182,6 +182,16 @@ Any other text in the entry is for people.
 
 `from` must occur exactly once in `file`. The mutated file must not be a spec file.
 
+**Spec mutants (optional).** For a crate whose spec is itself large, such as a state machine whose spec *is* the protocol, code mutants cannot show that the safety properties would notice a wrong spec. A `spec_mutants` list plants errors in a spec file and names the proof functions (safety lemmas) that must reject each one:
+
+```json
+"spec_mutants": [{"id": "S01", "req": "HO-03", "what": "protocol lets any sector accept",
+  "file": "src/spec.rs", "from": "...", "to": "...",
+  "expect_fail_in": ["lemma_no_transfer_without_acceptance"]}]
+```
+
+`file` must be a spec file, `from` must occur exactly once in it, and every name in `expect_fail_in` must be a `proof fn` in it. A spec mutant counts as caught only if Verus reports a verification error located inside every named function (located by the file and line Verus prints, mapped to the nearest function header above it). Rejected elsewhere only, it is reported as `missed` and fails the gate. In `mutate-mutants.json` its entry also has `expect_fail_in` and `failed_in`.
+
 ## 5. JSON output
 
 `open-pdd check --json` prints:
@@ -208,7 +218,7 @@ Any other text in the entry is for people.
 - `status` is `pass` or `fail`, for the whole run and for each gate. Warnings do not fail a gate.
 - A gate may add a `data` object with counts (for example `verify` gives `results`, `verus_version`; `test` gives `passed`, `failed`; `mutate` gives `mutants`). Treat its fields as informative; they may grow.
 - `severity` is `error` or `warning`. `location` is a path relative to the config directory, optionally with `:line`, or empty.
-- Each gate also writes its own object, in the same shape, to `<results dir>/<gate>.json`. `verify` also writes `verify-output.txt`, `test` writes `test-output.txt` and `mutate` lists one entry per mutant (`id`, `req`, `what`, `status`: `caught`, `survived` or `invalid`) under `data.mutants` in `mutate.json`, and as a plain array in `mutate-mutants.json`. `mutate-mutants.json` is reset to `[]` at the start of every run, so if the gate stops early (for example on an invalid mutants file, when `mutate.json` has no `data` field) it holds no entries from an earlier run. If the reset itself cannot be written, the gate fails without running any mutant.
+- Each gate also writes its own object, in the same shape, to `<results dir>/<gate>.json`. `verify` also writes `verify-output.txt`, `test` writes `test-output.txt` and `mutate` lists one entry per mutant (`id`, `req`, `what`, `status`: `caught`, `survived`, `invalid` or, for spec mutants, `missed`) under `data.mutants` in `mutate.json`, and as a plain array in `mutate-mutants.json`. `mutate-mutants.json` is reset to `[]` at the start of every run, so if the gate stops early (for example on an invalid mutants file, when `mutate.json` has no `data` field) it holds no entries from an earlier run. If the reset itself cannot be written, the gate fails without running any mutant.
 
 Agent adapters should run `open-pdd check --json`, show failing findings to the developer with their locations, and never edit a locked file to make a gate pass. If `contract` or `spec-lock` fails, the right response is a change request, not a code change.
 

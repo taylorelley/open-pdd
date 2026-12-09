@@ -881,3 +881,100 @@ fn contract_catches_other_glob_import() {
         "glob import 'crate::shell::*' in a core file",
     );
 }
+
+// ---- spec mutants ----------------------------------------------------------
+
+/// Point `[mutate] command` at a fake verifier: a shell script that reports a
+/// verification error at `line` of src/spec.rs whenever the spec contains the
+/// planted marker, and verifies cleanly otherwise. No Verus needed.
+fn fake_verifier(f: &Fixture, line: usize) {
+    let script = format!(
+        "if grep -q OPEN_PDD_TEST_MUTANT examples/flight-plan-validator/src/spec.rs; then \
+         echo 'error: postcondition not satisfied'; \
+         echo '   --> examples/flight-plan-validator/src/spec.rs:{line}:9'; \
+         echo 'verification results:: 3 verified, 1 errors'; exit 1; fi; \
+         echo 'verification results:: 4 verified, 0 errors'"
+    );
+    f.edit(
+        "open-pdd.toml",
+        "[mutate]\nfile = \"mutants.json\"\n",
+        &format!("[mutate]\nfile = \"mutants.json\"\ncommand = [\"sh\", \"-c\", '''{script}''']\n"),
+    );
+}
+
+fn spec_mutants_file(file: &str, expect: &str) -> String {
+    format!(
+        r#"{{"file": "src/verified.rs", "mutants": [],
+  "spec_mutants": [{{"id": "S01", "req": "FPV-03", "what": "planted spec error",
+    "file": "{file}", "from": "pub proof fn lemma_accepted_levels_in_range",
+    "to": "// OPEN_PDD_TEST_MUTANT\npub proof fn lemma_accepted_levels_in_range",
+    "expect_fail_in": ["{expect}"]}}]}}"#
+    )
+}
+
+fn line_in_lemma(f: &Fixture) -> usize {
+    // A line inside the lemma's ensures clause, after the planted marker
+    // line has shifted everything below it down by one.
+    f.read("src/spec.rs")
+        .lines()
+        .position(|l| l.contains("pub proof fn lemma_accepted_levels_in_range"))
+        .unwrap()
+        + 3
+}
+
+#[cfg(unix)]
+#[test]
+fn spec_mutant_caught_by_named_lemma() {
+    let f = Fixture::new();
+    let line = line_in_lemma(&f);
+    fake_verifier(&f, line);
+    f.write(
+        "mutants.json",
+        &spec_mutants_file("src/spec.rs", "lemma_accepted_levels_in_range"),
+    );
+    let (code, out) = f.check("mutate");
+    assert_eq!(code, 0, "{out}");
+    let list: serde_json::Value =
+        serde_json::from_str(&f.read("pdd/results/mutate-mutants.json")).unwrap();
+    assert_eq!(list[0]["status"], "caught", "{list}");
+    assert_eq!(list[0]["failed_in"][0], "lemma_accepted_levels_in_range");
+}
+
+#[cfg(unix)]
+#[test]
+fn spec_mutant_rejected_elsewhere_is_missed() {
+    let f = Fixture::new();
+    // Report the error on line 1 of the spec, before any function.
+    fake_verifier(&f, 1);
+    f.write(
+        "mutants.json",
+        &spec_mutants_file("src/spec.rs", "lemma_accepted_levels_in_range"),
+    );
+    assert_fails(
+        f.check("mutate"),
+        "rejected, but not by lemma_accepted_levels_in_range",
+    );
+}
+
+#[test]
+fn spec_mutant_must_target_a_spec_file() {
+    let f = Fixture::new();
+    f.write(
+        "mutants.json",
+        &spec_mutants_file("src/verified.rs", "lemma_accepted_levels_in_range"),
+    );
+    assert_fails(f.check("mutate"), "which is not a spec file");
+}
+
+#[test]
+fn spec_mutant_must_name_a_proof_fn() {
+    let f = Fixture::new();
+    f.write(
+        "mutants.json",
+        &spec_mutants_file("src/spec.rs", "spec_parse_level"),
+    );
+    assert_fails(
+        f.check("mutate"),
+        "expect_fail_in names 'spec_parse_level', which is not a proof fn",
+    );
+}
