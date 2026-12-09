@@ -1,6 +1,6 @@
 # Trusted computing base register
 
-Everything listed here is **assumed, not proved**. Each entry names what is trusted, why it cannot be proved now, the evidence that covers it, and who signed it off. `scripts/check_evidence.py` fails the build if a source file outside `verus!`, or a Verus escape hatch (`assume`, `admit`, `external_body` and similar), is not registered here.
+Everything listed here is **assumed, not proved**. Each entry names what is trusted, why it cannot be proved now, the evidence that covers it, and who signed it off. The `escape-hatch` gate of `open-pdd` fails the build if a source file outside `verus!`, or a Verus escape hatch (`assume`, `admit`, `external_body` and similar), is not registered here.
 
 ## Code
 
@@ -24,7 +24,7 @@ Everything listed here is **assumed, not proved**. Each entry names what is trus
 ### TCB-02
 - **What:** the Verus release pinned in `toolchain/verus.env`, with its bundled Z3 and its pinned Rust toolchain.
 - **Why trusted:** the verifier is the tool that produces the proof evidence. Under DO-330 it would be a verification tool needing qualification (TQL-5 is our current reading **[verify]**).
-- **Evidence:** pinned version and checksum, the mutation check (`scripts/mutants.py` with `mutants.json`), and requirement-based tests of the compiled code (`tests/compiled.rs`).
+- **Evidence:** pinned version and checksum, the mutation check (`open-pdd check --gate mutate` with `mutants.json`, including spec mutants), and requirement-based tests of the compiled code (`tests/compiled.rs`).
 - **Sign-off:** _pending_
 
 ### TCB-03
@@ -38,4 +38,10 @@ Everything listed here is **assumed, not proved**. Each entry names what is trus
 - **Why trusted:** the core proves it never lets time go backwards for a flight (HO-07) and that the timeout is measured correctly from the stamps it is given (HO-04). It cannot know whether a stamp is the true time. A clock that runs slow would let an offer stay open longer than intended; one that jumps forward would lapse offers early.
 - **Covers requirement:** HO-04, HO-07.
 - **Evidence:** none in this example. A real system would need a monotonic, monitored time source and its own assurance argument.
+- **Sign-off:** _pending_
+
+### TCB-06
+- **What:** the `open-pdd` gate tool (`crates/open-pdd`): `spec-lock`, `trace`, `escape-hatch`, `contract`, `verify`, `test` and `mutate`, including its spec-mutant check.
+- **Why trusted:** it decides whether the evidence chain is complete and whether each mutant was caught. Under DO-330 it would be a verification tool needing qualification (TQL-5 is our current reading **[verify]**).
+- **Evidence:** `crates/open-pdd/tests/gates.rs`: each gate fails on a planted defect, including spec mutants caught by, and missed by, the named lemma.
 - **Sign-off:** _pending_

@@ -1,0 +1,9 @@
+# open-pdd lock file. Written by `open-pdd lock` when the files below are
+# approved (R2 spec review, R3 register sign-off). Do not edit by hand.
+# SHA-256 and path, relative to the directory of open-pdd.toml.
+39668b378321b9a741e0eba8d73d9b6c86aa59f8564eac43bae8b07c38f7da25  open-pdd.toml
+7ead87c55d157bbd57870bcb2dc29f4a236389484dc46f8e9546fc882859b4a1  intent.md
+aa6a9cacc6c76871b602f3c3c150ec2dadd7b587dfddfce96512437c08b7f096  trusted.md
+6c51e6f834ee8b17c2e0a1cfa8f20fa862aee31769cdef4c5b3dda5e041a91aa  src/spec.rs
+ee6ebd9e74dd4523f79cd6598cd477def008c8ac7054078f3f1a31adcbf6eaca  mutants.json
+348081cf50fb872f99cd29a4c605ad25048d4c05d2141dbbef200c6bdef9cee3  ../../toolchain/verus.env
