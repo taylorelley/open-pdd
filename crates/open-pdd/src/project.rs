@@ -1,6 +1,7 @@
 //! Everything the gates read about one crate: requirements, the trusted
 //! register, and source and test files.
 
+use crate::backend::{self, Backend};
 use crate::config::Loaded;
 use crate::rust;
 use regex::Regex;
@@ -21,7 +22,9 @@ pub struct SourceFile {
     /// The text with comments blanked out.
     pub code: String,
     pub role: Role,
-    pub is_verus: bool,
+    /// True when this file is verified by the selected backend's machinery
+    /// (for Verus: it contains a `verus!` block).
+    pub verified: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -44,6 +47,7 @@ pub struct RegisterEntry {
 
 pub struct Project {
     pub loaded: Loaded,
+    pub backend: Box<dyn Backend>,
     pub req_id_re: Regex,
     pub cite_re: Regex,
     pub reg_tag_re: Regex,
@@ -59,6 +63,7 @@ pub struct Project {
 impl Project {
     pub fn load(loaded: Loaded) -> Result<Self, String> {
         let cfg = &loaded.cfg;
+        let backend = backend::select(cfg)?;
         let rp = &cfg.requirements.id_pattern;
         let gp = &cfg.register.id_pattern;
         let bad = |e: regex::Error| format!("invalid id_pattern: {e}");
@@ -84,8 +89,9 @@ impl Project {
                 ));
             }
         }
+        let exts = backend.source_extensions();
         let mut sources = Vec::new();
-        for path in rs_files(&loaded.resolve(&cfg.sources.src))? {
+        for path in source_files(&loaded.resolve(&cfg.sources.src), exts)? {
             let rel = rel_path(&loaded.dir, &path);
             let role = if cfg.sources.spec.iter().any(|s| same(s, &rel)) {
                 Role::Spec
@@ -94,12 +100,13 @@ impl Project {
             } else {
                 Role::Other
             };
-            sources.push(source(&path, rel, role)?);
+            sources.push(source(&path, rel, role, backend.as_ref())?);
         }
         for listed in cfg.sources.spec.iter().chain(&cfg.sources.core) {
             if !sources.iter().any(|s| same(listed, &s.rel)) {
                 return Err(format!(
-                    "{listed} is listed in [sources] but is not a .rs file under {}",
+                    "{listed} is listed in [sources] but is not a {} file under {}",
+                    exts.join(" or "),
                     cfg.sources.src
                 ));
             }
@@ -114,13 +121,14 @@ impl Project {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(format!("cannot read {}: {e}", root.display())),
             }
-            for path in rs_files(&root)? {
+            for path in source_files(&root, exts)? {
                 let rel = rel_path(&loaded.dir, &path);
-                tests.push(source(&path, rel, Role::Other)?);
+                tests.push(source(&path, rel, Role::Other, backend.as_ref())?);
             }
         }
         Ok(Self {
             loaded,
+            backend,
             req_id_re,
             cite_re,
             reg_tag_re,
@@ -168,7 +176,7 @@ impl Project {
     }
 
     pub fn verified_sources(&self) -> impl Iterator<Item = &SourceFile> {
-        self.sources.iter().filter(|s| s.is_verus)
+        self.sources.iter().filter(|s| s.verified)
     }
 }
 
@@ -177,17 +185,22 @@ fn read(loaded: &Loaded, rel: &str) -> Result<String, String> {
     std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))
 }
 
-fn source(path: &Path, rel: String, role: Role) -> Result<SourceFile, String> {
+fn source(
+    path: &Path,
+    rel: String,
+    role: Role,
+    backend: &dyn Backend,
+) -> Result<SourceFile, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let code = rust::strip_comments(&text);
-    let is_verus = code.contains("verus!");
+    let code = backend.strip_for_analysis(&text);
+    let verified = backend.verified_source(&code);
     Ok(SourceFile {
         rel,
         text,
         code,
         role,
-        is_verus,
+        verified,
     })
 }
 
@@ -199,7 +212,7 @@ fn same(listed: &str, rel: &str) -> bool {
 /// or entry that cannot be read is an error, so no gate sees a partial
 /// inventory. Directory symlinks are not followed (no cycles, no duplicates);
 /// a `.rs` symlink must resolve to a readable file.
-pub fn rs_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn source_files(root: &Path, exts: &[&str]) -> Result<Vec<PathBuf>, String> {
     let err = |p: &Path, e: std::io::Error| format!("cannot read {}: {e}", p.display());
     let mut out = Vec::new();
     if root.is_file() {
@@ -214,7 +227,10 @@ pub fn rs_files(root: &Path) -> Result<Vec<PathBuf>, String> {
             let ty = e.file_type().map_err(|e| err(&p, e))?;
             if ty.is_dir() {
                 stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "rs") {
+            } else if p
+                .extension()
+                .is_some_and(|x| exts.contains(&x.to_string_lossy().as_ref()))
+            {
                 // A symlinked `.rs` entry must resolve: an unreadable or
                 // dangling target is an error, not a silent omission.
                 let is_file = ty.is_file()

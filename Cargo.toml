@@ -1,6 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/open-pdd", "examples/flight-plan-validator", "examples/sector-handover", "examples/transition-level"]
+members = [
+    "crates/open-pdd",
+    "examples/flight-plan-validator",
+    "examples/ring-buffer-kani",
+    "examples/sector-handover",
+    "examples/transition-level",
+]
 
 [workspace.package]
 edition = "2021"

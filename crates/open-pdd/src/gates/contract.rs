@@ -3,7 +3,7 @@
 
 use crate::project::{Project, Role};
 use crate::report::{Findings, GateResult};
-use crate::rust::{self, FnKind};
+use crate::rust;
 use regex::Regex;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,8 +35,8 @@ pub fn run(p: &Project) -> GateResult {
     // Spec functions defined in the locked spec files.
     let mut spec_fns: BTreeSet<String> = BTreeSet::new();
     for s in p.sources.iter().filter(|s| s.role == Role::Spec) {
-        for h in rust::fn_headers(&s.code) {
-            if h.kind == FnKind::Spec {
+        for h in p.backend.fn_headers(&s.code) {
+            if p.backend.is_spec_fn(&h) {
                 spec_fns.insert(h.name);
             }
         }
@@ -44,7 +44,7 @@ pub fn run(p: &Project) -> GateResult {
     // A function with the same name outside the spec files could shadow a
     // locked predicate (for example through a glob import).
     for s in p.sources.iter().filter(|s| s.role != Role::Spec) {
-        for h in rust::fn_headers(&s.code) {
+        for h in p.backend.fn_headers(&s.code) {
             if spec_fns.contains(&h.name) {
                 f.error(
                     format!("{}:{}", s.rel, h.line),
@@ -53,7 +53,7 @@ pub fn run(p: &Project) -> GateResult {
                         h.name
                     ),
                 );
-            } else if h.kind == FnKind::Spec {
+            } else if p.backend.spec_fn_syntax(&h) {
                 f.error(
                     format!("{}:{}", s.rel, h.line),
                     format!(
@@ -66,6 +66,10 @@ pub fn run(p: &Project) -> GateResult {
         // An explicit import (or `use ... as`) of a locked name takes
         // precedence over a glob import, so it could swap in another
         // definition. Only glob imports of the spec module are allowed.
+        // Rust-only check.
+        if !p.backend.checks_imports() {
+            continue;
+        }
         let code = rust::mask_attrs_and_literals(&s.code);
         for m in use_re().find_iter(&code) {
             for name in rust::words(m.as_str()) {
@@ -83,14 +87,21 @@ pub fn run(p: &Project) -> GateResult {
 
     // A glob import from any other module could also bring in a function
     // with a locked name. In core files, only the spec modules and the
-    // pinned vstd prelude may be glob-imported.
-    let mut allowed_globs: BTreeSet<String> = BTreeSet::from(["vstd::prelude::*".to_string()]);
+    // pinned vstd prelude may be glob-imported. Rust-only check.
+    let mut allowed_globs: BTreeSet<String> = if p.backend.checks_imports() {
+        BTreeSet::from(["vstd::prelude::*".to_string()])
+    } else {
+        BTreeSet::new()
+    };
     for s in p.sources.iter().filter(|s| s.role == Role::Spec) {
         if let Some(m) = module_path(&cfg.sources.src, &s.rel) {
             allowed_globs.insert(format!("{m}::*"));
         }
     }
     for s in p.sources.iter().filter(|s| s.role == Role::Core) {
+        if !p.backend.checks_imports() {
+            continue;
+        }
         let code = rust::mask_attrs_and_literals(&s.code);
         for m in use_re().find_iter(&code) {
             let item: String = m.as_str().chars().filter(|c| !c.is_whitespace()).collect();
@@ -117,6 +128,9 @@ pub fn run(p: &Project) -> GateResult {
             );
         }
         for clause in c.requires.iter().chain(&c.ensures) {
+            if !p.backend.clause_must_be_spec_call() {
+                break;
+            }
             match rust::called_predicate(clause) {
                 None => f.error(conf.as_str(), format!("{}: bound clause '{clause}' is not a single call to a spec function", c.func)),
                 Some(name) if !spec_fns.contains(&name) => f.error(
@@ -131,8 +145,8 @@ pub fn run(p: &Project) -> GateResult {
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     let mut checked = 0usize;
     for s in p.sources.iter().filter(|s| s.role == Role::Core) {
-        for h in rust::fn_headers(&s.code) {
-            if h.kind != FnKind::Exec || !h.public {
+        for h in p.backend.fn_headers(&s.code) {
+            if !p.backend.is_contract_target(&h) {
                 continue;
             }
             let loc = format!("{}:{}", s.rel, h.line);
@@ -151,23 +165,31 @@ pub fn run(p: &Project) -> GateResult {
                 continue;
             };
             checked += 1;
-            let mut ensures = h.clauses("ensures");
-            ensures.extend(
-                h.clauses("returns")
-                    .into_iter()
-                    .map(|c| format!("returns {c}")),
+            let clauses = p.backend.contract_clauses(
+                &h,
+                crate::backend::ContractContext {
+                    sources: &p.sources,
+                    tests: &p.tests,
+                },
             );
             compare(
                 &mut f,
                 &loc,
                 &h.name,
                 "requires",
-                &h.clauses("requires"),
+                &clauses.requires,
                 &b.requires,
             );
-            compare(&mut f, &loc, &h.name, "ensures", &ensures, &b.ensures);
-            if !h.clauses("recommends").is_empty() {
-                f.warn(loc.as_str(), format!("{}: 'recommends' is not checked by Verus and is not part of the bound contract", h.name));
+            compare(
+                &mut f,
+                &loc,
+                &h.name,
+                "ensures",
+                &clauses.ensures,
+                &b.ensures,
+            );
+            for w in clauses.warnings {
+                f.warn(loc.as_str(), w);
             }
         }
     }

@@ -1,0 +1,79 @@
+# open-pdd gate configuration: generic ring buffer in C, proved with
+# Frama-C/WP and checked with CBMC.
+
+[project]
+name = "Ring buffer (C example)"
+package = "c-ring-buffer"
+workspace = "."
+profile = "generic"
+
+[backend]
+language = "c"
+prover = "frama-c"
+
+[requirements]
+file = "intent.md"
+
+[register]
+file = "trusted.md"
+id_pattern = "TCB-[0-9]+"
+require_signoff = false
+
+[sources]
+src = "src"
+spec = ["src/rb.h"]
+core = ["src/rb.c"]
+tests = ["tests"]
+
+[lock]
+file = "pdd.lock"
+files = [
+    "open-pdd.toml",
+    "intent.md",
+    "trusted.md",
+    "src/rb.h",
+    "mutants.json",
+    "verify.sh",
+    "tests/harness.c",
+]
+
+[results]
+dir = "pdd/results"
+
+[receipt]
+file = "receipt.md"
+
+[verify]
+command = ["bash", "verify.sh"]
+
+[test]
+command = ["bash", "tests/run.sh"]
+
+[mutate]
+file = "mutants.json"
+
+# Contract bindings: the ACSL clauses above each public definition in
+# src/rb.c, exactly as written (compared after whitespace normalisation).
+
+[[contract]]
+fn = "rb_init"
+req = "RB-001"
+ensures = ["rb_invariant(r)", "r->count == 0"]
+
+[[contract]]
+fn = "rb_write"
+req = "RB-002"
+requires = ["rb_invariant(r) && r->count < RB_CAP"]
+ensures = ["\\result == true", "r->count == \\old(r->count) + 1", "rb_invariant(r)"]
+
+[[contract]]
+fn = "rb_read"
+req = "RB-003"
+requires = ["rb_invariant(r) && r->count > 0"]
+ensures = ["\\result == true", "r->count == \\old(r->count) - 1", "rb_invariant(r)"]
+
+[[contract]]
+fn = "rb_count"
+req = "RB-001"
+requires = ["rb_invariant(r)"]
+ensures = ["\\result == r->count", "rb_invariant(r)"]

@@ -1,0 +1,22 @@
+[kernel] Parsing buggy.c (with preprocessing)
+[wp] Running WP plugin...
+[wp] Warning: Skipped RTE guards: unaligned pointers (\aligned not supported)
+[wp] Warning: Skipped RTE guards: invalid function pointer calls (\valid_function not supported)
+[rte:annot] annotating function neg
+[rte:annot] annotating function too_big
+[wp] 4 goals scheduled
+[wp] [Timeout] typed_neg_assert_rte_signed_overflow (Alt-Ergo) (Cached)
+[wp] [Timeout] typed_neg_ensures (Qed 0.80ms) (Alt-Ergo) (Cached)
+[wp] [Timeout] typed_too_big_assert_rte_signed_overflow (Qed 0.57ms) (Alt-Ergo) (Cached)
+[wp] [Cache] updated:3
+[wp] Proved goals:    5 / 8
+  Terminating:     2
+  Unreachable:     2
+  Qed:             1 (0.57ms-0.34ms-0.80ms)
+  Timeout:         3
+[wp:pedantic-assigns] buggy.c:3: Warning: 
+  No 'assigns' specification for function 'too_big'.
+  Callers assumptions might be imprecise.
+[wp:pedantic-assigns] buggy.c:9: Warning: 
+  No 'assigns' specification for function 'neg'.
+  Callers assumptions might be imprecise.

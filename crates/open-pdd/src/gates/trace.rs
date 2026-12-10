@@ -34,7 +34,7 @@ pub fn run(p: &Project) -> GateResult {
     let other_cites: BTreeMap<String, String> = p
         .sources
         .iter()
-        .filter(|s| !s.is_verus)
+        .filter(|s| !s.verified)
         .flat_map(|s| p.citations(&s.text).into_iter().map(|c| (c, s.rel.clone())))
         .collect();
     let mut test_cites: BTreeMap<String, String> = BTreeMap::new();
