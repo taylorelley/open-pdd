@@ -161,6 +161,26 @@ profile = "generic" # "generic" (default) | "do-278a"
 `profile = "do-278a"` requires `assurance_level` to be set. The DO-278A
 support is an optional profile; the default profile is generic.
 
+The C backends (`language = "c"`, `prover = "frama-c"` or `"cbmc"`) verify
+C source with ACSL annotations:
+
+- `[sources]` files are `.c`/`.h`; spec files hold the ACSL
+  `predicate`/`logic` definitions, core files hold the contracts above
+  each definition.
+- The `contract` gate compares the ACSL `requires`/`ensures` text of each
+  public definition with the `[[contract]]` bindings (whitespace
+  normalised). C clauses are ACSL expressions, not calls to spec
+  functions, so they are compared as text.
+- Escape hatches are inline assembly (`asm`, `__asm__`), tagged
+  `TRUSTED: <ID>` like the Rust ones. Frama-C has no ACSL `admit`.
+- `prover = "frama-c"` parses the WP statistics block; Frama-C exits 0
+  even when goals are unproved, so the gate fails on any unproved goal
+  (and the mutate gate's baseline must prove every goal). A mutant is
+  caught when WP cannot prove all goals of the mutated code.
+- `prover = "cbmc"` parses `VERIFICATION SUCCESSFUL` / `VERIFICATION
+  FAILED`. An example combining both checkers through one `[verify]`
+  command is `examples/c-ring-buffer` (its `verify.sh`).
+
 Rules:
 
 - `[verify] command`, `[test] command` and `[mutate] command` run with the workspace root as working directory. `[test] command` defaults to `cargo test -p <package>`; `[verify] command` defaults to `cargo verus verify -p <package>`.

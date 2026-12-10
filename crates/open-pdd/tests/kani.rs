@@ -35,7 +35,8 @@ fn copy_dir(from: &Path, to: &Path) {
 /// A fresh copy of the example, so gate results never touch the repo.
 fn fixture() -> PathBuf {
     let n = N.fetch_add(1, Ordering::SeqCst);
-    let root = std::env::temp_dir().join(format!("open-pdd-kani-test-{}-{}", std::process::id(), n));
+    let root =
+        std::env::temp_dir().join(format!("open-pdd-kani-test-{}-{}", std::process::id(), n));
     let _ = std::fs::remove_dir_all(&root);
     copy_dir(&repo_root().join("examples/ring-buffer-kani"), &root);
     root
@@ -85,7 +86,9 @@ fn an_unregistered_escape_hatch_fails_the_gate() {
     // Plant an untagged kani::assume in a verified source.
     let src = dir.join("src/ring.rs");
     let mut text = std::fs::read_to_string(&src).unwrap();
-    text.push_str("\n// TRUSTED-LESS\npub fn unsafe_assume(x: bool) -> bool { kani::assume(x); x }\n");
+    text.push_str(
+        "\n// TRUSTED-LESS\npub fn unsafe_assume(x: bool) -> bool { kani::assume(x); x }\n",
+    );
     std::fs::write(&src, text).unwrap();
     let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
     assert_ne!(code, 0, "{out}");

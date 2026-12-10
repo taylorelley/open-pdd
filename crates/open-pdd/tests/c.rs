@@ -1,0 +1,104 @@
+//! End-to-end tests of the C backends' static gates, on the
+//! ring-buffer example. The prover gates (verify with Frama-C/WP and
+//! CBMC, mutate) need the C toolchain and run in CI's `c-gates` job;
+//! these tests need nothing but the binary.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static N: AtomicUsize = AtomicUsize::new(0);
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name();
+        if name == "pdd" {
+            continue;
+        }
+        let dest = to.join(&name);
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &dest);
+        } else {
+            std::fs::copy(e.path(), dest).unwrap();
+        }
+    }
+}
+
+fn fixture() -> PathBuf {
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let root = std::env::temp_dir().join(format!("open-pdd-c-test-{}-{}", std::process::id(), n));
+    let _ = std::fs::remove_dir_all(&root);
+    copy_dir(&repo_root().join("examples/c-ring-buffer"), &root);
+    root
+}
+
+fn check(dir: &Path, args: &[&str]) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_open-pdd"))
+        .arg("--config")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap_or(-1),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    )
+}
+
+#[test]
+fn clean_example_passes_the_static_gates() {
+    let dir = fixture();
+    let (code, out) = check(&dir, &["check"]);
+    assert_eq!(code, 0, "{out}");
+    for gate in ["spec-lock", "trace", "escape-hatch", "contract"] {
+        assert!(out.contains(&format!("PASS  {gate}")), "{out}");
+    }
+}
+
+#[test]
+fn backend_is_recorded_as_c_frama_c() {
+    let dir = fixture();
+    let toml = std::fs::read_to_string(dir.join("open-pdd.toml")).unwrap();
+    assert!(toml.contains("language = \"c\""), "{toml}");
+    assert!(toml.contains("prover = \"frama-c\""), "{toml}");
+}
+
+#[test]
+fn an_unregistered_escape_hatch_fails_the_gate() {
+    let dir = fixture();
+    let src = dir.join("src/rb.c");
+    let mut text = std::fs::read_to_string(&src).unwrap();
+    // Inline asm is outside the verification model: unregistered, it
+    // must fail the escape-hatch gate.
+    text.push_str(
+        "\nvoid asm_hook(void) { __asm__ volatile (\"nop\"); }\n",
+    );
+    std::fs::write(&src, text).unwrap();
+    let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("without a 'TRUSTED: <ID>' tag"), "{out}");
+}
+
+#[test]
+fn editing_a_locked_spec_fails_spec_lock() {
+    let dir = fixture();
+    let spec = dir.join("src/rb.h");
+    let mut text = std::fs::read_to_string(&spec).unwrap();
+    text.push_str("\n/*@ predicate rb_tamper(rb_t *r) = r->count > 99; */\n");
+    std::fs::write(&spec, text).unwrap();
+    let (code, out) = check(&dir, &["check", "--gate", "spec-lock"]);
+    assert_ne!(code, 0, "{out}");
+}

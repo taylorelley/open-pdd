@@ -1,0 +1,33 @@
+{
+ "file": "src/rb.c",
+ "mutants": [
+  {
+   "id": "M01",
+   "req": "RB-001",
+   "what": "a fresh buffer starts non-empty",
+   "from": "  r->count = 0;",
+   "to": "  r->count = 1;"
+  },
+  {
+   "id": "M02",
+   "req": "RB-003",
+   "what": "read never decrements the count",
+   "from": "  r->count = r->count - 1;",
+   "to": "  ;"
+  },
+  {
+   "id": "M03",
+   "req": "RB-002",
+   "what": "write grows the count by two",
+   "from": "  r->count = r->count + 1;",
+   "to": "  r->count = r->count + 2;"
+  },
+  {
+   "id": "M04",
+   "req": "RB-001",
+   "what": "rb_count reports one too many",
+   "from": "  return r->count;",
+   "to": "  return r->count + 1;"
+  }
+ ]
+}

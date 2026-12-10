@@ -89,8 +89,9 @@ impl Project {
                 ));
             }
         }
+        let exts = backend.source_extensions();
         let mut sources = Vec::new();
-        for path in rs_files(&loaded.resolve(&cfg.sources.src))? {
+        for path in source_files(&loaded.resolve(&cfg.sources.src), exts)? {
             let rel = rel_path(&loaded.dir, &path);
             let role = if cfg.sources.spec.iter().any(|s| same(s, &rel)) {
                 Role::Spec
@@ -104,7 +105,8 @@ impl Project {
         for listed in cfg.sources.spec.iter().chain(&cfg.sources.core) {
             if !sources.iter().any(|s| same(listed, &s.rel)) {
                 return Err(format!(
-                    "{listed} is listed in [sources] but is not a .rs file under {}",
+                    "{listed} is listed in [sources] but is not a {} file under {}",
+                    exts.join(" or "),
                     cfg.sources.src
                 ));
             }
@@ -119,7 +121,7 @@ impl Project {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(format!("cannot read {}: {e}", root.display())),
             }
-            for path in rs_files(&root)? {
+            for path in source_files(&root, exts)? {
                 let rel = rel_path(&loaded.dir, &path);
                 tests.push(source(&path, rel, Role::Other, backend.as_ref())?);
             }
@@ -191,7 +193,7 @@ fn source(
 ) -> Result<SourceFile, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let code = rust::strip_comments(&text);
+    let code = backend.strip_for_analysis(&text);
     let verified = backend.verified_source(&code);
     Ok(SourceFile {
         rel,
@@ -210,7 +212,7 @@ fn same(listed: &str, rel: &str) -> bool {
 /// or entry that cannot be read is an error, so no gate sees a partial
 /// inventory. Directory symlinks are not followed (no cycles, no duplicates);
 /// a `.rs` symlink must resolve to a readable file.
-pub fn rs_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn source_files(root: &Path, exts: &[&str]) -> Result<Vec<PathBuf>, String> {
     let err = |p: &Path, e: std::io::Error| format!("cannot read {}: {e}", p.display());
     let mut out = Vec::new();
     if root.is_file() {
@@ -225,7 +227,10 @@ pub fn rs_files(root: &Path) -> Result<Vec<PathBuf>, String> {
             let ty = e.file_type().map_err(|e| err(&p, e))?;
             if ty.is_dir() {
                 stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "rs") {
+            } else if p
+                .extension()
+                .is_some_and(|x| exts.contains(&x.to_string_lossy().as_ref()))
+            {
                 // A symlinked `.rs` entry must resolve: an unreadable or
                 // dangling target is an error, not a silent omission.
                 let is_file = ty.is_file()
