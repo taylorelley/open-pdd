@@ -309,6 +309,12 @@ class ApproveTests(Base):
         r = run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", "R2", "--file",
                  "../demo/../../x", "--approver", "Reviewer", "--author", "Author"], self.root)
         self.assertEqual(r.returncode, 2)
+        (self.root / "outside.toml").write_text("x")
+        (self.crate / "linked.toml").symlink_to(self.root / "outside.toml")
+        r = run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", "R2", "--file",
+                 "linked.toml", "--approver", "Reviewer", "--author", "Author"], self.root)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("outside the crate", r.stderr)
 
     def test_verify_detects_change(self):
         self.approve("R1")

@@ -114,6 +114,11 @@ def cmd_approve(args) -> int:
     hashes = {}
     for f in files:
         p = crate / f
+        try:
+            p.resolve().relative_to(crate.resolve())
+        except ValueError:
+            print(f"Refusing: {f} resolves outside the crate (through a symlink).", file=sys.stderr)
+            return 2
         if not p.is_file():
             print(f"Refusing: {p} does not exist.", file=sys.stderr)
             return 2
