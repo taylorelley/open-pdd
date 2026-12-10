@@ -1,19 +1,11 @@
 //! `open-pdd`: verification gates, spec lock and receipts for proof-driven
 //! development with Verus. The interface is documented in docs/cli.md.
 
-mod backend;
-mod c;
-mod config;
-mod gates;
-mod project;
-mod receipt;
-mod report;
-mod rust;
-
-use config::Loaded;
-use gates::{ALL_GATES, STATIC_GATES};
-use project::Project;
-use report::{GateResult, Status};
+use open_pdd::config::Loaded;
+use open_pdd::gates::{self, ALL_GATES, STATIC_GATES};
+use open_pdd::project::Project;
+use open_pdd::receipt;
+use open_pdd::report::{GateResult, Status};
 use serde_json::json;
 use std::process::ExitCode;
 
@@ -157,7 +149,7 @@ fn run(a: Args) -> Result<bool, String> {
     }
 }
 
-use gates::spec_lock;
+use open_pdd::gates::spec_lock;
 
 fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
     let selected: Vec<&str> = if a.all {
@@ -202,7 +194,7 @@ fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
         });
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
     } else {
-        report::print_text(name, &results);
+        open_pdd::report::print_text(name, &results);
     }
     Ok(pass)
 }
