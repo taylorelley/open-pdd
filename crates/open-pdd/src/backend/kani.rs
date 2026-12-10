@@ -178,7 +178,7 @@ impl Backend for Kani {
             (
                 vec![counts],
                 format!(
-                    "verification successful ({} harnesses)",
+                    "verification successful ({} checks)",
                     counts.0 + counts.1
                 ),
             )
@@ -187,7 +187,7 @@ impl Backend for Kani {
             (
                 vec![counts],
                 format!(
-                    "verification failed ({} of {} harnesses failed)",
+                    "verification failed ({} of {} checks failed)",
                     counts.1,
                     counts.0 + counts.1
                 ),
