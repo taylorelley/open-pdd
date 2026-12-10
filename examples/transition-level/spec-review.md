@@ -172,7 +172,21 @@ Output of `python3 agents/tools/pdd_spec.py table examples/transition-level`, as
 
 ## 4. Back-translation compared
 
-Two back-translation runs were done, each by a separate agent (`pdd-back-translator`) that saw only the formal text, with no comments, no `intent.md` and no summary of the requirements.
+Three back-translation runs were done, each by a separate agent (`pdd-back-translator` instructions) that saw only the formal text, with no comments, no `intent.md` and no summary of the requirements. Run 3 is the one the step asks for. Runs 1 and 2 are kept below because their flags are still useful.
+
+### 4.0 Revision 2, complete run (the step as written)
+
+The agent was given the output of `python3 agents/tools/pdd_spec.py formal examples/transition-level` for revision 2 (`src/spec.rs` sha256 `729fbadbc1bc...`, the approved file), unchanged and in full (23,209 bytes, sha256 `e37309b14d63...`), after the back-translator instructions and a line asking it not to use tools. It ran with no tools and no project settings, so it could not read any file. It saw every definition, lemma body, example and both contracts.
+
+Its reading agrees with the requirement text and the author's English for every requirement and both contracts, as in the table under 4.2. Nothing new differs in meaning. It confirmed, now from the full text:
+
+- **TLC-01 and TLC-02:** padding is bytes 9 and 32 only; the trimmed core is 1 to 4 bytes, all 48 to 57; leading zeros count towards the limit (`"0998"` accepted, `"01013"` rejected); no range check in parsing (`"7"` gives `Some(7)`); the `as u16` cast cannot truncate.
+- **TLC-03 and TLC-04:** 950 to 1050 and 1000 to 20000, both ends included; any `i32` TA is handled without overflow.
+- **TLC-05:** `meets_rule` as worded, equality included, reference 1013 as a whole number at 30 ft per hPa; `is_transition_level` is the smallest qualifying n over all integers; `spec_level` rounds the required feet **up** to the next 500 ft and an exact multiple is not bumped (TA 3500 at 1013 gives 45). It read the bodies of `lemma_level_is_lowest` and `lemma_ok_result_is_transition_level` as linking the formula to the rule with results 10 to 230.
+- **TLC-06:** the fixed order malformed QNH, QNH range, TA range, level.
+- **Examples:** it restated every example with the value the formal text gives, and each matches the `intent.md` worked-example table (QNH 1013 and TA 3000 give FL40; 1000 and 3000 give 45; 1030 and 5000 give 55; the lowest and highest results are 10 and 230).
+
+Points it raised, all already flagged in section 6: parsing accepts values that are rejected later as out of range; five or more digits give "not a number" rather than "out of range"; `digit_value` and `spec_level` give meaningless values outside their guards; `meets_rule` and `is_transition_level` range over negative n too; only the QNH error is reported when both inputs are bad. Like the earlier runs, it noted that no formal clause states "never panics or overflows" beyond the contracts being total (flag 1).
 
 ### 4.1 Revision 2 run (changed and new items, in full)
 
@@ -248,7 +262,7 @@ Examples: 53 (revision 1 had 44). New in revision 2: `example_tlc01_tab_at_start
 5. **The transition altitude is an `i32`.** TLC-04 says "any value the input type can hold" but does not name the type. `i32` was chosen when formalising. The reviewer should confirm it suits the caller.
 6. **The QNH input is a byte sequence (`&[u8]`), not text.** Rejection of non-ASCII characters (TLC-02) relies on Rust `&str` being valid UTF-8, so that every byte of a non-ASCII character is 128 or more. This is an assumption to be registered at stage 3 (R3).
 7. **Helper functions give meaningless values outside their guards** (`digit_value`, `qnh_value`, `spec_level` with `as u16`). They are used only under guards in the contract path. Confirm this is acceptable.
-8. **Neither back-translation saw the whole spec unabridged in one pass** (section 4). Revision 1 saw every definition in full but no lemma bodies and condensed examples. Revision 2 saw the changed items, all lemma bodies and the new examples in full, plus author-written one-line restatements of the unchanged definitions. Between them, every formal item has been read, but no single run read the extracted text end to end. Re-run on the full `pdd_spec.py formal` output if required.
+8. **Back-translation coverage** (section 4). Run 3 read the complete, unabridged `pdd_spec.py formal` output for revision 2 and agrees with the requirements; it found nothing beyond flags 1, 3, 4 and 7. Runs 1 and 2 each saw only part of the spec (revision 1 without lemma bodies; revision 2 changed items plus author-written restatements) and are kept for their notes only.
 9. **The spec verified in CI run 2** (section 2): 76 verified, 0 errors for this crate, on commit `aa12803`, whose `spec.rs` matches this pack's hash. CI run 1 crashed inside Verus and checked nothing; revision 2 worked around that. If `spec.rs` changes before R2, this result no longer applies and CI must run again.
 10. **R1 is simulated.** The requirements this spec formalises have not been reviewed by a person.
 11. **`all_digits` changed form in revision 2** (recursive instead of a `forall`). `lemma_all_digits_means_each_is_digit` proves the two forms are equivalent, and it verified in CI run 2. The reviewer should approve the clause meaning through that lemma's quantified statement, or the recursive definition directly. Revision 1's example gaps are closed (section 5).
