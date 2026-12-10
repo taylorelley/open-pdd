@@ -19,10 +19,13 @@ jobs:
   gates:
     name: Static gates, receipt check and open-pdd tests (${{ matrix.example }})
     runs-on: ubuntu-24.04
+    # Every example is in this matrix, so every example gets the change
+    # control step below. The verify, kani and c-gates jobs need this job,
+    # so a locked-file change stops them too.
     strategy:
       fail-fast: false
       matrix:
-        example: [flight-plan-validator, ring-buffer-kani, sector-handover]
+        example: [c-ring-buffer, flight-plan-validator, ring-buffer-kani, sector-handover]
     env:
       CRATE: examples/${{ matrix.example }}
     steps:
@@ -119,40 +122,37 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CRATE: examples/ring-buffer-kani
-      KANI_RELEASE: "0.68.0"
-      KANI_NIGHTLY: nightly-2026-08-21
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache the Kani distribution
-        id: kani-cache
-        uses: actions/cache@v4
-        with:
-          path: .kani
-          key: kani-${{ runner.os }}-${{ env.KANI_RELEASE }}
+      - name: Read the pinned Kani toolchain
+        run: grep -E '^[A-Z_]+=' toolchain/kani.env >> "$GITHUB_ENV"
 
-      - name: Install pinned Kani and its Rust toolchain
+      - name: Install pinned Kani (bundle checked against its SHA-256)
         run: |
           set -euo pipefail
-          mkdir -p .kani
-          if [ ! -x ".kani/kani-$KANI_RELEASE/bin/kani-driver" ]; then
-            curl -sSL -o kani.tar.gz \
-              "https://github.com/model-checking/kani/releases/download/kani-$KANI_RELEASE/kani-$KANI_RELEASE-x86_64-unknown-linux-gnu.tar.gz"
-            tar -xzf kani.tar.gz -C .kani
-            rm -f kani.tar.gz
+          bundle="kani-$KANI_RELEASE-x86_64-unknown-linux-gnu.tar.gz"
+          curl -sSfL -o "$bundle" \
+            "https://github.com/model-checking/kani/releases/download/kani-$KANI_RELEASE/$bundle"
+          got=$(sha256sum "$bundle" | cut -d' ' -f1)
+          echo "SHA-256 of $bundle: $got"
+          if [ "$got" != "$KANI_BUNDLE_SHA256" ]; then
+            echo "::error::$bundle SHA-256 is $got, toolchain/kani.env pins '${KANI_BUNDLE_SHA256}'"
+            exit 1
           fi
           rustup toolchain install "$KANI_NIGHTLY" --profile minimal --no-self-update
-          echo "$PWD/.kani/kani-$KANI_RELEASE/bin" >> "$GITHUB_PATH"
-
-      - name: Build cargo-kani (the release tarball does not ship it)
-        run: |
-          set -euo pipefail
-          if ! command -v cargo-kani >/dev/null; then
-            git clone -q --depth 1 --branch "kani-$KANI_RELEASE" \
-              https://github.com/model-checking/kani.git .kani-src
-            git -C .kani-src submodule update --init --depth 1 -q
-            cargo +stable install --path .kani-src --locked -q
+          git clone -q --depth 1 --branch "kani-$KANI_RELEASE" \
+            https://github.com/model-checking/kani.git .kani-src
+          commit=$(git -C .kani-src rev-parse HEAD)
+          echo "kani-$KANI_RELEASE is commit $commit"
+          if [ "$commit" != "$KANI_COMMIT" ]; then
+            echo "::error::tag kani-$KANI_RELEASE is $commit, toolchain/kani.env pins '${KANI_COMMIT}'"
+            exit 1
           fi
+          git -C .kani-src submodule update --init --depth 1 -q
+          cargo +stable install --path .kani-src --locked -q
+          # Use the checked bundle, not a fresh download by cargo-kani.
+          cargo kani setup --use-local-bundle "$PWD/$bundle"
           cargo-kani --version
 
       - name: Build open-pdd (stable Rust)
@@ -194,7 +194,7 @@ jobs:
           if-no-files-found: warn
 
   c-gates:
-    name: C example — Frama-C/WP + CBMC, tests and mutation (c-ring-buffer)
+    name: Frama-C/WP and CBMC proofs, tests and mutation check (c-ring-buffer)
     needs: gates
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -203,29 +203,48 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Read the pinned C tools
+        run: grep -E '^[A-Z_]+=' toolchain/c-tools.env >> "$GITHUB_ENV"
+
       - name: Cache the opam root
         uses: actions/cache@v4
         with:
           path: ~/.opam
-          key: opam-${{ runner.os }}-frama-c-33
+          key: opam-${{ runner.os }}-${{ hashFiles('toolchain/c-tools.env') }}
 
-      - name: Install pinned Frama-C (opam) and CBMC (apt)
+      - name: Install pinned Frama-C and Alt-Ergo (opam) and CBMC (release .deb, SHA-256 checked)
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq opam cbmc gcc
+          sudo apt-get install -y -qq opam gcc
+          curl -sSfL -o "$CBMC_DEB" \
+            "https://github.com/diffblue/cbmc/releases/download/cbmc-$CBMC_VERSION/$CBMC_DEB"
+          got=$(sha256sum "$CBMC_DEB" | cut -d' ' -f1)
+          echo "SHA-256 of $CBMC_DEB: $got"
+          if [ "$got" != "$CBMC_DEB_SHA256" ]; then
+            echo "::error::$CBMC_DEB SHA-256 is $got, toolchain/c-tools.env pins '${CBMC_DEB_SHA256}'"
+            exit 1
+          fi
+          sudo apt-get install -y -qq "./$CBMC_DEB"
+          rm -f "$CBMC_DEB"
           if ! opam switch list --short | grep -qx frama; then
             opam init --disable-sandboxing --bare -q
-            opam switch create frama 4.14.2 -y
+            opam switch create frama "$OCAML_VERSION" -y
           fi
           eval "$(opam env --switch=frama)"
           if ! frama-c --version >/dev/null 2>&1; then
-            OPAMSWITCH=frama opam install -y --confirm-level=unsafe-yes frama-c.33.0 alt-ergo
+            OPAMSWITCH=frama opam install -y --confirm-level=unsafe-yes \
+              "frama-c.$FRAMA_C_VERSION" "alt-ergo.$ALT_ERGO_VERSION"
           fi
           eval "$(opam env --switch=frama)"
           echo "$HOME/.opam/frama/bin" >> "$GITHUB_PATH"
           frama-c --version
+          alt-ergo --version
           cbmc --version
+          # Fail if anything else on PATH shadows the pinned versions.
+          frama-c --version | grep -q "^$FRAMA_C_VERSION"
+          alt-ergo --version | grep -q "$ALT_ERGO_VERSION"
+          cbmc --version | grep -q "^$CBMC_VERSION"
 
       - name: Build open-pdd (stable Rust)
         run: |
