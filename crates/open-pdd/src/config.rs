@@ -67,9 +67,9 @@ impl Backend {
         }
         match (self.language.as_str(), self.prover.as_str()) {
             ("rust", "verus") | ("rust", "kani") => Ok(()),
-            ("c", _) => Err("the C backend is not implemented in this version of open-pdd".into()),
+            ("c", "frama-c") | ("c", "cbmc") => Ok(()),
             (_, other) => Err(format!(
-                "unknown prover {other:?} for language {:?}; Rust supports \"verus\" and \"kani\"",
+                "unknown prover {other:?} for language {:?}; Rust supports \"verus\" and \"kani\", C supports \"frama-c\" and \"cbmc\"",
                 self.language
             )),
         }
@@ -399,12 +399,18 @@ assurance_level = "AL4"
     }
 
     #[test]
-    fn c_backend_reports_not_implemented() {
-        let cfg = parse(&format!(
-            "{MINIMAL}\n[backend]\nlanguage = \"c\"\nprover = \"frama-c\"\n"
+    fn c_backends_are_accepted() {
+        for prover in ["frama-c", "cbmc"] {
+            let cfg = parse(&format!(
+                "{MINIMAL}\n[backend]\nlanguage = \"c\"\nprover = \"{prover}\"\n"
+            ))
+            .unwrap();
+            cfg.validate().unwrap();
+        }
+        let bad = parse(&format!(
+            "{MINIMAL}\n[backend]\nlanguage = \"c\"\nprover = \"verus\"\n"
         ))
         .unwrap();
-        let err = cfg.validate().unwrap_err();
-        assert!(err.contains("C backend"), "{err}");
+        assert!(bad.validate().is_err());
     }
 }

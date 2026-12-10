@@ -87,8 +87,9 @@ impl Backend for Verus {
         }
     }
 
-    fn default_verify_command(&self, package: &str) -> Vec<String> {
-        ["cargo", "verus", "verify", "-p", package]
+    fn default_verify_command(&self, l: &crate::config::Loaded, _files: &[String]) -> Vec<String> {
+        let _ = l;
+        ["cargo", "verus", "verify", "-p", &self_pkg(l)]
             .iter()
             .map(|s| s.to_string())
             .collect()
@@ -103,6 +104,7 @@ impl Backend for Verus {
         VerifyParse {
             results,
             errors,
+            unknown: 0,
             summary,
         }
     }
@@ -158,4 +160,8 @@ impl Backend for Verus {
     fn install_hint(&self) -> String {
         "Install the pinned Verus with scripts/setup-verus.sh and put it on PATH.".into()
     }
+}
+
+fn self_pkg(l: &crate::config::Loaded) -> String {
+    l.cfg.project.package.clone()
 }

@@ -1,0 +1,10 @@
+[kernel] Parsing src/rb.c (with preprocessing)
+[wp] Running WP plugin...
+[wp] Warning: Missing RTE guards
+[wp] 23 goals scheduled
+[wp] [Cache] updated:7
+[wp] Proved goals:   31 / 31
+  Terminating:     4
+  Unreachable:     4
+  Qed:            16 (2ms-2ms-8ms)
+  Alt-Ergo :       7 (14ms-25ms-51ms)

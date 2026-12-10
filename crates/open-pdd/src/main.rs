@@ -2,6 +2,7 @@
 //! development with Verus. The interface is documented in docs/cli.md.
 
 mod backend;
+mod c;
 mod config;
 mod gates;
 mod project;
@@ -181,7 +182,7 @@ fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
             "trace" => gates::trace::run(&project),
             "escape-hatch" => gates::escape::run(&project),
             "contract" => gates::contract::run(&project),
-            "verify" => gates::tools::verify(&project.loaded),
+            "verify" => gates::tools::verify(&project),
             "test" => gates::tools::test(&project.loaded),
             "mutate" => gates::tools::mutate(&project),
             _ => unreachable!(),

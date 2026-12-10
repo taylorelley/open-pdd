@@ -12,6 +12,9 @@
 //! (Rust + Verus) keep every configuration written before backends existed
 //! working unchanged.
 
+pub mod c;
+pub mod cbmc;
+pub mod frama_c;
 pub mod kani;
 pub mod verus;
 
@@ -37,6 +40,9 @@ pub struct VerifyParse {
     pub results: Vec<(u64, u64)>,
     /// Total verification errors across the reported results.
     pub errors: u64,
+    /// Goals the prover could not decide (timeouts, limits). Not errors:
+    /// the obligation is simply unproved, which still fails the gate.
+    pub unknown: u64,
     /// One-line summary, e.g. "22 verified, 0 errors".
     pub summary: String,
 }
@@ -64,7 +70,7 @@ pub struct ContractContext<'a> {
 /// One prover/language backend. Implementations must be deterministic and
 /// must not access the network.
 pub trait Backend {
-    /// Machine name, e.g. "verus", "kani".
+    /// Machine name, e.g. "verus", "kani", "frama-c", "cbmc".
     fn name(&self) -> &'static str;
     /// Display name used in gate findings, e.g. "Verus".
     fn display_name(&self) -> &'static str;
@@ -79,6 +85,32 @@ pub trait Backend {
     fn unverified_source_message(&self) -> String;
 
     // -- contract gate --
+    /// Source file extensions this backend's language uses.
+    fn source_extensions(&self) -> &'static [&'static str] {
+        &["rs"]
+    }
+    /// Blank out comments for analysis, keeping what this language's
+    /// contracts need: Rust blanks everything; C keeps ACSL blocks.
+    fn strip_for_analysis(&self, text: &str) -> String {
+        crate::rust::strip_comments(text)
+    }
+    /// Function definitions and logic/predicate definitions in source
+    /// text, in the language this backend verifies. The default is the
+    /// Rust reader; C backends use the ACSL-aware reader.
+    fn fn_headers(&self, code: &str) -> Vec<FnHeader> {
+        crate::rust::fn_headers(code)
+    }
+    /// Bound clauses must each be a single call to a locked spec function.
+    /// True for Verus and Kani; C contracts are ACSL expressions, so C
+    /// backends answer false and the clauses are compared as text.
+    fn clause_must_be_spec_call(&self) -> bool {
+        true
+    }
+    /// Whether the gate's import/glob checks apply (they read Rust
+    /// `use` items). True for Rust backends; false for C.
+    fn checks_imports(&self) -> bool {
+        true
+    }
     /// Whether this header defines a spec (predicate) function, judged by
     /// context: the `contract` gate only asks this about files in the
     /// locked spec set.
@@ -94,14 +126,22 @@ pub trait Backend {
     fn contract_clauses(&self, h: &FnHeader, ctx: ContractContext) -> ContractClauses;
 
     // -- verify / mutate gates --
-    /// Default verify command when `[verify] command` is unset.
-    fn default_verify_command(&self, package: &str) -> Vec<String>;
+    /// Default verify command when `[verify] command` is unset. `files`
+    /// are the config-relative paths of the verified sources (C backends
+    /// need them on the command line; Rust backends ignore them).
+    fn default_verify_command(&self, l: &crate::config::Loaded, files: &[String]) -> Vec<String>;
     /// Parse a verify run's output.
     fn parse_verify(&self, output: &str) -> VerifyParse;
     /// Message when the output carried no result line.
     fn no_result_message(&self) -> String;
     /// Verdict for one mutant run.
     fn mutant_outcome(&self, ok: bool, output: &str) -> MutantOutcome;
+    /// Whether a run counts as a clean verification of the UNMUTATED
+    /// code (the mutate gate's baseline). Exit code alone is not enough
+    /// for some provers: Frama-C exits 0 even when goals are unproved.
+    fn baseline_run_ok(&self, run: &crate::gates::tools::Run) -> bool {
+        run.ok
+    }
     /// Whether the prover's output locations identify functions, so spec
     /// mutants can require rejection inside named proof functions.
     fn locates_functions(&self) -> bool;
@@ -123,8 +163,10 @@ pub fn select(cfg: &Config) -> Result<Box<dyn Backend>, String> {
     match (cfg.backend.language.as_str(), cfg.backend.prover.as_str()) {
         ("rust", "verus") => Ok(Box::new(verus::Verus)),
         ("rust", "kani") => Ok(Box::new(kani::Kani)),
+        ("c", "frama-c") => Ok(Box::new(frama_c::FramaC)),
+        ("c", "cbmc") => Ok(Box::new(cbmc::Cbmc)),
         (lang, prover) => Err(format!(
-            "unsupported backend {lang:?}/{prover:?}; this version of open-pdd implements rust/verus"
+            "unsupported backend {lang:?}/{prover:?}; this version of open-pdd implements rust/verus, rust/kani, c/frama-c and c/cbmc"
         )),
     }
 }

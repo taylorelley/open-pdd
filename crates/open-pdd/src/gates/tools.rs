@@ -51,7 +51,8 @@ fn try_save(l: &Loaded, name: &str, text: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-pub fn verify(l: &Loaded) -> GateResult {
+pub fn verify(p: &Project) -> GateResult {
+    let l = &p.loaded;
     let mut f = Findings::default();
     let backend = match crate::backend::select(&l.cfg) {
         Ok(b) => b,
@@ -60,8 +61,9 @@ pub fn verify(l: &Loaded) -> GateResult {
             return f.into_result("verify", "backend not available", json!(null));
         }
     };
+    let files: Vec<String> = p.sources.iter().map(|s| s.rel.clone()).collect();
     let cmd = if l.cfg.verify.command.is_empty() {
-        backend.default_verify_command(&l.cfg.project.package)
+        backend.default_verify_command(l, &files)
     } else {
         l.cfg.verify.command.clone()
     };
@@ -99,15 +101,27 @@ pub fn verify(l: &Loaded) -> GateResult {
     }
     if parse.results.is_empty() {
         f.error("", backend.no_result_message());
-    } else if parse.errors > 0 {
-        f.error(
-            "",
-            format!(
-                "{} reported {} errors",
-                backend.display_name(),
-                parse.errors
-            ),
-        );
+    } else {
+        if parse.errors > 0 {
+            f.error(
+                "",
+                format!(
+                    "{} reported {} errors",
+                    backend.display_name(),
+                    parse.errors
+                ),
+            );
+        }
+        if parse.unknown > 0 {
+            f.error(
+                "",
+                format!(
+                    "{} left {} goal(s) undecided (timeout or limit): unproved is not proved",
+                    backend.display_name(),
+                    parse.unknown
+                ),
+            );
+        }
     }
     let summary = if parse.results.is_empty() {
         parse.summary
@@ -448,10 +462,11 @@ pub fn mutate(p: &Project) -> GateResult {
         }
         spec_targets.push(t);
     }
+    let files: Vec<String> = p.sources.iter().map(|s| s.rel.clone()).collect();
     let cmd = if !l.cfg.mutate.command.is_empty() {
         l.cfg.mutate.command.clone()
     } else if l.cfg.verify.command.is_empty() {
-        p.backend.default_verify_command(&l.cfg.project.package)
+        p.backend.default_verify_command(l, &files)
     } else {
         l.cfg.verify.command.clone()
     };
@@ -459,7 +474,7 @@ pub fn mutate(p: &Project) -> GateResult {
     let mut results = Vec::new();
     let mut outcome = || -> Result<(), String> {
         let base = run_command(&cmd, &work)?;
-        if !base.ok {
+        if !p.backend.baseline_run_ok(&base) {
             save(l, "mutate-baseline-output.txt", &base.output);
             return Err(format!(
                 "the unmutated code does not verify; see {}/mutate-baseline-output.txt",

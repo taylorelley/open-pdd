@@ -162,7 +162,7 @@ impl Backend for Kani {
         }
     }
 
-    fn default_verify_command(&self, _package: &str) -> Vec<String> {
+    fn default_verify_command(&self, _l: &crate::config::Loaded, _files: &[String]) -> Vec<String> {
         vec!["cargo".into(), "kani".into()]
     }
     fn parse_verify(&self, output: &str) -> VerifyParse {
@@ -175,10 +175,23 @@ impl Backend for Kani {
         let successful = output.contains("VERIFICATION:- SUCCESSFUL");
         let (results, summary) = if successful && !failed {
             let counts = summary_counts(output).unwrap_or((1, 0));
-            (vec![counts], format!("verification successful ({} harnesses)", counts.0 + counts.1))
+            (
+                vec![counts],
+                format!(
+                    "verification successful ({} harnesses)",
+                    counts.0 + counts.1
+                ),
+            )
         } else if failed {
             let counts = summary_counts(output).unwrap_or((0, 1));
-            (vec![counts], format!("verification failed ({} of {} harnesses failed)", counts.1, counts.0 + counts.1))
+            (
+                vec![counts],
+                format!(
+                    "verification failed ({} of {} harnesses failed)",
+                    counts.1,
+                    counts.0 + counts.1
+                ),
+            )
         } else {
             (Vec::new(), "no verification result".to_string())
         };
@@ -186,6 +199,7 @@ impl Backend for Kani {
         VerifyParse {
             results,
             errors,
+            unknown: 0,
             summary,
         }
     }

@@ -192,3 +192,69 @@ jobs:
           name: verification-record-ring-buffer-kani
           path: ${{ env.CRATE }}/pdd/results/
           if-no-files-found: warn
+
+  c-gates:
+    name: C example — Frama-C/WP + CBMC, tests and mutation (c-ring-buffer)
+    needs: gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CRATE: examples/c-ring-buffer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache the opam root
+        uses: actions/cache@v4
+        with:
+          path: ~/.opam
+          key: opam-${{ runner.os }}-frama-c-33
+
+      - name: Install pinned Frama-C (opam) and CBMC (apt)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq opam cbmc gcc
+          if ! opam switch list --short | grep -qx frama; then
+            opam init --disable-sandboxing --bare -q
+            opam switch create frama 4.14.2 -y
+          fi
+          eval "$(opam env --switch=frama)"
+          if ! frama-c --version >/dev/null 2>&1; then
+            OPAMSWITCH=frama opam install -y --confirm-level=unsafe-yes frama-c.33.0 alt-ergo
+          fi
+          eval "$(opam env --switch=frama)"
+          echo "$HOME/.opam/frama/bin" >> "$GITHUB_PATH"
+          frama-c --version
+          cbmc --version
+
+      - name: Build open-pdd (stable Rust)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          cargo +stable build --release --locked -p open-pdd
+
+      - name: Static gates
+        run: $PDD --config "$CRATE" check
+
+      - name: Verify (Frama-C/WP primary, CBMC second checker)
+        run: $PDD --config "$CRATE" check --gate verify
+
+      - name: Tests (requirements-based C tests)
+        run: $PDD --config "$CRATE" check --gate test
+
+      - name: Mutation check (spec catches planted bugs)
+        run: $PDD --config "$CRATE" check --gate mutate
+
+      - name: Receipt with this run's results
+        if: always()
+        run: |
+          $PDD --config "$CRATE" receipt --with-results \
+            --out pdd/results/receipt.md --json pdd/results/receipt.json
+          cat "$CRATE/pdd/results/receipt.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep verification record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-record-c-ring-buffer
+          path: ${{ env.CRATE }}/pdd/results/
+          if-no-files-found: warn
