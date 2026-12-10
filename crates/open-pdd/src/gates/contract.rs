@@ -53,7 +53,7 @@ pub fn run(p: &Project) -> GateResult {
                         h.name
                     ),
                 );
-            } else if p.backend.is_spec_fn(&h) {
+            } else if p.backend.spec_fn_syntax(&h) {
                 f.error(
                     format!("{}:{}", s.rel, h.line),
                     format!(
@@ -151,7 +151,13 @@ pub fn run(p: &Project) -> GateResult {
                 continue;
             };
             checked += 1;
-            let clauses = p.backend.contract_clauses(&h);
+            let clauses = p.backend.contract_clauses(
+                &h,
+                crate::backend::ContractContext {
+                    sources: &p.sources,
+                    tests: &p.tests,
+                },
+            );
             compare(
                 &mut f,
                 &loc,

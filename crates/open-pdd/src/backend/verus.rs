@@ -60,10 +60,13 @@ impl Backend for Verus {
     fn is_spec_fn(&self, h: &FnHeader) -> bool {
         h.kind == FnKind::Spec
     }
+    fn spec_fn_syntax(&self, h: &FnHeader) -> bool {
+        h.kind == FnKind::Spec
+    }
     fn is_contract_target(&self, h: &FnHeader) -> bool {
         h.kind == FnKind::Exec && h.public
     }
-    fn contract_clauses(&self, h: &FnHeader) -> ContractClauses {
+    fn contract_clauses(&self, h: &FnHeader, _ctx: super::ContractContext) -> ContractClauses {
         let mut ensures = h.clauses("ensures");
         ensures.extend(
             h.clauses("returns")
