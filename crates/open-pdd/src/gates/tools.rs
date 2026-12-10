@@ -1,6 +1,7 @@
 //! Gates that run external tools: `verify` (Verus), `test` (cargo test) and
 //! `mutate` (planted bugs must be rejected by Verus).
 
+use crate::backend::MutantOutcome;
 use crate::config::Loaded;
 use crate::project::{rel_path, Project};
 use crate::report::{Findings, GateResult};
@@ -38,16 +39,6 @@ fn strip_ansi(s: &str) -> String {
         .into_owned()
 }
 
-fn verus_results(output: &str) -> Vec<(u64, u64)> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"verification results::\s*(\d+) verified,\s*(\d+) errors?").unwrap()
-    })
-    .captures_iter(output)
-    .map(|c| (c[1].parse().unwrap_or(0), c[2].parse().unwrap_or(0)))
-    .collect()
-}
-
 fn save(l: &Loaded, name: &str, text: &str) {
     let _ = try_save(l, name, text);
 }
@@ -60,38 +51,34 @@ fn try_save(l: &Loaded, name: &str, text: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// Best-effort tool identification for the receipt.
-fn verus_version(cwd: &Path) -> Option<String> {
-    let r = run_command(&["verus".into(), "--version".into()], cwd).ok()?;
-    let lines: Vec<String> = r
-        .output
-        .lines()
-        .map(str::trim)
-        .filter(|l| l.starts_with("Version:") || l.starts_with("Toolchain:"))
-        .map(String::from)
-        .collect();
-    (!lines.is_empty()).then(|| lines.join(", "))
-}
-
 pub fn verify(l: &Loaded) -> GateResult {
     let mut f = Findings::default();
-    let cmd = l.verify_command();
+    let backend = match crate::backend::select(&l.cfg) {
+        Ok(b) => b,
+        Err(e) => {
+            f.error("", e);
+            return f.into_result("verify", "backend not available", json!(null));
+        }
+    };
+    let cmd = if l.cfg.verify.command.is_empty() {
+        backend.default_verify_command(&l.cfg.project.package)
+    } else {
+        l.cfg.verify.command.clone()
+    };
     let ws = l.workspace();
     let run = match run_command(&cmd, &ws) {
         Ok(r) => r,
         Err(e) => {
-            f.error(
-                "",
-                format!(
-                    "{e}. Install the pinned Verus with scripts/setup-verus.sh and put it on PATH."
-                ),
+            f.error("", format!("{e}. {}", backend.install_hint()));
+            return f.into_result(
+                "verify",
+                format!("{} did not run", backend.display_name()),
+                json!(null),
             );
-            return f.into_result("verify", "Verus did not run", json!(null));
         }
     };
     save(l, "verify-output.txt", &run.output);
-    let results = verus_results(&run.output);
-    let errors: u64 = results.iter().map(|r| r.1).sum();
+    let parse = backend.parse_verify(&run.output);
     if !run.ok {
         f.error(
             "",
@@ -110,20 +97,35 @@ pub fn verify(l: &Loaded) -> GateResult {
             f.error("", line.to_string());
         }
     }
-    if results.is_empty() {
-        f.error("", "no 'verification results::' line in the Verus output");
-    } else if errors > 0 {
-        f.error("", format!("Verus reported {errors} errors"));
+    if parse.results.is_empty() {
+        f.error("", backend.no_result_message());
+    } else if parse.errors > 0 {
+        f.error(
+            "",
+            format!(
+                "{} reported {} errors",
+                backend.display_name(),
+                parse.errors
+            ),
+        );
     }
-    let summary = match results.last() {
-        Some((v, e)) => format!("{v} verified, {e} errors ({})", l.cfg.project.package),
-        None => "no verification result".into(),
+    let summary = if parse.results.is_empty() {
+        parse.summary
+    } else {
+        format!("{} ({})", parse.summary, l.cfg.project.package)
     };
-    let data = json!({
+    let version = backend.tool_version(&ws);
+    let mut data = json!({
         "command": cmd,
-        "results": results.iter().map(|(v, e)| json!({"verified": v, "errors": e})).collect::<Vec<_>>(),
-        "verus_version": verus_version(&ws),
+        "results": parse.results.iter().map(|(v, e)| json!({"verified": v, "errors": e})).collect::<Vec<_>>(),
+        "prover": backend.name(),
+        "prover_version": version,
     });
+    if backend.name() == "verus" {
+        // Kept for the receipt's historical field name (docs/cli.md: the
+        // data fields may grow, existing readers stay valid).
+        data["verus_version"] = json!(version);
+    }
     f.into_result("verify", summary, data)
 }
 
@@ -210,34 +212,6 @@ struct MutantResult {
     expect_fail_in: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     failed_in: Option<Vec<String>>,
-}
-
-/// Names of the functions in `text` (the mutated file) that contain an error
-/// location Verus reported for that file. `file_suffix` is the file's path as
-/// Verus prints it, relative to the workspace (for example
-/// `examples/x/src/spec.rs`). A location maps to the last function header at
-/// or above its line, so a failing `ensures` clause maps to its function.
-pub fn failing_functions(output: &str, text: &str, file_suffix: &str) -> Vec<String> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"-->\s+(\S+?):(\d+):\d+").unwrap());
-    let headers = crate::rust::fn_headers(text);
-    let want = file_suffix.trim_start_matches("./");
-    let mut names = std::collections::BTreeSet::new();
-    for c in re.captures_iter(output) {
-        let path = c[1].replace('\\', "/");
-        if !(path == want || path.ends_with(&format!("/{want}"))) {
-            continue;
-        }
-        let line: usize = c[2].parse().unwrap_or(0);
-        if let Some(h) = headers
-            .iter()
-            .filter(|h| h.line <= line)
-            .max_by_key(|h| h.line)
-        {
-            names.insert(h.name.clone());
-        }
-    }
-    names.into_iter().collect()
 }
 
 pub fn load_mutants(l: &Loaded) -> Result<MutantsFile, String> {
@@ -474,7 +448,13 @@ pub fn mutate(p: &Project) -> GateResult {
         }
         spec_targets.push(t);
     }
-    let cmd = l.mutate_command();
+    let cmd = if !l.cfg.mutate.command.is_empty() {
+        l.cfg.mutate.command.clone()
+    } else if l.cfg.verify.command.is_empty() {
+        p.backend.default_verify_command(&l.cfg.project.package)
+    } else {
+        l.cfg.verify.command.clone()
+    };
 
     let mut results = Vec::new();
     let mut outcome = || -> Result<(), String> {
@@ -490,15 +470,15 @@ pub fn mutate(p: &Project) -> GateResult {
             std::fs::write(&target, original.replacen(&m.from, &m.to, 1))
                 .map_err(|e| e.to_string())?;
             let r = run_command(&cmd, &work)?;
-            // Caught only if Verus ran and reported a verification error, not
-            // if the mutant merely broke the build.
-            let status = if r.ok {
-                "survived"
-            } else if verus_results(&r.output).iter().any(|(_, e)| *e > 0) {
-                "caught"
-            } else {
-                save(l, &format!("mutate-{}-output.txt", m.id), &r.output);
-                "invalid"
+            // Caught only if the prover ran and reported a verification
+            // error, not if the mutant merely broke the build.
+            let status = match p.backend.mutant_outcome(r.ok, &r.output) {
+                MutantOutcome::Survived => "survived",
+                MutantOutcome::VerificationError => "caught",
+                MutantOutcome::Invalid => {
+                    save(l, &format!("mutate-{}-output.txt", m.id), &r.output);
+                    "invalid"
+                }
             };
             results.push(MutantResult {
                 id: m.id.clone(),
@@ -520,19 +500,28 @@ pub fn mutate(p: &Project) -> GateResult {
                 m.file.trim_start_matches("./")
             );
             let suffix = suffix.trim_start_matches('/').to_string();
-            let failed = failing_functions(&r.output, &mutated, &suffix);
-            let status = if r.ok {
-                "survived"
-            } else if verus_results(&r.output).iter().any(|(_, e)| *e > 0) {
-                if m.expect_fail_in.iter().all(|n| failed.contains(n)) {
-                    "caught"
-                } else {
-                    save(l, &format!("mutate-{}-output.txt", m.id), &r.output);
-                    "missed"
-                }
+            let failed = if p.backend.locates_functions() {
+                p.backend.failing_functions(&r.output, &mutated, &suffix)
             } else {
-                save(l, &format!("mutate-{}-output.txt", m.id), &r.output);
-                "invalid"
+                // Backends that do not report function locations cannot
+                // attribute a rejection to the named safety lemmas; every
+                // named lemma is then "not failed in", i.e. missed.
+                Vec::new()
+            };
+            let status = match p.backend.mutant_outcome(r.ok, &r.output) {
+                MutantOutcome::Survived => "survived",
+                MutantOutcome::VerificationError => {
+                    if m.expect_fail_in.iter().all(|n| failed.contains(n)) {
+                        "caught"
+                    } else {
+                        save(l, &format!("mutate-{}-output.txt", m.id), &r.output);
+                        "missed"
+                    }
+                }
+                MutantOutcome::Invalid => {
+                    save(l, &format!("mutate-{}-output.txt", m.id), &r.output);
+                    "invalid"
+                }
             };
             results.push(MutantResult {
                 id: m.id.clone(),

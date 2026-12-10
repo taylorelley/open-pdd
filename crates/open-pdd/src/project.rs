@@ -1,6 +1,7 @@
 //! Everything the gates read about one crate: requirements, the trusted
 //! register, and source and test files.
 
+use crate::backend::{self, Backend};
 use crate::config::Loaded;
 use crate::rust;
 use regex::Regex;
@@ -21,7 +22,9 @@ pub struct SourceFile {
     /// The text with comments blanked out.
     pub code: String,
     pub role: Role,
-    pub is_verus: bool,
+    /// True when this file is verified by the selected backend's machinery
+    /// (for Verus: it contains a `verus!` block).
+    pub verified: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -44,6 +47,7 @@ pub struct RegisterEntry {
 
 pub struct Project {
     pub loaded: Loaded,
+    pub backend: Box<dyn Backend>,
     pub req_id_re: Regex,
     pub cite_re: Regex,
     pub reg_tag_re: Regex,
@@ -59,6 +63,7 @@ pub struct Project {
 impl Project {
     pub fn load(loaded: Loaded) -> Result<Self, String> {
         let cfg = &loaded.cfg;
+        let backend = backend::select(cfg)?;
         let rp = &cfg.requirements.id_pattern;
         let gp = &cfg.register.id_pattern;
         let bad = |e: regex::Error| format!("invalid id_pattern: {e}");
@@ -94,7 +99,7 @@ impl Project {
             } else {
                 Role::Other
             };
-            sources.push(source(&path, rel, role)?);
+            sources.push(source(&path, rel, role, backend.as_ref())?);
         }
         for listed in cfg.sources.spec.iter().chain(&cfg.sources.core) {
             if !sources.iter().any(|s| same(listed, &s.rel)) {
@@ -116,11 +121,12 @@ impl Project {
             }
             for path in rs_files(&root)? {
                 let rel = rel_path(&loaded.dir, &path);
-                tests.push(source(&path, rel, Role::Other)?);
+                tests.push(source(&path, rel, Role::Other, backend.as_ref())?);
             }
         }
         Ok(Self {
             loaded,
+            backend,
             req_id_re,
             cite_re,
             reg_tag_re,
@@ -168,7 +174,7 @@ impl Project {
     }
 
     pub fn verified_sources(&self) -> impl Iterator<Item = &SourceFile> {
-        self.sources.iter().filter(|s| s.is_verus)
+        self.sources.iter().filter(|s| s.verified)
     }
 }
 
@@ -177,17 +183,22 @@ fn read(loaded: &Loaded, rel: &str) -> Result<String, String> {
     std::fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))
 }
 
-fn source(path: &Path, rel: String, role: Role) -> Result<SourceFile, String> {
+fn source(
+    path: &Path,
+    rel: String,
+    role: Role,
+    backend: &dyn Backend,
+) -> Result<SourceFile, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let code = rust::strip_comments(&text);
-    let is_verus = code.contains("verus!");
+    let verified = backend.verified_source(&code);
     Ok(SourceFile {
         rel,
         text,
         code,
         role,
-        is_verus,
+        verified,
     })
 }
 

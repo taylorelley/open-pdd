@@ -2,30 +2,7 @@
 
 use crate::project::{Project, Role};
 use crate::report::{Findings, GateResult};
-use regex::Regex;
 use serde_json::json;
-use std::sync::OnceLock;
-
-/// Verus and Rust constructs that add unchecked assumptions to a proof.
-const ESCAPE_HATCHES: &[&str] = &[
-    r"\bassume\s*\(",
-    r"\badmit\s*\(",
-    r"\bexternal_body\b",
-    r"\bexternal_fn_specification\b",
-    r"\bassume_specification\b",
-    r"verifier\s*::\s*external",
-    r"verifier\s*\(\s*external",
-    r"verifier\s*::\s*truncate",
-    r"verifier\s*::\s*exec_allows_no_decreases_clause",
-    r"verifier\s*::\s*spinoff_prover",
-    r"\bbroadcast_forall\b",
-    r"\bunsafe\b",
-];
-
-pub fn escape_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(&ESCAPE_HATCHES.join("|")).unwrap())
-}
 
 pub fn run(p: &Project) -> GateResult {
     let mut f = Findings::default();
@@ -35,13 +12,13 @@ pub fn run(p: &Project) -> GateResult {
     let mut hatches = 0usize;
     let mut trusted_files = 0usize;
 
+    let patterns = p.backend.escape_patterns();
+    let escape_re =
+        regex::Regex::new(&patterns.join("|")).expect("backend escape patterns must compile");
     for s in &p.sources {
-        if !s.is_verus {
+        if !s.verified {
             if matches!(s.role, Role::Spec | Role::Core) {
-                f.error(
-                    s.rel.as_str(),
-                    "listed as a spec or core file but contains no verus! block",
-                );
+                f.error(s.rel.as_str(), p.backend.unverified_source_message());
             }
             trusted_files += 1;
             if !p.register_text.contains(&s.rel) {
@@ -54,7 +31,7 @@ pub fn run(p: &Project) -> GateResult {
         }
         let lines: Vec<&str> = s.text.lines().collect();
         for (n, code) in s.code.lines().enumerate() {
-            let Some(m) = escape_re().find(code) else {
+            let Some(m) = escape_re.find(code) else {
                 continue;
             };
             hatches += 1;

@@ -3,7 +3,7 @@
 
 use crate::project::{Project, Role};
 use crate::report::{Findings, GateResult};
-use crate::rust::{self, FnKind};
+use crate::rust;
 use regex::Regex;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,7 +36,7 @@ pub fn run(p: &Project) -> GateResult {
     let mut spec_fns: BTreeSet<String> = BTreeSet::new();
     for s in p.sources.iter().filter(|s| s.role == Role::Spec) {
         for h in rust::fn_headers(&s.code) {
-            if h.kind == FnKind::Spec {
+            if p.backend.is_spec_fn(&h) {
                 spec_fns.insert(h.name);
             }
         }
@@ -53,7 +53,7 @@ pub fn run(p: &Project) -> GateResult {
                         h.name
                     ),
                 );
-            } else if h.kind == FnKind::Spec {
+            } else if p.backend.is_spec_fn(&h) {
                 f.error(
                     format!("{}:{}", s.rel, h.line),
                     format!(
@@ -132,7 +132,7 @@ pub fn run(p: &Project) -> GateResult {
     let mut checked = 0usize;
     for s in p.sources.iter().filter(|s| s.role == Role::Core) {
         for h in rust::fn_headers(&s.code) {
-            if h.kind != FnKind::Exec || !h.public {
+            if !p.backend.is_contract_target(&h) {
                 continue;
             }
             let loc = format!("{}:{}", s.rel, h.line);
@@ -151,23 +151,25 @@ pub fn run(p: &Project) -> GateResult {
                 continue;
             };
             checked += 1;
-            let mut ensures = h.clauses("ensures");
-            ensures.extend(
-                h.clauses("returns")
-                    .into_iter()
-                    .map(|c| format!("returns {c}")),
-            );
+            let clauses = p.backend.contract_clauses(&h);
             compare(
                 &mut f,
                 &loc,
                 &h.name,
                 "requires",
-                &h.clauses("requires"),
+                &clauses.requires,
                 &b.requires,
             );
-            compare(&mut f, &loc, &h.name, "ensures", &ensures, &b.ensures);
-            if !h.clauses("recommends").is_empty() {
-                f.warn(loc.as_str(), format!("{}: 'recommends' is not checked by Verus and is not part of the bound contract", h.name));
+            compare(
+                &mut f,
+                &loc,
+                &h.name,
+                "ensures",
+                &clauses.ensures,
+                &b.ensures,
+            );
+            for w in clauses.warnings {
+                f.warn(loc.as_str(), w);
             }
         }
     }

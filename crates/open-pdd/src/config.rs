@@ -55,11 +55,6 @@ impl Default for Backend {
 }
 
 impl Backend {
-    /// True for the Verus-on-Rust combination every gate was written for.
-    pub fn is_verus_rust(&self) -> bool {
-        self.language == "rust" && self.prover == "verus"
-    }
-
     pub fn validate(&self) -> Result<(), String> {
         match self.language.as_str() {
             "rust" => {}
@@ -72,9 +67,7 @@ impl Backend {
         }
         match (self.language.as_str(), self.prover.as_str()) {
             ("rust", "verus") | ("rust", "kani") => Ok(()),
-            ("c", _) => Err(
-                "the C backend is not implemented in this version of open-pdd".into(),
-            ),
+            ("c", _) => Err("the C backend is not implemented in this version of open-pdd".into()),
             (_, other) => Err(format!(
                 "unknown prover {other:?} for language {:?}; Rust supports \"verus\" and \"kani\"",
                 self.language
@@ -270,7 +263,8 @@ impl Loaded {
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let cfg: Config =
             toml::from_str(&text).map_err(|e| format!("invalid {}: {e}", path.display()))?;
-        cfg.validate().map_err(|e| format!("invalid {}: {e}", path.display()))?;
+        cfg.validate()
+            .map_err(|e| format!("invalid {}: {e}", path.display()))?;
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let dir = if dir.as_os_str().is_empty() {
             PathBuf::from(".")
@@ -292,17 +286,6 @@ impl Loaded {
         self.resolve(&self.cfg.results.dir)
     }
 
-    pub fn verify_command(&self) -> Vec<String> {
-        if self.cfg.verify.command.is_empty() {
-            ["cargo", "verus", "verify", "-p", &self.cfg.project.package]
-                .iter()
-                .map(|s| s.to_string())
-                .collect()
-        } else {
-            self.cfg.verify.command.clone()
-        }
-    }
-
     pub fn test_command(&self) -> Vec<String> {
         if self.cfg.test.command.is_empty() {
             ["cargo", "test", "-p", &self.cfg.project.package]
@@ -311,14 +294,6 @@ impl Loaded {
                 .collect()
         } else {
             self.cfg.test.command.clone()
-        }
-    }
-
-    pub fn mutate_command(&self) -> Vec<String> {
-        if self.cfg.mutate.command.is_empty() {
-            self.verify_command()
-        } else {
-            self.cfg.mutate.command.clone()
         }
     }
 
@@ -350,7 +325,6 @@ package = "t"
         let cfg = parse(MINIMAL).unwrap();
         assert_eq!(cfg.backend.language, "rust");
         assert_eq!(cfg.backend.prover, "verus");
-        assert!(cfg.backend.is_verus_rust());
         assert!(cfg.project.profile.is_none());
         cfg.validate().unwrap();
     }
@@ -361,7 +335,6 @@ package = "t"
             "{MINIMAL}\n[backend]\nlanguage = \"rust\"\nprover = \"kani\"\n"
         ))
         .unwrap();
-        assert!(!cfg.backend.is_verus_rust());
         cfg.validate().unwrap();
     }
 

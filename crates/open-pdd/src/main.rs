@@ -1,6 +1,7 @@
 //! `open-pdd`: verification gates, spec lock and receipts for proof-driven
 //! development with Verus. The interface is documented in docs/cli.md.
 
+mod backend;
 mod config;
 mod gates;
 mod project;
