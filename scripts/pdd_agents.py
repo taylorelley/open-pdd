@@ -115,7 +115,9 @@ def render(target: pathlib.Path) -> dict[str, str]:
         src = f"agents/workflow/subagents/{f.name}"
         files[f".opencode/agents/{meta['name']}.md"] = (
             f"---\ndescription: {yaml_str(meta['description'])}\nmode: subagent\npermission:\n"
-            "  read: deny\n  edit: deny\n  bash: deny\n  webfetch: deny\n---\n\n"
+            # Deny every tool by default (OpenCode allows what is not listed),
+            # then name the ones that could read files, for older releases.
+            + "".join(f"  {k}: deny\n" for k in SUBAGENT_DENY) + "---\n\n"
             + GENERATED.format(src=src) + "\n\n" + fill(body, p))
     files[".opencode/plugins/pdd-guard.ts"] = fill((SRC / "adapters" / "opencode" / "pdd-guard.ts").read_text(encoding="utf-8"), p)
 
@@ -159,7 +161,17 @@ def merge_claude_md(path: pathlib.Path) -> str:
 def merge_claude_settings(path: pathlib.Path, p: dict) -> str:
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     hooks = data.setdefault("hooks", {})
-    pre = [h for h in hooks.get("PreToolUse", []) if "pdd_guard.py" not in json.dumps(h)]
+    pre = []
+    for group in hooks.get("PreToolUse", []):
+        # Drop only our own guard handler; keep any other handler in the same
+        # matcher group (and the group itself, with its matcher, if any remain).
+        handlers = group.get("hooks") if isinstance(group, dict) else None
+        if not isinstance(handlers, list):
+            pre.append(group)
+            continue
+        kept = [h for h in handlers if "pdd_guard.py" not in json.dumps(h)]
+        if kept:
+            pre.append({**group, "hooks": kept})
     pre.append({
         "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
         "hooks": [{"type": "command",
@@ -176,7 +188,10 @@ def merge_opencode(path: pathlib.Path) -> str:
     if isinstance(perm, str):  # "permission": "ask" is shorthand for {"*": "ask"}
         perm = data["permission"] = {"*": perm}
     for key, rules in (("edit", {"*approvals.json": "deny", "*pdd-agent.json": "deny"}),
-                       ("bash", {"*pdd_approve.py approve*": "deny", "*--no-verify*": "deny"})):
+                       # Real approvals are denied here; a --simulated one (demos and
+                       # workflow tests) is left to the guard, which allows it.
+                       ("bash", {"*pdd_approve.py approve*": "deny", "*pdd_approve.py approve*--simulated*": "ask",
+                                 "*--no-verify*": "deny"})):
         cur = perm.get(key, {})
         if isinstance(cur, str):
             cur = {"*": cur}
@@ -185,6 +200,12 @@ def merge_opencode(path: pathlib.Path) -> str:
         perm[key] = cur
     return json.dumps(data, indent=2) + "\n"
 
+
+# The back-translator gets only the formal text it is handed: no tool at all. The keys are
+# OpenCode V1's permission names (opencode.ai/v1/docs/permissions); `*` comes first so the
+# named ones, which repeat it, also hold on a release that does not read `*`.
+SUBAGENT_DENY = ('"*"', "read", "edit", "glob", "grep", "bash", "task", "todowrite", "skill", "lsp", "question",
+                 "webfetch", "websearch", "external_directory")
 
 MANAGED_DIRS = (".claude/skills", ".claude/agents", ".opencode/commands", ".opencode/agents")
 

@@ -177,6 +177,49 @@ class GuardTests(Base):
                     "echo x >examples/demo/src/verified.rs"):
             self.assertEqual(self.guard("bash", {"command": cmd}).returncode, 0, cmd)
 
+    def test_bash_workdir_is_where_relative_paths_resolve(self):
+        self.approve("R2")
+        cmd = {"command": "printf x > src/spec.rs", "workdir": "examples/demo"}
+        r = self.guard("bash", cmd)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("examples/demo/src/spec.rs", r.stderr)
+        cmd["workdir"] = str(self.crate)  # absolute workdir
+        self.assertEqual(self.guard("bash", cmd).returncode, 2)
+        ok = {"command": "printf x > src/verified.rs", "workdir": "examples/demo"}
+        self.assertEqual(self.guard("bash", ok).returncode, 0)
+        self.assertEqual(self.guard("bash", {"command": "printf x > src/spec.rs"}).returncode, 0)  # root src/
+        outside = {"command": "printf x > y", "workdir": "../.."}
+        r = self.guard("bash", outside)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("outside the project", r.stderr)
+
+    def test_rsync_into_locked_directory_refused(self):
+        self.approve("R2")
+        r = self.guard("bash", {"command": "rsync -a --delete /tmp/empty/ examples/demo/"})
+        self.assertEqual(r.returncode, 2, r.stderr)
+        (self.root / "examples" / "other").mkdir()
+        r = self.guard("bash", {"command": "rsync -a /tmp/empty/ examples/other/"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_malformed_approval_record_refuses_edits(self):
+        self.approve("R1")
+        (self.crate / "approvals.json").write_text("{not json")
+        r = self.guard("edit", {"filePath": "examples/demo/intent.md", "oldString": "Double the input",
+                                "newString": "Twice the input"})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("approvals.json", r.stderr)
+
+    def test_filling_one_signoff_field_refused(self):
+        date_only = {"filePath": "examples/demo/intent.md", "oldString": "| _pending_ | |",
+                     "newString": "| _pending_ | 2026-12-10 |"}
+        self.assertEqual(self.guard("edit", date_only).returncode, 2)
+        text = INTENT.replace("| _pending_ | |", "| _pending_ | 2026-12-10 |")
+        (self.crate / "intent.md").write_text(text)
+        change = {"filePath": "examples/demo/intent.md", "oldString": "2026-12-10", "newString": "2026-12-11"}
+        self.assertEqual(self.guard("edit", change).returncode, 2)
+        add_pending = {"filePath": "examples/demo/intent.md", "content": text + "| Extra | Role | _pending_ | |\n"}
+        self.assertEqual(self.guard("write", add_pending).returncode, 0)
+
     def test_claude_event_format(self):
         event = {"tool_name": "Write", "cwd": str(self.root),
                  "tool_input": {"file_path": str(self.crate / "approvals.json"), "content": "{}"}}
@@ -239,6 +282,34 @@ class ApproveTests(Base):
         self.assertEqual(v.returncode, 1)
         self.assertIn("src/spec.rs: its latest approval is recorded as R1", v.stdout)
 
+    def test_missing_crate_is_an_error_not_an_empty_record(self):
+        v = run([sys.executable, str(APPROVE), "verify", "examples/typo"], self.root)
+        self.assertEqual(v.returncode, 2)
+        self.assertIn("not a directory", v.stderr)
+        r = run([sys.executable, str(APPROVE), "approve", "examples/typo", "--review", "R1",
+                 "--approver", "Reviewer", "--author", "Author"], self.root)
+        self.assertEqual(r.returncode, 2)
+
+    def test_path_spellings_share_one_record(self):
+        self.approve("R1")
+        self.assertEqual(self.approve("R2").returncode, 0)
+        (self.crate / "open-pdd.toml").write_text(CONFIG + "\n# reviewed change\n")
+        r = run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", "R2", "--file",
+                 "./open-pdd.toml", "--approver", "Reviewer", "--author", "Author"], self.root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads((self.crate / "approvals.json").read_text())
+        self.assertEqual(list(data["approvals"][-1]["files"]), ["open-pdd.toml"])
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 0, v.stdout)
+        # An old record written with another spelling is coalesced too.
+        data["approvals"][-1]["files"] = {"./open-pdd.toml": data["approvals"][-1]["files"]["open-pdd.toml"]}
+        (self.crate / "approvals.json").write_text(json.dumps(data))
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 0, v.stdout)
+        r = run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", "R2", "--file",
+                 "../demo/../../x", "--approver", "Reviewer", "--author", "Author"], self.root)
+        self.assertEqual(r.returncode, 2)
+
     def test_verify_detects_change(self):
         self.approve("R1")
         v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
@@ -252,6 +323,31 @@ class ApproveTests(Base):
 class SpecTests(Base):
     def spec(self, cmd):
         return run([sys.executable, str(SPEC), cmd, "examples/demo"], self.root)
+
+    def test_formal_keeps_whitespace_inside_string_literals(self):
+        sys.path.insert(0, str(AGENTS / "tools"))
+        import pdd_spec
+        src = 'x  \nconst S: &str = "a   \n\n  b";   // note\n\n\ny'
+        self.assertEqual(pdd_spec.strip_comments(src, drop_blank=True), 'x\nconst S: &str = "a   \n\n  b";\ny')
+
+    def test_table_keeps_clauses_after_braces_in_a_contract(self):
+        lemma = textwrap.dedent("""\
+            /// [DEM-01] Property with braces in a clause.
+            proof fn lemma_braces(b: bool)
+                ensures
+                    (if b { b } else { !b }),
+                    b || !b,
+            {
+            }
+
+            """)
+        (self.crate / "src" / "spec.rs").write_text(SPEC_RS.replace("} // verus!", lemma + "} // verus!"))
+        r = self.spec("table")
+        row = next(l for l in r.stdout.splitlines() if "lemma_braces" in l)
+        self.assertIn("b \\|\\| !b,", row)
+        self.assertIn("<br>{<br>}", row)
+        other = next(l for l in r.stdout.splitlines() if "example_dem01_limit" in l)
+        self.assertNotIn("lemma_braces", other)
 
     def test_check_passes(self):
         r = self.spec("check")
@@ -350,6 +446,59 @@ class GateRunnerAndInstallerTests(Base):
             self.assertTrue(pdd_gates.verifier_available(self.crate))
             (self.crate / "open-pdd.toml").write_text(CONFIG + '\n[verify]\ncommand = ["./missing.sh"]\n')
             self.assertFalse(pdd_gates.verifier_available(self.crate))
+
+    def test_mutation_uses_its_own_command(self):
+        sys.path.insert(0, str(AGENTS / "tools"))
+        import pdd_gates
+        from unittest import mock
+        (self.crate / "remote.sh").write_text("#!/bin/sh\n")
+        (self.crate / "open-pdd.toml").write_text(CONFIG + '\n[mutate]\ncommand = ["./remote.sh"]\n')
+        with mock.patch.object(pdd_gates, "have_verus", return_value=False):
+            self.assertFalse(pdd_gates.verifier_available(self.crate, "verify"))
+            self.assertTrue(pdd_gates.verifier_available(self.crate, "mutate"))
+        (self.crate / "open-pdd.toml").write_text(CONFIG)
+        cmd, _ = pdd_gates.direct_command(self.crate, "mutate")
+        self.assertEqual(cmd, ["cargo", "verus", "verify", "-p", "demo"])  # falls back to verify
+
+    def test_stage_follows_configured_source_paths(self):
+        sys.path.insert(0, str(AGENTS / "tools"))
+        import pdd_gates
+        (self.crate / "src" / "core.rs").write_text("// code\n")
+        (self.crate / "register.md").write_text("# register\n")
+        self.assertFalse(pdd_gates.stage_files(self.crate)["src/verified.rs"])
+        (self.crate / "open-pdd.toml").write_text(CONFIG.replace(
+            "[[contract]]", '[register]\nfile = "register.md"\n\n[sources]\nspec = ["src/spec.rs"]\n'
+            'core = ["src/core.rs"]\n\n[[contract]]'))
+        have = pdd_gates.stage_files(self.crate)
+        self.assertTrue(have["src/verified.rs"])
+        self.assertTrue(have["trusted.md"])
+        self.assertTrue(have["src/spec.rs"])
+
+    def test_installer_keeps_other_handlers_in_the_guard_group(self):
+        sys.path.insert(0, str(AGENTS.parent / "scripts"))
+        import pdd_agents
+        settings = self.root / "settings.json"
+        audit = {"type": "command", "command": "audit.sh"}
+        settings.write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 old/pdd_guard.py --claude"}, audit]},
+            {"matcher": "Edit", "hooks": [{"type": "command", "command": "python3 x/pdd_guard.py --claude"}]}]}}))
+        pre = json.loads(pdd_agents.merge_claude_settings(settings, {"HOOKS": "agents/hooks"}))["hooks"]["PreToolUse"]
+        self.assertEqual(pre[0], {"matcher": "Bash", "hooks": [audit]})
+        self.assertEqual(len(pre), 2)
+        self.assertIn("agents/hooks/pdd_guard.py", json.dumps(pre[1]))
+
+    def test_back_translator_has_no_tools_and_simulated_approval_is_not_denied(self):
+        sys.path.insert(0, str(AGENTS.parent / "scripts"))
+        import pdd_agents
+        files = pdd_agents.render(AGENTS.parent)
+        fm = files[".opencode/agents/pdd-back-translator.md"].split("---")[1]
+        for key in ('"*"', "read", "grep", "glob", "bash", "task"):
+            self.assertIn(f"  {key}: deny\n", fm)
+        bash = json.loads(pdd_agents.merge_opencode(self.root / "none.json"))["permission"]["bash"]
+        keys = list(bash)
+        self.assertEqual(bash["*pdd_approve.py approve*"], "deny")
+        self.assertEqual(bash["*pdd_approve.py approve*--simulated*"], "ask")
+        self.assertGreater(keys.index("*pdd_approve.py approve*--simulated*"), keys.index("*pdd_approve.py approve*"))
 
     def test_installer_accepts_root_permission_shorthand(self):
         sys.path.insert(0, str(AGENTS.parent / "scripts"))

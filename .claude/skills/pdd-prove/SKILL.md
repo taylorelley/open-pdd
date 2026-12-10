@@ -15,6 +15,8 @@ Arguments: `$ARGUMENTS` (the crate directory).
 
 `python3 agents/tools/pdd_approve.py status <crate>` shows `intent.md` (R1), `src/spec.rs` and `open-pdd.toml` (R2) and `trusted.md` (R3) approved and unchanged since approval, and `pdd.lock` exists. If any is missing or changed, stop and tell the person which.
 
+An R3 approval locks `trusted.md` as it stands, even if some entries still say **Sign-off: _pending_**. So also read `trusted.md` and check the **Sign-off:** line of every entry: before you write code that relies on an entry (a shell file, an assumed contract, an escape hatch tagged `// TRUSTED: TCB-nn`), its sign-off must be filled in by a person. If an entry you need is still pending, stop and tell the person which entry and what relies on it. Do not rely on it in the meantime.
+
 ## Rules for this step
 
 - You may write only `src/verified.rs`, `src/shell.rs` (as registered in `trusted.md`), `src/lib.rs` (module declarations and re-exports) and proof code. Everything else the step needs is locked.

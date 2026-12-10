@@ -39,9 +39,9 @@ No implementation yet: `src/verified.rs` must not exist.
 4. **Preconditions are requirements too.** If `pre_f` can be false, the intent must say what the caller does in that case. If it does not, raise it as an open question rather than inventing a precondition. Prefer total functions (no precondition, `Option` or `Result` for bad input) at the boundary of the core.
 5. **Spec examples.** From the requirements (not from any implementation), write concrete cases the spec must accept and reject, as proof functions Verus checks:
    ```rust
-   /// [TLC-02] Example: QNH 1013, TA 3000 ft gives FL50.
-   proof fn example_tlc02_standard()
-       ensures spec_transition_level(1013, 3000) == Some(50u16),
+   /// [TLC-05] Example: QNH 1013, TA 3000 ft gives FL40.
+   proof fn example_tlc05_standard()
+       ensures spec_transition_level(1013, 3000) == Some(40u16),
    {
    }
    ```

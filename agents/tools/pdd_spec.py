@@ -38,22 +38,33 @@ ESCAPES = re.compile(r"\bassume\s*\(|\badmit\s*\(|external_body|external_fn_spec
                      r"\bunsafe\b|\buninterp\b")
 
 
-def mask_comments(text: str, keep_line_comments: bool = False) -> str:
+def mask_comments(text: str, keep_line_comments: bool = False, literals: list | None = None) -> str:
     """Blank out Rust comments, keeping every newline so line numbers hold.
 
     Handles line comments, nested block comments, string literals (with
     escapes), raw strings and char literals, so a comment marker inside a
     string, or a `/*` inside a line comment, is not taken as syntax. With
     keep_line_comments, `//` comments (including `///` docs) are kept and only
-    block comments are blanked.
+    block comments are blanked. If `literals` is a list, the (start, end)
+    offsets of each string and char literal in the returned text are appended
+    to it.
     """
     out, i, n = [], 0, len(text)
+    pos = 0  # length of the output so far
+
+    def emit(piece: str, literal: bool = False) -> None:
+        nonlocal pos
+        if literal and literals is not None:
+            literals.append((pos, pos + len(piece)))
+        out.append(piece)
+        pos += len(piece)
+
     while i < n:
         c = text[i]
         if text.startswith("//", i):
             j = text.find("\n", i)
             j = n if j < 0 else j
-            out.append(text[i:j] if keep_line_comments else "")
+            emit(text[i:j] if keep_line_comments else "")
             i = j
         elif text.startswith("/*", i):
             depth, j = 1, i + 2
@@ -64,31 +75,53 @@ def mask_comments(text: str, keep_line_comments: bool = False) -> str:
                     depth, j = depth - 1, j + 2
                 else:
                     j += 1
-            out.append(re.sub(r"[^\n]", " ", text[i:j]))
+            emit(re.sub(r"[^\n]", " ", text[i:j]))
             i = j
         elif (m := re.match(r'b?r(#*)"', text[i:i + 260])) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
             close = '"' + m.group(1)
             j = text.find(close, i + m.end())
             j = n if j < 0 else j + len(close)
-            out.append(text[i:j])
+            emit(text[i:j], literal=True)
             i = j
         elif c == '"':
             j = i + 1
             while j < n and text[j] != '"':
                 j += 2 if text[j] == "\\" else 1
-            out.append(text[i:j + 1])
+            emit(text[i:j + 1], literal=True)
             i = j + 1
         elif c == "'" and (m := re.match(r"'(\\.[^']*|[^'\\])'", text[i:i + 12])):
-            out.append(m.group(0))
+            emit(m.group(0), literal=True)
             i += m.end()
         else:
-            out.append(c)
+            emit(c)
             i += 1
     return "".join(out)
 
 
-def strip_comments(text: str) -> str:
-    return "\n".join(line.rstrip() for line in mask_comments(text).split("\n"))
+def strip_comments(text: str, drop_blank: bool = False) -> str:
+    """The text with comments removed and trailing spaces trimmed.
+
+    Only whitespace outside string literals is trimmed, and with drop_blank
+    only blank lines outside literals are dropped, so a literal such as
+    "a   \n\n  b" keeps its value.
+    """
+    spans: list = []
+    masked = mask_comments(text, literals=spans)
+    inside = bytearray(len(masked) + 1)
+    for a, b in spans:
+        inside[a:b] = b"\x01" * (b - a)
+    out, start = [], 0
+    for line in masked.split("\n"):
+        end = start + len(line)
+        k = end
+        while k > start and masked[k - 1] in " \t\r" and not inside[k - 1]:
+            k -= 1
+        kept = masked[start:k]
+        in_literal = any(inside[start:end + 1])
+        if not (drop_blank and not kept.strip() and not in_literal):
+            out.append(kept)
+        start = end + 1
+    return "\n".join(out)
 
 
 def squash(s: str) -> str:
@@ -131,17 +164,65 @@ def spec_items(spec: str):
         yield m.group(2), m.group(3), doc, line_no + 1
 
 
+CLAUSE_KW = re.compile(r"\b(requires|ensures|recommends|decreases|returns|opens_invariants|no_unwind)\b")
+
+
 def item_text(spec: str, start_line: int) -> str:
-    """The item from its `fn` line to the matching closing brace, comments removed."""
-    lines = strip_comments(spec).split("\n")[start_line - 1:]
-    out, depth, seen = [], 0, False
-    for code in lines:
-        out.append(code.rstrip())
-        depth += code.count("{") - code.count("}")
-        seen = seen or "{" in code
-        if seen and depth <= 0:
-            break
-    return "\n".join(l for l in out if l.strip())
+    """The item from its `fn` line to the closing brace of its body, comments removed.
+
+    Braces inside a `requires`/`ensures` expression (`if b { .. } else { .. }`)
+    do not end the item: the body is the first `{` outside brackets that comes
+    before any contract clause, or, once a clause has begun, that starts a line
+    or follows a `,`.
+    """
+    spans: list = []
+    code = strip_comments(spec)
+    mask_comments(code, literals=spans)
+    inside = bytearray(len(code) + 1)
+    for a, b in spans:
+        inside[a:b] = b"\x01" * (b - a)
+    starts = [0] + [m.end() for m in re.finditer("\n", code)]
+    begin = starts[start_line - 1] if start_line - 1 < len(starts) else len(code)
+    i, parens, clause, body_at = begin, 0, False, None
+    while i < len(code):
+        c = code[i]
+        if inside[i]:
+            i += 1
+            continue
+        if c in "([":
+            parens += 1
+        elif c in ")]":
+            parens -= 1
+        elif c == ";" and parens == 0:
+            break  # a body-less item such as `spec fn f(x: u8) -> bool;`
+        elif parens == 0 and not clause and CLAUSE_KW.match(code, i) and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] == "_")):
+            clause = True
+        elif c == "{" and parens == 0:
+            before = code[begin:i].rstrip(" \t")
+            line_start = before == "" or before.endswith("\n")
+            if not clause or line_start or before.endswith(","):
+                body_at = i
+                break
+            depth = 1  # a block inside a clause expression: skip to its end
+            i += 1
+            while i < len(code) and depth:
+                if not inside[i]:
+                    depth += {"{": 1, "}": -1}.get(code[i], 0)
+                i += 1
+            continue
+        i += 1
+    end = i
+    if body_at is not None:
+        depth, j = 0, body_at
+        while j < len(code):
+            if not inside[j]:
+                depth += {"{": 1, "}": -1}.get(code[j], 0)
+                if depth == 0:
+                    break
+            j += 1
+        end = j
+    nl = code.find("\n", end)
+    return strip_comments(code[begin:len(code) if nl < 0 else nl], drop_blank=True)
 
 
 def contracts(crate: pathlib.Path) -> list[dict]:
@@ -234,8 +315,7 @@ def cmd_formal(crate: pathlib.Path) -> int:
         lines.append("    ensures " + ", ".join(c.get("ensures", [])))
         print("```rust\n" + "\n".join(lines) + "\n```\n")
     print("## Spec definitions, examples and lemmas\n")
-    body = strip_comments(spec)
-    body = "\n".join(l for l in body.splitlines() if l.strip())
+    body = strip_comments(spec, drop_blank=True)
     print("```rust\n" + body + "\n```")
     return 0
 

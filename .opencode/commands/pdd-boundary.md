@@ -22,7 +22,7 @@ Arguments: `$ARGUMENTS` (the crate directory).
    - the toolchain: Verus with its Z3, ghost-code erasure and rustc (copy TCB-02 and TCB-03 from the template).
    Each entry says what is trusted, why it cannot be proved, which requirement it serves, how it is checked instead (test, run-time check, analysis), the risk if it is wrong, and leaves **Sign-off: _pending_**.
 3. **Requirements labelled tested** in the spec landscape must each be served by a TCB entry and must have a test plan line in that entry.
-4. **Do not write shell or core code yet** beyond what is needed to state an assumed contract.
+4. **Do not write shell or core code yet**, and do not put an assumed contract into code. State each assumed contract in its `trusted.md` entry only, in Verus syntax and in English. It may enter `src/verified.rs` (as `external_body` or `assume_specification`, tagged `// TRUSTED: TCB-nn`) only at stage 4, after review R3 has approved the register and the entry's sign-off is filled in.
 
 ## Finish
 

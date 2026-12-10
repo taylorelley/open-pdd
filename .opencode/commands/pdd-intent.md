@@ -19,7 +19,7 @@ If `intent.md` is listed in `approvals.json`, it is locked: stop and use `/pdd-c
 ## Steps
 
 1. **Record the request verbatim** as intent item `INT-01` (and `INT-02` onwards for later answers). Do not tidy the wording. This is what the requirements trace back to.
-2. **Ask clarifying questions before drafting**, in one batch, only where the answer changes a requirement: limits, units, rounding, what to do with bad input, what counts as valid. For each question, give your recommended answer so the person can reply "yes" or correct it. Record each answer verbatim as a new `INT-nn` item. If the person is not available, write the questions into section 5 "Open questions" and stop.
+2. **Ask clarifying questions before drafting**, in one batch, only where the answer changes a requirement: limits, units, rounding, what to do with bad input, what counts as valid. For each question, give your recommended answer so the person can reply "yes" or correct it. Record each answer verbatim as a new `INT-nn` item. If the person is not available, write the questions into section 4 "Open questions" and stop.
 3. **Draft high-level requirements** with a short crate prefix (for example `TLC-01`), one `### ID` heading each, in structured English: trigger or input, condition, response, and abnormal cases. Each one must be:
    - testable, with numbers and units stated;
    - traced to the intent items it comes from (`Traces to: INT-01, INT-03`);

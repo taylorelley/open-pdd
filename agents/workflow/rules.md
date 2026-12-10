@@ -15,7 +15,7 @@ This project uses open-pdd, a proof-driven workflow for safety-related software 
    - it is `approvals.json` or `pdd.lock` itself; or
    - it matches a pattern in `pdd-agent.json` under `protected` (by default: toolchain pins, gate scripts, CI configuration, agent hooks and agent configuration, and these rules).
    "Work around" includes shell redirection, `sed -i`, copying a changed version over the file, `git checkout` or `git restore` of a locked file, and adding a second file that shadows it.
-5. The hooks installed for your agent block most of these edits early. The CI gates block the rest. A blocked edit is a signal to stop and raise a change request, not to find another route.
+5. The hooks installed for your agent block most of these edits early, and CI's `spec-lock` gate fails when a locked file no longer matches `pdd.lock`. Neither is complete: a hook is a text check an agent can get around, and CI does not stop an edit to `approvals.json` itself (a changed file with a matching new approval record passes the approvals check). So approvers run `pdd_approve.py verify` themselves, and the repository protects `approvals.json` and `pdd.lock` with code owners and branch protection. A blocked edit is a signal to stop and raise a change request, not to find another route.
 
 ## Specs and proofs
 

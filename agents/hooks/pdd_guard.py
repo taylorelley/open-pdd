@@ -8,7 +8,8 @@ its agent's tool call into this script's input.
   pdd_guard.py              reads {"tool": ..., "args": {...}, "cwd": ...}
                             (tool is edit, write, patch, multiedit or bash;
                             args use filePath/oldString/newString/replaceAll/
-                            content/edits/command/patchText)
+                            content/edits/command/workdir/patchText;
+                            cwd is the agent's project directory)
 
 Exit 0 allows the call. Exit 2 refuses it, with the reason on stderr for the
 agent to read.
@@ -150,8 +151,12 @@ def locked_paths(root: pathlib.Path) -> dict[str, str]:
     for lock in found:
         try:
             data = json.loads(lock.read_text())
-        except (OSError, ValueError):
-            continue
+            if not isinstance(data, dict) or not isinstance(data.get("approvals", []), list):
+                raise ValueError("not an approvals record")
+        except (OSError, ValueError) as exc:
+            # Fail closed: an unreadable record must not drop its locks.
+            raise RuntimeError(f"cannot read the approval record {lock.relative_to(root).as_posix()} "
+                               f"({exc}); a person must repair it") from exc
         crate = lock.parent.relative_to(root)
         for rec in data.get("approvals", []):
             for f in rec.get("files", {}):
@@ -170,25 +175,52 @@ def rel_path(path: str, cwd: pathlib.Path, root: pathlib.Path) -> str | None:
         return None  # outside the project: not ours to guard
 
 
+PLACEHOLDER = re.compile(r"_?pending_?|<[^>]*>|-+|\u2014|", re.I)
+SIGNOFF_COLUMN = re.compile(r"name|date|sign|approv|decision|decided|\bby\b|outcome|signature", re.I)
+
+
+def is_placeholder(cell: str) -> bool:
+    return bool(PLACEHOLDER.fullmatch(cell.strip()))
+
+
 def signoff_lines(text: str) -> set[str]:
-    """Filled-in sign-off and decision lines (pending or blank ones are left out)."""
-    filled, in_section = set(), False
+    """Sign-off and decision lines with at least one sign-off field filled in.
+
+    A table row counts once any of its sign-off columns (Name, Date, Approved
+    by, Decision and so on, found from the table's header row) holds something
+    other than a placeholder (`_pending_`, blank, `<...>`), even if another
+    field is still pending: filling in only the Date is a sign-off change. A
+    row whose sign-off fields are all placeholders is left out, so agents may
+    add new pending rows. Bullets (`- **Sign-off:** ...`) count once anything
+    other than `_pending_` follows the label.
+    """
+    filled, in_section, columns = set(), False, None
     lines = text.splitlines()
     for n, line in enumerate(lines):
         s = line.strip()
         if s.startswith("#"):
-            in_section = bool(SIGNOFF_HEADING.match(s))
+            in_section, columns = bool(SIGNOFF_HEADING.match(s)), None
             continue
-        is_bullet = re.match(r"[-*]\s*\*\*(sign-?off|approved by|decision)\b", s, re.I)
+        if not s.startswith("|"):
+            columns = None  # a table ends at its first non-row line
+        bullet = re.match(r"[-*]\s*\*\*(sign-?off|approved by|decision)\b[^*]*\*\*:?(.*)", s, re.I)
         is_row = in_section and s.startswith("|") and not TABLE_RULE.fullmatch(s)
+        cells = [c.strip() for c in s.strip("|").split("|")] if is_row else []
         if is_row and n + 1 < len(lines) and TABLE_RULE.fullmatch(lines[n + 1].strip()):
-            continue  # a table's header row (the next line is its |---| rule), not a sign-off
-        if not (is_bullet or is_row):
+            # A table's header row (the next line is its |---| rule): note which
+            # columns hold sign-off fields. With none recognised, every column
+            # after the first (the item it signs off) counts.
+            columns = [i for i, c in enumerate(cells) if SIGNOFF_COLUMN.search(c)] or list(range(1, len(cells)))
             continue
-        if "_pending_" in s:
+        if bullet:
+            rest = bullet.group(2).replace("_pending_", "").strip(" :*")
+            if rest:
+                filled.add(re.sub(r"\s+", " ", s))
             continue
-        cells = [c.strip() for c in s.strip("|").split("|")] if is_row else [s]
-        if is_row and not any(cells):
+        if not is_row:
+            continue
+        fields = columns if columns is not None else list(range(len(cells)))
+        if all(is_placeholder(cells[i]) for i in fields if i < len(cells)):
             continue
         filled.add(re.sub(r"\s+", " ", s))
     return filled
@@ -241,7 +273,7 @@ def check_bash(command: str, cwd: pathlib.Path, root: pathlib.Path, cfg: dict) -
         deny("skipping git hooks is not allowed.")
     if re.search(r"\bgit\s+push\b[^|;&]*\s(--force\b|--force-with-lease\b|-f\b)", command):
         deny("force-pushing is not allowed.")
-    if not (WRITE_CMD.search(command) or ">" in command):
+    if not (WRITE_CMD.search(command) or TREE_CMD.search(command) or ">" in command):
         return
     try:
         tokens = shlex.split(command, posix=True)
@@ -311,7 +343,17 @@ def main() -> int:
             for p in paths:
                 check_write("patch", args, p.strip(), cwdp, root, cfg)
         elif tool == "bash":
-            check_bash(args.get("command", ""), cwdp, root, cfg)
+            # OpenCode's bash tool can run the command in another directory
+            # (`workdir`). Relative paths in the command are relative to it,
+            # while locks are still looked up from the project root.
+            run_dir = cwdp
+            if args.get("workdir"):
+                wd = pathlib.Path(args["workdir"])
+                run_dir = pathlib.Path(os.path.normpath(wd if wd.is_absolute() else cwdp / wd))
+                if rel_path(str(run_dir), cwdp, root) is None:
+                    deny(f"this command would run in {run_dir}, outside the project; run it from inside "
+                         "the project so its writes can be checked.")
+            check_bash(args.get("command", ""), run_dir, root, cfg)
     except SystemExit:
         raise
     except Exception as exc:  # fail closed

@@ -30,6 +30,8 @@ The template `open-pdd.toml` already names `mutants.json` under `[mutate]`. Muta
 
 Run the mutation gate if Verus is available (`python3 agents/tools/pdd_gates.py <crate> mutate`). Every mutant must be rejected by Verus. A surviving mutant means the spec is too weak to notice that bug: **do not delete the mutant**. Raise a change request against the clause.
 
+A rejection only shows the specification notices the bug when Verus reports the public contract failing: `postcondition not satisfied` inside the function the `[[contract]]` binds. A mutant rejected only by a private loop invariant, assertion or helper `ensures` may still return a result the public postcondition accepts. The gate still counts it as caught but prints a warning naming the errors, records `contract_failure: false` in `pdd/results/mutate-mutants.json` and keeps the Verus output in `pdd/results/mutate-<id>-output.txt`. Report each such mutant as **not shown to be caught by the spec**, quote where it failed, and list it for the person to review with the receipt. Do not count it as evidence that the spec notices the bug. Where you can, move or add a mutant so the bug reaches the public result, or raise a change request if the public clause cannot notice it.
+
 ## Finish
 
 Report test and mutant results as printed, and suggest `/pdd-receipt <crate>`.

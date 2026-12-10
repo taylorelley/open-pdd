@@ -65,17 +65,24 @@ def find_cli(root: pathlib.Path) -> list[str] | None:
 
 
 def direct_command(crate: pathlib.Path, gate: str) -> tuple[list[str], pathlib.Path]:
-    """The `verify` or `test` command and its working directory, as the CLI would use them.
+    """The `verify`, `test` or `mutate` command and its working directory, as the CLI would use them.
 
-    Reads `[verify] command`, `[test] command` and `[project] workspace` from
-    open-pdd.toml (docs/cli.md section 3), keeping the CLI's defaults when they
-    are absent, without needing the register or core files to exist yet.
+    Reads `[verify] command`, `[test] command`, `[mutate] command` and
+    `[project] workspace` from open-pdd.toml (docs/cli.md section 3), keeping
+    the CLI's defaults when they are absent (`mutate` falls back to the verify
+    command, as in crates/open-pdd/src/config.rs), without needing the
+    register or core files to exist yet.
     """
     cfg = tomllib.loads((crate / "open-pdd.toml").read_text(encoding="utf-8"))
     project = cfg.get("project", {})
     pkg = project.get("package") or package_name(crate)
-    default = ["cargo", "verus", "verify", "-p", pkg] if gate == "verify" else ["cargo", "test", "-p", pkg]
-    cmd = cfg.get(gate, {}).get("command") or default
+    verify = cfg.get("verify", {}).get("command") or ["cargo", "verus", "verify", "-p", pkg]
+    if gate == "test":
+        cmd = cfg.get("test", {}).get("command") or ["cargo", "test", "-p", pkg]
+    elif gate == "mutate":
+        cmd = cfg.get("mutate", {}).get("command") or verify
+    else:
+        cmd = verify
     # Like the CLI (crates/open-pdd/src/config.rs), `workspace` is relative to
     # the crate directory and defaults to "." (the crate itself).
     cwd = (crate / project.get("workspace", ".")).resolve()
@@ -91,15 +98,15 @@ def have_verus() -> bool:
     return shutil.which("verus") is not None or shutil.which("cargo-verus") is not None
 
 
-def verifier_available(crate: pathlib.Path) -> bool:
-    """Whether the crate's `[verify] command` can be started here.
+def verifier_available(crate: pathlib.Path, gate: str = "verify") -> bool:
+    """Whether the crate's `[verify] command` (or, for `mutate`, its `[mutate] command`) can be started here.
 
     The default (`cargo verus ...`) needs `verus` or `cargo-verus` on PATH. A
     configured command (an absolute path or a wrapper script) is attempted by
     the CLI as written, so only check that its program exists.
     """
     try:
-        cmd, cwd = direct_command(crate, "verify")
+        cmd, cwd = direct_command(crate, gate)
     except (OSError, ValueError):
         return have_verus()
     if not cmd or cmd[:2] == ["cargo", "verus"] or cmd[0] in ("verus", "cargo-verus"):
@@ -107,6 +114,39 @@ def verifier_available(crate: pathlib.Path) -> bool:
     if "/" in cmd[0] or os.sep in cmd[0]:
         return (cwd / cmd[0]).exists()  # an absolute path ignores cwd
     return shutil.which(cmd[0]) is not None
+
+
+def stage_files(crate: pathlib.Path) -> dict[str, bool]:
+    """Which of the crate's stage files exist, keyed by their default names.
+
+    Paths come from open-pdd.toml where it sets them (`[requirements] file`,
+    `[sources] spec` and `core`, `[register] file`, `[lock] file`, `[mutate]
+    file`), so a crate with, say, `core = ["src/core.rs"]` is not taken for an
+    early-stage one. Before open-pdd.toml exists the defaults are used.
+    """
+    cfg = {}
+    try:
+        cfg = tomllib.loads((crate / "open-pdd.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    src = cfg.get("sources", {})
+
+    def any_exists(paths: list[str]) -> bool:
+        return any((crate / p).exists() for p in paths)
+
+    def all_exist(paths: list[str]) -> bool:
+        return bool(paths) and all((crate / p).exists() for p in paths)
+
+    return {
+        "intent.md": any_exists([cfg.get("requirements", {}).get("file") or "intent.md"]),
+        "open-pdd.toml": (crate / "open-pdd.toml").exists(),
+        "src/spec.rs": all_exist(src.get("spec") or ["src/spec.rs"]),
+        "src/verified.rs": any_exists(src.get("core") or ["src/verified.rs"]),
+        "trusted.md": any_exists([cfg.get("register", {}).get("file") or "trusted.md"]),
+        "pdd.lock": any_exists([cfg.get("lock", {}).get("file") or "pdd.lock"]),
+        "mutants.json": any_exists([cfg.get("mutate", {}).get("file") or "mutants.json"]),
+        "approvals.json": (crate / "approvals.json").exists(),
+    }
 
 
 def run(cmd: list[str], cwd: pathlib.Path) -> tuple[int, str]:
@@ -132,9 +172,7 @@ def main() -> int:
     def skip(gate, why):
         results.append((gate, "skipped", why))
 
-    have = {f: (crate / f).exists() for f in
-            ("intent.md", "open-pdd.toml", "src/spec.rs", "src/verified.rs", "trusted.md", "pdd.lock",
-             "mutants.json", "approvals.json")}
+    have = stage_files(crate)
 
     for gate in wanted:
         if gate not in ORDER:
@@ -168,7 +206,7 @@ def main() -> int:
             if gate in ("verify", "test") and not have["src/spec.rs"]:
                 skip(gate, "no src/spec.rs yet (stage 2)")
                 continue
-            if gate in ("verify", "mutate") and not verifier_available(crate):
+            if gate in ("verify", "mutate") and not verifier_available(crate, gate):
                 skip(gate, "Verus is not installed here; pending until a CI run covering this crate and commit, "
                            "or a machine with Verus, produces the record")
                 continue

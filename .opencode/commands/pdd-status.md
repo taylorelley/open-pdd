@@ -10,7 +10,7 @@ Arguments: `$ARGUMENTS` (the crate directory; if empty, list crates that have an
 
 ## Steps
 
-1. Run `python3 agents/tools/pdd_approve.py status <crate>` and `python3 agents/tools/pdd_gates.py <crate>`.
+1. Run `python3 agents/tools/pdd_approve.py status <crate>` and `python3 agents/tools/pdd_gates.py <crate>`. Without `--all` the gate runner skips the slow `mutate` gate, so its output says nothing about mutants. If the crate has `mutants.json`, also run `python3 agents/tools/pdd_gates.py <crate> mutate` when the person agrees to the wait (it runs Verus once per mutant); otherwise report mutation as **not run (pending)** and give that command.
 2. Work out the stage from what exists and what is approved:
 
 | Situation | Stage | Next |
@@ -27,7 +27,9 @@ Arguments: `$ARGUMENTS` (the crate directory; if empty, list crates that have an
 | `trace` failing because a *proved* requirement has no citation in `src/verified.rs` or no bound contract | 4 and 5 | `/pdd-prove` |
 | code proved, `trace` failing only because a *tested* requirement has no test citing it | 6 | `/pdd-tests` |
 | gates pass, no `mutants.json` or tests missing | 6 | `/pdd-tests` |
-| all of the above, receipt missing or stale | 8 | `/pdd-receipt` |
+| `mutate` failing (a mutant survived, was invalid or was missed) | 6 | change request against the clause, or fix the mutant (`/pdd-tests`) |
+| `mutate` not run, or a mutant caught only by a private check (`contract_failure: false`) | 6, mutation pending | run `pdd_gates.py <crate> mutate`; a person reviews the flagged mutants |
+| all of the above, `mutate` passed, receipt missing or stale | 8 | `/pdd-receipt` |
 | any approved file changed since approval | blocked | change request, re-review |
 | open change requests | blocked on decision | a person decides |
 

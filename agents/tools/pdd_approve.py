@@ -61,18 +61,28 @@ def sha256(path: pathlib.Path) -> str:
 
 
 def load(crate: pathlib.Path) -> dict:
+    if not crate.is_dir():
+        # A mistyped crate path must not read as an unapproved (stage 1) crate.
+        print(f"{crate} is not a directory: name the crate directory (the one holding intent.md).",
+              file=sys.stderr)
+        sys.exit(2)
     p = crate / LOCK_NAME
     if not p.exists():
         return {"approvals": []}
     return json.loads(p.read_text())
 
 
+def norm(f: str) -> str:
+    """One spelling per file: crate-relative, `/`-separated, no `./` or `a/../`."""
+    return pathlib.PurePosixPath(os.path.normpath(f.replace("\\", "/"))).as_posix()
+
+
 def locked_files(data: dict) -> dict[str, dict]:
-    """Latest approval record for each locked file."""
+    """Latest approval record for each locked file (equivalent spellings of a path count as one file)."""
     latest: dict[str, dict] = {}
     for rec in data.get("approvals", []):
         for f, h in rec.get("files", {}).items():
-            latest[f] = {"sha256": h, "review": rec.get("review"), "approver": rec.get("approver"),
+            latest[norm(f)] = {"sha256": h, "review": rec.get("review"), "approver": rec.get("approver"),
                          "date": rec.get("date"), "simulated": bool(rec.get("simulated"))}
     return latest
 
@@ -88,7 +98,14 @@ def cmd_approve(args) -> int:
               file=sys.stderr)
         return 2
     crate = pathlib.Path(args.crate)
-    files = args.file or DEFAULT_FILES[args.review]
+    if not crate.is_dir():
+        print(f"Refusing: {crate} is not a directory.", file=sys.stderr)
+        return 2
+    files = list(dict.fromkeys(norm(f) for f in (args.file or DEFAULT_FILES[args.review])))
+    for f in files:
+        if pathlib.PurePosixPath(f).is_absolute() or f.split("/")[0] == "..":
+            print(f"Refusing: {f} is not inside the crate; give a path relative to {crate}.", file=sys.stderr)
+            return 2
     for f in files:
         owner = next((r for r, fs in DEFAULT_FILES.items() if f in fs), None)
         if owner and owner != args.review:

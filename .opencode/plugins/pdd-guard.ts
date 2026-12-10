@@ -4,6 +4,9 @@
 // Before OpenCode runs an edit, write, patch or shell tool, this hands the
 // call to the agent-neutral guard (agents/hooks/pdd_guard.py). If the guard
 // refuses, the tool call fails with the guard's reason, which the agent sees.
+// The tool's own arguments go through unchanged, so a bash call's `workdir`
+// reaches the guard, which resolves the command's paths there; `cwd` stays the
+// project directory, from which the guard finds the project root and its locks.
 // Written for the OpenCode V1 plugin API (opencode-ai 1.x).
 import type { Plugin } from "@opencode-ai/plugin"
 import { spawnSync } from "node:child_process"
