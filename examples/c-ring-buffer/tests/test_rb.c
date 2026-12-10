@@ -1,5 +1,8 @@
 /* Requirements-based tests for the ring buffer (the `test` gate).
- * Traces: RB-001 (capacity), RB-002 (write), RB-003 (read). */
+ * Traces: [RB-001] (capacity), [RB-002] (write), [RB-003] (read).
+ * RB-002 and RB-003 are labelled tested: these tests are their evidence
+ * for the full and empty cases and for which byte is stored and returned,
+ * which the WP contracts do not cover. */
 #include "rb.h"
 #include <stdio.h>
 
@@ -37,6 +40,32 @@ int main(void) {
 
     for (unsigned char i = 1; i <= RB_CAP; i++) {
         CHECK(rb_read(&r, &out) && out == i, "rb003 FIFO order");
+    }
+    CHECK(!rb_read(&r, &out), "rb003 empty read after draining fails");
+    CHECK(rb_count(&r) == 0, "rb003 empty read changes nothing");
+
+    /* [RB-002] A refused write changes nothing: the stored bytes and the
+     * count are as before. */
+    for (unsigned char i = 1; i <= RB_CAP; i++) {
+        (void)rb_write(&r, i);
+    }
+    CHECK(!rb_write(&r, 99), "rb002 full buffer refuses");
+    CHECK(rb_count(&r) == RB_CAP, "rb002 refused write keeps the count");
+    for (unsigned char i = 1; i <= RB_CAP; i++) {
+        CHECK(rb_read(&r, &out) && out == i, "rb002 refused write keeps the bytes");
+    }
+
+    /* [RB-003] Oldest-first across the wrap-around point. */
+    rb_init(&r);
+    for (unsigned char i = 0; i < 3; i++) {
+        (void)rb_write(&r, i);
+        (void)rb_read(&r, &out);
+    }
+    for (unsigned char i = 10; i < 10 + RB_CAP; i++) {
+        CHECK(rb_write(&r, i), "rb002 write after wrap");
+    }
+    for (unsigned char i = 10; i < 10 + RB_CAP; i++) {
+        CHECK(rb_read(&r, &out) && out == i, "rb003 FIFO across wrap");
     }
 
     if (failures == 0) {

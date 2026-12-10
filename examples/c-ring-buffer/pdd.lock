@@ -2,7 +2,7 @@
 # approved (R2 spec review, R3 register sign-off). Do not edit by hand.
 # SHA-256 and path, relative to the directory of open-pdd.toml.
 5ccb099869dbb6661abc0bc716848da91db3d2980f0d82200457b4afec1396f2  open-pdd.toml
-9bd7e103ddf0ad7b8920a93efcccd6995f1624454f1426bc302c89f613573838  intent.md
+910eb550f7321d1b0dcdf1225ecb1a7fed6b367ae31cc5a064375db805b5bf73  intent.md
 e4699c2511a4393897731e1dbe4eb67dd16c406ca98189ebf90e751b830ff836  trusted.md
 4c5af10bdf11edcd6e7ebb098ec2bbe35a63d767896b342d5bea587e1a853b94  src/rb.h
 ed7c7eb9e13758d7c0cb462b9491b8eb5b1ca3010891d9b3a10853b80833e055  mutants.json

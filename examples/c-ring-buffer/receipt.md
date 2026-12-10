@@ -10,9 +10,9 @@ Each requirement is **proved** (Frama-C/WP proves the bound ACSL contract for ev
 
 | Requirement | Summary | Evidence | Where |
 |---|---|---|---|
-| RB-001 | Capacity. A ring buffer stores at most its capacity bytes; the stored count and head never exceed capacity ... | proved | contract of `rb_init`, `rb_count`; spec cited in `src/rb.h`; mutants M01, M04 |
-| RB-002 | Write. Appending a byte to a non-full buffer stores it and increases the count by one; appending to a full ... | proved | contract of `rb_write`; mutants M03 |
-| RB-003 | Read. Removing a byte from a non-empty buffer returns the oldest byte and decreases the count by one; reading ... | proved | contract of `rb_read`; mutants M02 |
+| RB-001 | Capacity. A ring buffer stores at most its capacity bytes; the stored count and head never exceed capacity ... | proved | contract of `rb_init`, `rb_count`; spec cited in `src/rb.h`; tests in `tests/test_rb.c`; mutants M01, M04 |
+| RB-002 | Write. Appending a byte to a non-full buffer stores it and increases the count by one; appending to a full ... | tested | contract of `rb_write`; tests in `tests/test_rb.c`; mutants M03 |
+| RB-003 | Read. Removing a byte from a non-empty buffer returns the oldest byte and decreases the count by one; reading ... | tested | contract of `rb_read`; tests in `tests/test_rb.c`; mutants M02 |
 
 ## Trusted items
 
