@@ -145,6 +145,22 @@ requires = []
 ensures = ["parse_ssr_post(s@, r)", "ssr_result_in_range(r)"]
 ```
 
+Two optional sections control which prover backend and which domain profile
+a crate uses. Both have defaults that keep every configuration written
+before them working unchanged (`rust` + `verus`, generic profile):
+
+```toml
+[backend]
+language = "rust"   # "rust" | "c"
+prover = "verus"    # Rust: "verus" | "kani"
+
+[project]
+profile = "generic" # "generic" (default) | "do-278a"
+```
+
+`profile = "do-278a"` requires `assurance_level` to be set. The DO-278A
+support is an optional profile; the default profile is generic.
+
 Rules:
 
 - `[verify] command`, `[test] command` and `[mutate] command` run with the workspace root as working directory. `[test] command` defaults to `cargo test -p <package>`; `[verify] command` defaults to `cargo verus verify -p <package>`.
