@@ -12,6 +12,7 @@
 //! (Rust + Verus) keep every configuration written before backends existed
 //! working unchanged.
 
+pub mod kani;
 pub mod verus;
 
 use crate::config::Config;
@@ -49,6 +50,17 @@ pub struct ContractClauses {
     pub warnings: Vec<String>,
 }
 
+/// What the `contract` gate can see while extracting one function's
+/// clauses. Verus reads clauses from the function header and ignores the
+/// context; backends whose clauses live elsewhere (Kani: proof harnesses)
+/// search it.
+pub struct ContractContext<'a> {
+    /// Spec, core and other sources under [sources] src.
+    pub sources: &'a [crate::project::SourceFile],
+    /// Test sources under [sources] tests.
+    pub tests: &'a [crate::project::SourceFile],
+}
+
 /// One prover/language backend. Implementations must be deterministic and
 /// must not access the network.
 pub trait Backend {
@@ -67,12 +79,19 @@ pub trait Backend {
     fn unverified_source_message(&self) -> String;
 
     // -- contract gate --
-    /// Whether this header defines a spec (predicate) function.
+    /// Whether this header defines a spec (predicate) function, judged by
+    /// context: the `contract` gate only asks this about files in the
+    /// locked spec set.
     fn is_spec_fn(&self, h: &FnHeader) -> bool;
+    /// Whether the header syntactically declares a spec function, judged
+    /// without file context (for the gate's "spec function outside the
+    /// locked spec files" check). Verus can tell (`spec fn`); Kani cannot
+    /// (plain functions), so it answers false there.
+    fn spec_fn_syntax(&self, h: &FnHeader) -> bool;
     /// Whether this header is a function whose contract the gate binds.
     fn is_contract_target(&self, h: &FnHeader) -> bool;
     /// The function's contract clauses, compared against the bindings.
-    fn contract_clauses(&self, h: &FnHeader) -> ContractClauses;
+    fn contract_clauses(&self, h: &FnHeader, ctx: ContractContext) -> ContractClauses;
 
     // -- verify / mutate gates --
     /// Default verify command when `[verify] command` is unset.
@@ -103,7 +122,7 @@ pub trait Backend {
 pub fn select(cfg: &Config) -> Result<Box<dyn Backend>, String> {
     match (cfg.backend.language.as_str(), cfg.backend.prover.as_str()) {
         ("rust", "verus") => Ok(Box::new(verus::Verus)),
-        ("rust", "kani") => Err("the Kani backend is not implemented in this version of open-pdd".into()),
+        ("rust", "kani") => Ok(Box::new(kani::Kani)),
         (lang, prover) => Err(format!(
             "unsupported backend {lang:?}/{prover:?}; this version of open-pdd implements rust/verus"
         )),

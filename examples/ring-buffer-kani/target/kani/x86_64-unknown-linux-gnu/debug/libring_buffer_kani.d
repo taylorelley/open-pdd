@@ -1,0 +1,1 @@
+/tmp/opencode/kani-gate-smoke/target/kani/x86_64-unknown-linux-gnu/debug/libring_buffer_kani.rlib: /tmp/opencode/kani-gate-smoke/src/harnesses.rs /tmp/opencode/kani-gate-smoke/src/lib.rs /tmp/opencode/kani-gate-smoke/src/ring.rs /tmp/opencode/kani-gate-smoke/src/spec.rs

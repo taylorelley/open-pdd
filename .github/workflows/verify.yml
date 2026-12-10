@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        example: [flight-plan-validator, sector-handover]
+        example: [flight-plan-validator, ring-buffer-kani, sector-handover]
     env:
       CRATE: examples/${{ matrix.example }}
     steps:
@@ -111,4 +111,84 @@ jobs:
           path: |
             setup.log
             ${{ env.CRATE }}/pdd/results/
+          if-no-files-found: warn
+
+  kani:
+    name: Kani proofs, tests and mutation check (ring-buffer-kani)
+    needs: gates
+    runs-on: ubuntu-24.04
+    env:
+      CRATE: examples/ring-buffer-kani
+      KANI_RELEASE: "0.68.0"
+      KANI_NIGHTLY: nightly-2026-08-21
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache the Kani distribution
+        id: kani-cache
+        uses: actions/cache@v4
+        with:
+          path: .kani
+          key: kani-${{ runner.os }}-${{ env.KANI_RELEASE }}
+
+      - name: Install pinned Kani and its Rust toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p .kani
+          if [ ! -x ".kani/kani-$KANI_RELEASE/bin/kani-driver" ]; then
+            curl -sSL -o kani.tar.gz \
+              "https://github.com/model-checking/kani/releases/download/kani-$KANI_RELEASE/kani-$KANI_RELEASE-x86_64-unknown-linux-gnu.tar.gz"
+            tar -xzf kani.tar.gz -C .kani
+            rm -f kani.tar.gz
+          fi
+          rustup toolchain install "$KANI_NIGHTLY" --profile minimal --no-self-update
+          echo "$PWD/.kani/kani-$KANI_RELEASE/bin" >> "$GITHUB_PATH"
+
+      - name: Build cargo-kani (the release tarball does not ship it)
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-kani >/dev/null; then
+            git clone -q --depth 1 --branch "kani-$KANI_RELEASE" \
+              https://github.com/model-checking/kani.git .kani-src
+            git -C .kani-src submodule update --init --depth 1 -q
+            cargo +stable install --path .kani-src --locked -q
+          fi
+          cargo-kani --version
+
+      - name: Build open-pdd (stable Rust)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          cargo +stable build --release --locked -p open-pdd
+
+      - name: Static gates
+        run: $PDD --config "$CRATE" check
+
+      - name: Verify (Kani)
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.KANI_NIGHTLY }}
+        run: $PDD --config "$CRATE" check --gate verify
+
+      - name: Tests (plain Rust)
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: $PDD --config "$CRATE" check --gate test
+
+      - name: Mutation check (spec catches planted bugs)
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.KANI_NIGHTLY }}
+        run: $PDD --config "$CRATE" check --gate mutate
+
+      - name: Receipt with this run's results
+        if: always()
+        run: |
+          $PDD --config "$CRATE" receipt --with-results \
+            --out pdd/results/receipt.md --json pdd/results/receipt.json
+          cat "$CRATE/pdd/results/receipt.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep verification record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-record-ring-buffer-kani
+          path: ${{ env.CRATE }}/pdd/results/
           if-no-files-found: warn
