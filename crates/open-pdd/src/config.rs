@@ -134,9 +134,11 @@ impl Config {
                     "AL4" => 4,
                     "AL5" => 5,
                     "AL6" => 6,
-                    other => return Err(format!(
+                    other => {
+                        return Err(format!(
                         "profile \"do-278a\": assurance_level {other:?} is not one of AL1 to AL6"
-                    )),
+                    ))
+                    }
                 };
                 if n <= 3 && !self.register.require_signoff {
                     return Err(format!(

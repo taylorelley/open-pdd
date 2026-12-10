@@ -208,13 +208,21 @@ harness is a function under `[sources] src` whose doc comment has the line
   `abort(` that could end it before the asserts;
 - each bound clause is a top-level `assert!` statement of the harness.
   An assert inside a block (`if`, `match`, a loop or a closure) may never
-  run, so it does not count, and the gate warns about it.
+  run, so it does not count, and the gate warns about it;
+- each counted assert checks the function: it calls it, or uses a value
+  that came from a call to it (its result, a receiver it was called on,
+  or a `&mut` argument), traced statement by statement through `let`
+  and assignments. An assert over unrelated values fails the gate;
+- the harness file imports no macro named `assert`, `assert_eq` or
+  `assert_ne`, and glob-imports only from `crate`, `self`, `super` or
+  `kani`, so nothing can shadow the standard `assert!`.
 
 Kani escape hatches: `assume` in any form (including a bare `assume(...)`
 through `use kani::*`), `any_where`, `assert_unchecked`,
 `kani::unwind`, `kani::stub`, `should_panic`, any `cfg` that mentions
 `kani` (code that differs under Kani; the `#[cfg(kani)]` wrapper on a
-harness module is exempt), shadowing `assert!`, `unreachable_unchecked`
+harness module is exempt), shadowing `assert!` (a local `macro_rules!`,
+an import by name or alias, or `#[macro_use]`), `unreachable_unchecked`
 and `unsafe`.
 
 The C backends (`language = "c"`, `prover = "frama-c"` or `"cbmc"`) verify

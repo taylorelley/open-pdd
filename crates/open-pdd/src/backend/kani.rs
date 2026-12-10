@@ -34,6 +34,10 @@ pub const ESCAPE_HATCHES: &[&str] = &[
     // Shadowing assert! turns every harness check into a no-op.
     r"macro_rules\s*!\s*(?:assert|assert_eq|assert_ne)\b",
     r"\bas\s+(?:assert|assert_eq|assert_ne)\b",
+    // Importing a macro named assert (use dep::assert;, or through
+    // #[macro_use]) shadows the standard one in the same way.
+    r"\buse\b.*\b(?:assert|assert_eq|assert_ne)\b",
+    r"\bmacro_use\b",
     r"\bunreachable_unchecked\b",
     r"\bunsafe\b",
 ];
@@ -183,6 +187,13 @@ fn read_harness(s: &crate::project::SourceFile, tag_end: usize, target: &str) ->
         ));
     }
 
+    // Which top-level asserts check the target: by the time the assert
+    // runs, its clause must call the target or use a value that came from
+    // a call to it (its result, or a receiver or &mut argument it may have
+    // changed). An assert over unrelated values proves nothing about the
+    // target even if the harness calls it elsewhere.
+    let linked = linked_asserts(body_masked, target);
+
     // Only asserts that are top-level statements of the body count: an
     // assert inside a block (if, match, loop, closure) may never run.
     let bb = body_masked.as_bytes();
@@ -199,6 +210,12 @@ fn read_harness(s: &crate::project::SourceFile, tag_end: usize, target: &str) ->
             .last()
             .unwrap_or('{');
         if depth == 0 && matches!(prev, ';' | '{' | '}') {
+            if !linked.contains(&am.start()) {
+                out.errors.push(format!(
+                    "{target}: assert!({clause}) at {} in harness '{harness_name}' uses no value produced or changed by a call to '{target}', so it does not check '{target}'",
+                    at(open + 1 + am.start())
+                ));
+            }
             out.asserts.push(clause);
         } else {
             out.warnings.push(format!(
@@ -208,6 +225,89 @@ fn read_harness(s: &crate::project::SourceFile, tag_end: usize, target: &str) ->
         }
     }
     out
+}
+
+/// Offsets (in `body`) of the top-level assert statements whose clause
+/// calls `target` or names a variable tainted by a call to it. A
+/// statement-by-statement approximation of dataflow: a call taints its
+/// receiver (`r.target(..)`) and every `&mut x` argument; `let x = e` and
+/// `x = e` taint `x` exactly when `e` calls the target or names a tainted
+/// variable, so rebinding a name to an unrelated value clears it.
+fn linked_asserts(body: &str, target: &str) -> std::collections::BTreeSet<usize> {
+    use std::collections::{BTreeSet, HashSet};
+    let call = Regex::new(&format!(r"\b{}\s*\(", regex::escape(target))).unwrap();
+    let recv = Regex::new(&format!(
+        r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*{}\s*\(",
+        regex::escape(target)
+    ))
+    .unwrap();
+    let mut_arg = Regex::new(r"&\s*mut\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
+    let let_re =
+        Regex::new(r"^\s*let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]*)?=([^=].*)$")
+            .unwrap();
+    let assign_re = Regex::new(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=([^=].*)$").unwrap();
+    let ident = Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").unwrap();
+
+    let mut tainted: HashSet<String> = HashSet::new();
+    let mut linked = BTreeSet::new();
+    let b = body.as_bytes();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    let mut stmts: Vec<(usize, usize)> = Vec::new();
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' => depth -= 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    stmts.push((start, i + 1));
+                    start = i + 1;
+                }
+            }
+            b';' if depth == 0 => {
+                stmts.push((start, i + 1));
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    stmts.push((start, b.len()));
+    let mentions_taint = |text: &str, tainted: &HashSet<String>| {
+        ident.find_iter(text).any(|w| tainted.contains(w.as_str()))
+    };
+    for (from, to) in stmts {
+        let raw = &body[from..to];
+        let text = raw.trim().trim_end_matches(';');
+        if text.is_empty() {
+            continue;
+        }
+        let lead = from + (raw.len() - raw.trim_start().len());
+        if assert_re().find(text).is_some_and(|m| m.start() == 0) {
+            if call.is_match(text) || mentions_taint(text, &tainted) {
+                linked.insert(lead);
+            }
+            continue;
+        }
+        let calls = call.is_match(text);
+        if let Some(c) = let_re.captures(text).or_else(|| assign_re.captures(text)) {
+            let rhs = &c[2];
+            if call.is_match(rhs) || mentions_taint(rhs, &tainted) {
+                tainted.insert(c[1].to_string());
+            } else {
+                tainted.remove(&c[1]);
+            }
+        }
+        if calls {
+            for r in recv.captures_iter(text) {
+                tainted.insert(r[1].to_string());
+            }
+            for m in mut_arg.captures_iter(text) {
+                tainted.insert(m[1].to_string());
+            }
+        }
+    }
+    linked
 }
 
 /// Bracket depth at byte `pos` of `b`, counting from 0 at the start.
@@ -245,6 +345,35 @@ fn harness_file_errors(
                 s.rel,
                 n + 1,
                 a.as_str().trim()
+            ));
+        }
+    }
+    // `use` items in a harness file: none may name an assertion macro (it
+    // would shadow the standard one), and glob imports may come only from
+    // this crate or kani, since a dependency's glob could bring one in.
+    let masked_file = rust::mask_attrs_and_literals(&s.code);
+    let use_item = Regex::new(r"\buse\b[^;]*;").unwrap();
+    let assert_name = Regex::new(r"\b(?:assert|assert_eq|assert_ne)\b").unwrap();
+    for u in use_item.find_iter(&masked_file) {
+        let item: String = u.as_str().chars().filter(|c| !c.is_whitespace()).collect();
+        let line = rust::line_of(&s.code, u.start());
+        if assert_name.is_match(u.as_str()) {
+            errors.push(format!(
+                "{target}: {}:{line} imports an assertion macro by name; harness asserts must be the standard assert!",
+                s.rel
+            ));
+        }
+        let path = item
+            .trim_start_matches("pub")
+            .trim_start_matches("use")
+            .trim_end_matches(';');
+        let local = ["crate::", "self::", "super::", "kani::", "::kani::"]
+            .iter()
+            .any(|p| path.starts_with(p));
+        if item.contains('*') && !local {
+            errors.push(format!(
+                "{target}: {}:{line} glob-imports '{path}' in a harness file; a dependency's glob could shadow assert!, so import names explicitly",
+                s.rel
             ));
         }
     }
@@ -586,14 +715,15 @@ mod tests {
 fn proof_add_one() {
     let x: u8 = any();
     assert!(add_one_post(x, add_one(x)));
-    assert!(add_one_bounded(x));
+    let y = add_one(x);
+    assert!(add_one_bounded(y));
 }
 "#;
         let clauses = clauses_from("src/lib.rs", harness, "add_one");
         assert_eq!(clauses.requires, Vec::<String>::new());
         assert_eq!(
             clauses.ensures,
-            vec!["add_one_post(x, add_one(x))", "add_one_bounded(x)"]
+            vec!["add_one_post(x, add_one(x))", "add_one_bounded(y)"]
         );
         assert!(clauses.warnings.is_empty(), "{:?}", clauses.warnings);
         assert!(clauses.errors.is_empty(), "{:?}", clauses.errors);
@@ -661,6 +791,66 @@ fn proof_read() {
         let clauses = clauses_from("src/lib.rs", text, "read");
         assert_eq!(clauses.ensures, vec!["one(read())"]);
         assert!(clauses.errors.is_empty(), "{:?}", clauses.errors);
+    }
+
+    #[test]
+    fn an_assert_unrelated_to_the_target_is_rejected() {
+        // The harness calls f, but asserts over a constant.
+        let text = r#"
+/// Harness: f
+#[kani::proof]
+fn proof_f() {
+    let x = f(any());
+    let y = 5;
+    assert!(p(y));
+}
+"#;
+        let c = clauses_from("src/lib.rs", text, "f");
+        assert!(
+            c.errors.iter().any(|e| e.contains("does not check 'f'")),
+            "{:?}",
+            c.errors
+        );
+    }
+
+    #[test]
+    fn state_changed_by_the_target_links_later_asserts() {
+        let text = r#"
+/// Harness: write
+#[kani::proof]
+fn proof_write() {
+    let mut r = Ring::new();
+    let before = r.count();
+    let wrote = r.write(any());
+    let after = r.count();
+    assert!(post(before, wrote, after));
+    let after = 3;
+    assert!(q(after));
+}
+"#;
+        let c = clauses_from("src/lib.rs", text, "write");
+        // The first assert uses wrote and after; the second uses a
+        // rebound, unrelated `after`.
+        assert_eq!(c.errors.len(), 1, "{:?}", c.errors);
+        assert!(c.errors[0].contains("q(after)"), "{:?}", c.errors);
+    }
+
+    #[test]
+    fn importing_an_assert_macro_is_rejected() {
+        let text = "use dep::{\n    assert,\n};\nuse other::*;\n/// Harness: f\n#[kani::proof]\nfn proof_f() { let y = f(1); assert!(p(y)); }\n";
+        let c = clauses_from("src/lib.rs", text, "f");
+        assert!(
+            c.errors.iter().any(|e| e.contains("assertion macro")),
+            "{:?}",
+            c.errors
+        );
+        assert!(
+            c.errors
+                .iter()
+                .any(|e| e.contains("glob-imports 'other::*'")),
+            "{:?}",
+            c.errors
+        );
     }
 
     #[test]
