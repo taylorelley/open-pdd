@@ -57,7 +57,19 @@ Gates:
 | `test` | Runs the configured test command (default `cargo test -p <package>`). Passes if it exits 0. Records the pass count. | No (stable Rust) |
 | `mutate` | Applies each planted bug from the mutants file to a copy of the workspace and runs Verus. Every mutant must be rejected by a verification error. A mutant that verifies means the spec is too weak to notice it. The unmutated baseline must verify first. Also warns about proved requirements with no mutant. | Yes |
 
-Planned gates (from architecture.md, not built yet): `dataflow`, `kani`, `lint`, spec examples and satisfiability checks.
+Planned gates (from architecture.md, not built yet): `dataflow`, `lint`, spec examples and satisfiability checks.
+
+### `open-pdd init` and `open-pdd profiles`
+
+```
+open-pdd [--config <dir>] init --name <text> --package <name> [--profile <profile>]
+                               [--assurance-level <AL>] [--prover <prover>]
+open-pdd profiles
+```
+
+`init` starts a project: it writes `open-pdd.toml` (and `intent.md` and `trusted.md` if they do not exist) in the `--config` directory, default `.`. It refuses to overwrite an existing `open-pdd.toml`. The standards profile is chosen here, at project start, and always written into the file, so a project never follows a standard by accident. Without `--profile` it writes `profile = "generic"` and says so. `--prover` is `verus` (default), `kani`, `frama-c` or `cbmc`; the language follows from it. Agent commands that start a project (for example `/pdd-intent`) should ask which profile applies and call `init`.
+
+`profiles` lists the profiles this version implements. See section 3 for what each one does.
 
 ### `open-pdd lock`
 
@@ -145,21 +157,65 @@ requires = []
 ensures = ["parse_ssr_post(s@, r)", "ssr_result_in_range(r)"]
 ```
 
-Two optional sections control which prover backend and which domain profile
-a crate uses. Both have defaults that keep every configuration written
-before them working unchanged (`rust` + `verus`, generic profile):
+Two optional settings choose the prover backend and the standards profile.
+Both have defaults that keep every configuration written before them
+working unchanged (`rust` + `verus`, generic profile):
 
 ```toml
 [backend]
 language = "rust"   # "rust" | "c"
-prover = "verus"    # Rust: "verus" | "kani"
+prover = "verus"    # Rust: "verus" | "kani"; C: "frama-c" | "cbmc"
 
 [project]
-profile = "generic" # "generic" (default) | "do-278a"
+profile = "generic" # standards profile; see below
 ```
 
-`profile = "do-278a"` requires `assurance_level` to be set. The DO-278A
-support is an optional profile; the default profile is generic.
+### Standards profiles
+
+A profile names the compliance standard a project is developed against.
+It is chosen once, at project start (`open-pdd init --profile`), and is
+part of the locked configuration, so changing it later is a locked-file
+change that needs review. The gates are the same under every profile; a
+profile adds configuration rules and is named in the receipt.
+
+| Profile | Use | Rules |
+|---|---|---|
+| `generic` (default) | Any project with no domain standard. | None beyond the gates. `assurance_level`, if set, is informative. |
+| `do-278a` | CNS/ATM ground software developed under DO-278A. | `assurance_level` must be `AL1` to `AL6`. At `AL1` to `AL3`, `[register] require_signoff` must be `true`. |
+
+If `profile` is not set, the generic profile applies, the `trace` gate
+warns that no profile was chosen, and the receipt says the default was
+used. The DO-278A rules follow docs/architecture.md, whose statements
+about the standard are marked **[verify]** and need checking by someone
+competent in software assurance. More profiles (for example for
+automotive or airborne software) can be added in `config::PROFILES`, with
+their rules in `Config::validate` and a row here.
+
+### Kani backend
+
+With `prover = "kani"`, functions carry no contract clauses; the bound
+clauses are the `assert!` arguments of the function's proof harness. A
+harness is a function under `[sources] src` whose doc comment has the line
+`Harness: <function name>`. The `contract` gate accepts it only if
+`cargo kani` would run it and its asserts would run:
+
+- it is in a file the crate compiles (the crate root, or a module some
+  source declares with `mod <name>;`), not under `tests/`;
+- it carries `#[kani::proof]`, and no `cfg`, `cfg_attr`, `test` or
+  `ignore` attribute hides it or its file (only the plain `#[cfg(kani)]`
+  wrapper is allowed);
+- it calls the bound function, and has no `return`, `process::exit` or
+  `abort(` that could end it before the asserts;
+- each bound clause is a top-level `assert!` statement of the harness.
+  An assert inside a block (`if`, `match`, a loop or a closure) may never
+  run, so it does not count, and the gate warns about it.
+
+Kani escape hatches: `assume` in any form (including a bare `assume(...)`
+through `use kani::*`), `any_where`, `assert_unchecked`,
+`kani::unwind`, `kani::stub`, `should_panic`, any `cfg` that mentions
+`kani` (code that differs under Kani; the `#[cfg(kani)]` wrapper on a
+harness module is exempt), shadowing `assert!`, `unreachable_unchecked`
+and `unsafe`.
 
 The C backends (`language = "c"`, `prover = "frama-c"` or `"cbmc"`) verify
 C source with ACSL annotations:
@@ -171,15 +227,27 @@ C source with ACSL annotations:
   public definition with the `[[contract]]` bindings (whitespace
   normalised). C clauses are ACSL expressions, not calls to spec
   functions, so they are compared as text.
-- Escape hatches are inline assembly (`asm`, `__asm__`), tagged
-  `TRUSTED: <ID>` like the Rust ones. Frama-C has no ACSL `admit`.
-- `prover = "frama-c"` parses the WP statistics block; Frama-C exits 0
-  even when goals are unproved, so the gate fails on any unproved goal
-  (and the mutate gate's baseline must prove every goal). A mutant is
-  caught when WP cannot prove all goals of the mutated code.
+- Escape hatches, tagged `TRUSTED: <ID>` like the Rust ones: inline
+  assembly (`asm`, `__asm__`), ACSL `axiom` and `admit`, CBMC
+  `__CPROVER_*` built-ins (such as `__CPROVER_assume`) and `__FRAMAC__`.
+  Outside the locked spec files, every preprocessor directive except a
+  plain local `#include` is an escape hatch too: clauses are compared as
+  text, so a `#define` in core code (for example
+  `#define rb_invariant(r) 1`) could change what a bound clause means
+  without changing its text.
+- `prover = "frama-c"` reads WP's `Proved goals: X / Y` line and fails
+  unless every goal was proved (`X == Y`, `Y > 0`); Frama-C exits 0 even
+  when goals are unproved. The mutate gate's baseline must prove every
+  goal. A mutant is caught when WP cannot prove all goals of the mutated
+  code; with WP a false goal usually shows as a timeout or unknown, not
+  as failed, so those count as caught.
 - `prover = "cbmc"` parses `VERIFICATION SUCCESSFUL` / `VERIFICATION
-  FAILED`. An example combining both checkers through one `[verify]`
-  command is `examples/c-ring-buffer` (its `verify.sh`).
+  FAILED`. CBMC checks assertions and runtime errors, not ACSL
+  contracts, so under `cbmc` the `contract` gate fails if any
+  `[[contract]]` binds requires/ensures clauses or any core function has
+  them. Use `frama-c` for contract-bearing code. An example combining
+  both checkers through one `[verify]` command is
+  `examples/c-ring-buffer` (its `verify.sh`).
 
 Rules:
 
@@ -264,4 +332,5 @@ Agent adapters should run `open-pdd check --json`, show failing findings to the 
 - `contract` rejects `spec fn` definitions outside the spec files and any `use` item (including `use{...}` and `use ... as`) that names a locked spec function, so a locked name cannot be redirected through an import the gate can read. Text inside string literals and attributes is ignored. In core files the only glob imports allowed are the spec modules (for example `crate::spec::*`) and `vstd::prelude::*`. Names that come from macros or from dependencies other than `vstd` are not resolved.
 - `contract` checks the clauses, not the function signature. A change to parameter types would show up as a compile or proof failure in the shell, not as a contract finding.
 - The lock protects files only if the lock file is itself protected (code owners, branch protection) and `--baseline` runs on pull requests.
-- No gate runs proofs with several solver seeds yet, and there is no `dataflow`, `kani` or `lint` gate.
+- No gate runs proofs with several solver seeds yet, and there is no `dataflow` or `lint` gate.
+- The Kani and C checks read source text. They close the bypasses found so far (each has a test in `crates/open-pdd/tests/kani.rs` or `tests/c.rs`), but they do not prove that a harness explores every state a requirement covers. A harness that starts from one fixed state proves the requirement only for that state: label such requirements `tested` unless the harness is symbolic over the whole state.

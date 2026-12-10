@@ -1,6 +1,6 @@
 # open-pdd
 
-An open source toolkit for proof-driven development: coding agents write Rust, and the important logic is formally verified with [Verus](https://github.com/verus-lang/verus) (Aeneas + Lean as an optional back end). The first target domain is DO-278A ground software.
+An open source toolkit for proof-driven development: coding agents write Rust, and the important logic is formally verified with [Verus](https://github.com/verus-lang/verus) (Aeneas + Lean as an optional back end). Each project chooses a standards profile at start (`open-pdd init --profile`): `generic` by default, or `do-278a` for CNS/ATM ground software. See [docs/cli.md](docs/cli.md).
 
 Status: early. See [docs/research.md](docs/research.md), [docs/verifier-choice.md](docs/verifier-choice.md), [docs/architecture.md](docs/architecture.md) and [docs/workflow.md](docs/workflow.md).
 

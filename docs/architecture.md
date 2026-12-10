@@ -4,6 +4,8 @@ Status: draft, 8 December 2026 (NZDT). Builds on [research.md](research.md) and 
 
 **Read this first.** Every statement here about DO-278A, DO-330 or DO-333 is our reading of secondary sources (tool-vendor notes, articles and summaries), not of the standards themselves. Items marked **[verify]** must be checked against the standards text by someone competent in software assurance before they inform a plan for software aspects of approval. open-pdd produces drafts and evidence; it does not make anything approvable on its own. Approval is a decision for the applicant's approval authority, and any use of this design in safety work must be reviewed and approved under the applicant's own safety processes.
 
+**Profiles.** This document describes the `do-278a` standards profile. open-pdd itself is not tied to one standard: each project chooses its profile at start (`open-pdd init --profile`, or `profile` in `open-pdd.toml`), and the default is `generic`. See docs/cli.md section 3.
+
 ## 1. Summary
 
 The workflow Taylor described is the right shape, and it maps well onto DO-278A plus the DO-333 formal methods supplement. As written, though, five steps would not get credit, and this design changes them:
