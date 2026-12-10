@@ -126,7 +126,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Read the pinned Kani toolchain
-        run: grep -E '^[A-Z_]+=' toolchain/kani.env >> "$GITHUB_ENV"
+        run: grep -E '^[A-Z][A-Z0-9_]*=' toolchain/kani.env >> "$GITHUB_ENV"
 
       - name: Install pinned Kani (bundle checked against its SHA-256)
         run: |
@@ -204,7 +204,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Read the pinned C tools
-        run: grep -E '^[A-Z_]+=' toolchain/c-tools.env >> "$GITHUB_ENV"
+        run: grep -E '^[A-Z][A-Z0-9_]*=' toolchain/c-tools.env >> "$GITHUB_ENV"
 
       - name: Cache the opam root
         uses: actions/cache@v4
