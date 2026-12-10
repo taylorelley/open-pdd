@@ -10,7 +10,7 @@ Assurance level (illustrative): AL3. This is an example only; no safety assessme
 
 ## 2. Requirements
 
-Each requirement has an ID and an evidence label (`proved`, `tested` or `assumed`). The spec clauses in `src/spec.rs`, the code in `src/verified.rs` and the tests cite these IDs, and the `open-pdd` gates check the links (`trace`) and generate `receipt.md`.
+Each requirement has an ID and an evidence label (`proved`, `tested` or `assumed`). The spec clauses in `src/spec.rs`, the verified code in `src/spec/verified.rs` and the tests cite these IDs, and the `open-pdd` gates check the links (`trace`) and generate `receipt.md`.
 
 ### HO-01
 Single control. Every tracked flight is controlled by exactly one sector at all times, and that sector is one of the known sectors (synthetic: 0 to 7). A flight can only start being tracked under a known sector, and an invalid state handed in from outside the verified code is refused and left unchanged.

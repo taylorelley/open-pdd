@@ -29,10 +29,17 @@
 //!    (and, for HO-08, every history). A reviewer reads these instead of
 //!    re-deriving safety from `spec_step`; the `spec_mutants` in
 //!    `mutants.json` show each lemma would reject a wrong protocol;
-//! 3. the `*_post` predicates that each public function in `verified.rs`
-//!    states as its contract, exactly as bound in `open-pdd.toml`.
+//! 3. the `*_post` predicates that each public function in `verified` (the
+//!    file `spec/verified.rs`) states as its contract, exactly as bound in
+//!    `open-pdd.toml`.
+//!
+//! The implementation lives in the child module `verified`, so that it can see
+//! the private vector inside `FlightTable` while the trusted shell and every
+//! other caller cannot.
 
 use vstd::prelude::*;
+
+pub mod verified;
 
 verus! {
 
@@ -568,13 +575,18 @@ pub proof fn lemma_history(h: Handover, es: Seq<(Event, u64)>)
 // ---------------------------------------------------------------------------
 
 /// The handover state of every tracked flight, indexed by flight number.
-///
-/// The vector is public because the `contract` gate keeps every spec function
-/// in this locked file, and a spec function here cannot read a private field
-/// of a type whose methods live in `verified.rs`. Nothing relies on hiding
-/// it: every operation refuses a flight state that is not well formed (HO-01).
+/// The vector is private: only this module and the verified implementation
+/// (its child module `verified`) can see it, so only the verified methods can
+/// change it.
 pub struct FlightTable {
-    pub flights: Vec<Handover>,
+    flights: Vec<Handover>,
+}
+
+impl FlightTable {
+    /// [HO-09] The abstract contents of the table.
+    pub closed spec fn view_flights(&self) -> Seq<Handover> {
+        self.flights@
+    }
 }
 
 /// [HO-01] [HO-09] Table invariant: no more than MAX_FLIGHTS flights, and
@@ -585,7 +597,7 @@ pub open spec fn table_inv(t: Seq<Handover>) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Contracts of the public functions in verified.rs (bound in open-pdd.toml)
+// Contracts of the public functions in `verified` (bound in open-pdd.toml)
 // ---------------------------------------------------------------------------
 
 /// Contract of `step`.

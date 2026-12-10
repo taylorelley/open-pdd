@@ -15,6 +15,9 @@
 //! Public executable functions have no `requires` clauses, so unverified
 //! callers (the shell, tests, other crates) cannot break them by passing bad
 //! values. Bad values are refused, and the refusal is specified.
+//!
+//! This module is a child of `spec` so that it can see the private vector
+//! inside `FlightTable`.
 
 use vstd::prelude::*;
 
@@ -213,7 +216,7 @@ impl FlightTable {
     /// An empty table.
     pub fn new() -> (r: Self)
         ensures
-            table_new_post(r.flights@),
+            table_new_post(r.view_flights()),
     {
         FlightTable { flights: Vec::new() }
     }
@@ -221,7 +224,7 @@ impl FlightTable {
     /// Number of flights in the table.
     pub fn len(&self) -> (r: usize)
         ensures
-            table_len_post(self.flights@, r),
+            table_len_post(self.view_flights(), r),
     {
         self.flights.len()
     }
@@ -229,7 +232,7 @@ impl FlightTable {
     /// The handover state of flight `idx`, if there is one.
     pub fn flight(&self, idx: usize) -> (r: Option<Handover>)
         ensures
-            table_flight_post(self.flights@, idx, r),
+            table_flight_post(self.view_flights(), idx, r),
     {
         if idx < self.flights.len() {
             Some(self.flights[idx])
@@ -242,7 +245,7 @@ impl FlightTable {
     /// Returns its flight number.
     pub fn add_flight(&mut self, controller: u8, now: u64) -> (r: Result<usize, Refusal>)
         ensures
-            add_flight_post(old(self).flights@, final(self).flights@, controller, now, r),
+            add_flight_post(old(self).view_flights(), final(self).view_flights(), controller, now, r),
     {
         if controller >= NUM_SECTORS {
             return Err(Refusal::UnknownSector);
@@ -258,7 +261,7 @@ impl FlightTable {
     /// Apply one event, stamped with time `now`, to flight `idx`.
     pub fn step_flight(&mut self, idx: usize, e: Event, now: u64) -> (r: Outcome)
         ensures
-            step_flight_post(old(self).flights@, final(self).flights@, idx, e, now, r),
+            step_flight_post(old(self).view_flights(), final(self).view_flights(), idx, e, now, r),
     {
         if idx >= self.flights.len() {
             return Outcome::Refused(Refusal::UnknownFlight);

@@ -1,5 +1,5 @@
 {
-  "file": "src/verified.rs",
+  "file": "src/spec/verified.rs",
   "mutants": [
     {
       "id": "M01",

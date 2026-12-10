@@ -9,8 +9,9 @@
 //! * `spec` is the locked specification: the protocol, its safety lemmas and
 //!   the contract predicates. It is reviewed, approved and locked in
 //!   `pdd.lock`.
-//! * `verified` is the proved core (Verus): implementation and proof, with
-//!   each public function's contract bound to `spec`. See `intent.md` for the
+//! * `verified` (`spec/verified.rs`, a child module of `spec`) is the proved
+//!   core (Verus): implementation and proof, with each public function's
+//!   contract bound to `spec`. See `intent.md` for the
 //!   requirements and `receipt.md` for the evidence behind each one.
 //! * `shell` is the trusted boundary: plain Rust that reads text messages and
 //!   hands typed events to the core. It is not proved; it is covered by tests
@@ -18,7 +19,8 @@
 
 pub mod shell;
 pub mod spec;
-pub mod verified;
+
+pub use spec::verified;
 
 pub use shell::{apply_message, parse_message, MessageError};
 pub use verified::{step, Event, FlightTable, Handover, Outcome, Phase, Refusal};

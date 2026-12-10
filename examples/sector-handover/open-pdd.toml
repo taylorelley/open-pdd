@@ -22,7 +22,7 @@ require_signoff = false
 [sources]
 src = "src"
 spec = ["src/spec.rs"]
-core = ["src/verified.rs"]
+core = ["src/spec/verified.rs"]
 tests = ["tests"]
 
 [lock]
@@ -72,24 +72,24 @@ ensures = ["run_events_post(h, events@, r)"]
 [[contract]]
 fn = "new"
 req = "HO-09"
-ensures = ["table_new_post(r.flights@)"]
+ensures = ["table_new_post(r.view_flights())"]
 
 [[contract]]
 fn = "len"
 req = "HO-09"
-ensures = ["table_len_post(self.flights@, r)"]
+ensures = ["table_len_post(self.view_flights(), r)"]
 
 [[contract]]
 fn = "flight"
 req = "HO-09"
-ensures = ["table_flight_post(self.flights@, idx, r)"]
+ensures = ["table_flight_post(self.view_flights(), idx, r)"]
 
 [[contract]]
 fn = "add_flight"
 req = "HO-09"
-ensures = ["add_flight_post(old(self).flights@, final(self).flights@, controller, now, r)"]
+ensures = ["add_flight_post(old(self).view_flights(), final(self).view_flights(), controller, now, r)"]
 
 [[contract]]
 fn = "step_flight"
 req = "HO-09"
-ensures = ["step_flight_post(old(self).flights@, final(self).flights@, idx, e, now, r)"]
+ensures = ["step_flight_post(old(self).view_flights(), final(self).view_flights(), idx, e, now, r)"]
