@@ -13,47 +13,286 @@ use regex::Regex;
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// Kani and Rust constructs that add unchecked assumptions or weaken the
-/// proof obligation.
+/// Kani and Rust constructs that add unchecked assumptions, weaken the
+/// proof obligation, or let the proved code differ from the shipped code.
 pub const ESCAPE_HATCHES: &[&str] = &[
-    r"kani\s*::\s*assume",
+    // kani::assume, a bare assume() through `use kani::*`, an import
+    // renaming it, core::intrinsics::assume.
+    r"\bassume\b",
+    r"\bassert_unchecked\b",
+    // any_where(pred) is any() constrained by an assumption.
+    r"\bany_where\b",
     r"kani\s*::\s*unwind",
     r"kani\s*::\s*sky",
     r"kani\s*::\s*stub",
+    // Inverts a harness: it passes only if the checks fail.
+    r"\bshould_panic\b",
+    // Code that differs under Kani: cfg!(kani), #[cfg(kani)],
+    // #[cfg(not(kani))], cfg_attr(kani, ...). The plain #[cfg(kani)]
+    // wrapper on a harness module is exempt (see escape_exempt).
+    r"\bcfg(?:_attr)?\s*!?\s*\(.*?\bkani\b[^)]*\)?",
+    // Shadowing assert! turns every harness check into a no-op.
+    r"macro_rules\s*!\s*(?:assert|assert_eq|assert_ne)\b",
+    r"\bas\s+(?:assert|assert_eq|assert_ne)\b",
     r"\bunreachable_unchecked\b",
     r"\bunsafe\b",
 ];
 
-/// A proof harness for a core function: any function carrying the doc line
-/// `Harness: <name>` and a `#[kani::proof]` attribute. The bound clauses of
-/// `<name>` must appear as `assert!` arguments inside it.
-fn harness_re(name: &str) -> Regex {
-    Regex::new(&format!(r"Harness:\s*{name}\b")).unwrap()
+fn cfg_kani_mod_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^\s*#\s*\[\s*cfg\s*\(\s*kani\s*\)\s*\]\s*((pub(\s*\([^)]*\))?\s+)?mod\s+\w+.*)?$",
+        )
+        .unwrap()
+    })
+}
+
+fn mod_item_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^\s*(pub(\s*\([^)]*\))?\s+)?mod\s+\w+").unwrap())
+}
+
+/// The doc tag that binds a harness to a core function, e.g.
+/// `/// Harness: write`. The word boundary keeps `Harness: read` from
+/// matching `Harness: read_all`.
+fn harness_tag_re(name: &str) -> Regex {
+    Regex::new(&format!(r"Harness:\s*{}\b", regex::escape(name))).unwrap()
+}
+
+fn fn_item_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\bfn\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)").unwrap())
+}
+
+fn proof_attr_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"#\s*\[\s*kani\s*::\s*proof\s*\]").unwrap())
+}
+
+/// Attributes that can stop a harness from being compiled or run by
+/// `cargo kani`.
+fn hiding_attr_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"#\s*!?\s*\[\s*(cfg|cfg_attr|test|ignore)\b[^\]]*\]?").unwrap())
+}
+
+/// Statements that end a harness before the checks after them run.
+fn early_exit_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\breturn\b|process\s*::\s*exit\b|\babort\s*\(").unwrap())
 }
 
 fn assert_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"assert!\s*\(").unwrap())
+    RE.get_or_init(|| Regex::new(r"\bassert\s*!\s*\(").unwrap())
 }
 
-/// The argument text of each `assert!(...)` in `code`. Attributes and
-/// string literals are masked first (offsets are preserved) so brackets
-/// and text inside them cannot confuse the paren matching.
-fn assert_args(code: &str) -> Vec<String> {
+/// What one harness contributes to the bound contract.
+#[derive(Default)]
+struct Harness {
+    /// Clauses asserted unconditionally (top-level statements).
+    asserts: Vec<String>,
+    warnings: Vec<String>,
+    errors: Vec<String>,
+}
+
+/// Read the harness whose tag ends at byte `tag_end` of `s`, for core
+/// function `target`.
+fn read_harness(s: &crate::project::SourceFile, tag_end: usize, target: &str) -> Harness {
+    let mut out = Harness::default();
+    let code = &s.code;
     let masked = rust::mask_attrs_and_literals(code);
+    let at = |off: usize| format!("{}:{}", s.rel, rust::line_of(code, off));
+    let Some(m) = fn_item_re().captures(&masked[tag_end..]) else {
+        out.errors.push(format!(
+            "{target}: the 'Harness: {target}' tag at {} is not followed by a function",
+            at(tag_end)
+        ));
+        return out;
+    };
+    let fn_start = tag_end + m.get(0).unwrap().start();
+    let harness_name = m[1].to_string();
+    // Between the tag and the fn there may be only attributes and
+    // modifiers, not another item.
+    if masked[tag_end..fn_start].contains([';', '{', '}']) {
+        out.errors.push(format!(
+            "{target}: the 'Harness: {target}' tag at {} is not directly above a function",
+            at(tag_end)
+        ));
+        return out;
+    }
+    let attrs = &code[tag_end..fn_start];
+    if !proof_attr_re().is_match(attrs) {
+        out.errors.push(format!(
+            "{target}: harness '{harness_name}' at {} is not marked #[kani::proof], so `cargo kani` never runs it",
+            at(fn_start)
+        ));
+    }
+    if let Some(a) = hiding_attr_re().find(attrs) {
+        out.errors.push(format!(
+            "{target}: harness '{harness_name}' at {} carries '{}', which can stop `cargo kani` from running it",
+            at(fn_start),
+            a.as_str().trim()
+        ));
+    }
+    // The body: the first '{' after the parameter list, to its match.
     let b = masked.as_bytes();
-    let mut out = Vec::new();
-    for m in assert_re().captures_iter(&masked) {
-        // The match ends at the '(' that opens the argument list.
-        let open = m.get(0).unwrap().end() - 1;
-        debug_assert_eq!(b[open], b'(');
-        let Some(close) = matching_paren(b, open) else {
+    let after_name = fn_start + m.get(0).unwrap().len();
+    let Some(open_paren) = masked[after_name..].find('(').map(|i| after_name + i) else {
+        out.errors
+            .push(format!("{target}: cannot read harness '{harness_name}'"));
+        return out;
+    };
+    let Some(close_paren) = matching_paren(b, open_paren) else {
+        out.errors
+            .push(format!("{target}: cannot read harness '{harness_name}'"));
+        return out;
+    };
+    let Some(open) = masked[close_paren..].find('{').map(|i| close_paren + i) else {
+        out.errors
+            .push(format!("{target}: harness '{harness_name}' has no body"));
+        return out;
+    };
+    let Some(close) = matching_paren(b, open) else {
+        out.errors
+            .push(format!("{target}: cannot read harness '{harness_name}'"));
+        return out;
+    };
+    let body_masked = &masked[open + 1..close];
+    let body_code = &code[open + 1..close];
+
+    if let Some(e) = early_exit_re().find(body_masked) {
+        out.errors.push(format!(
+            "{target}: harness '{harness_name}' uses '{}' at {}, so checks after it may never run",
+            e.as_str().trim(),
+            at(open + 1 + e.start())
+        ));
+    }
+    if let Some(a) = Regex::new(r"#\s*!?\s*\[").unwrap().find(body_code) {
+        out.errors.push(format!(
+            "{target}: harness '{harness_name}' has an attribute inside its body at {}; an attribute can remove a statement from the build",
+            at(open + 1 + a.start())
+        ));
+    }
+    let call = Regex::new(&format!(r"\b{}\s*\(", regex::escape(target))).unwrap();
+    if !call.is_match(body_masked) {
+        out.errors.push(format!(
+            "{target}: harness '{harness_name}' at {} never calls '{target}', so it proves nothing about it",
+            at(fn_start)
+        ));
+    }
+
+    // Only asserts that are top-level statements of the body count: an
+    // assert inside a block (if, match, loop, closure) may never run.
+    let bb = body_masked.as_bytes();
+    for am in assert_re().find_iter(body_masked) {
+        let open_arg = am.end() - 1;
+        let Some(close_arg) = matching_paren(bb, open_arg) else {
             continue;
         };
-        // Masking preserves offsets, so these slice the original text.
-        out.push(code[open + 1..close].trim().to_string());
+        let clause = body_code[open_arg + 1..close_arg].trim().to_string();
+        let depth = depth_at(bb, am.start());
+        let prev = body_masked[..am.start()]
+            .trim_end()
+            .chars()
+            .last()
+            .unwrap_or('{');
+        if depth == 0 && matches!(prev, ';' | '{' | '}') {
+            out.asserts.push(clause);
+        } else {
+            out.warnings.push(format!(
+                "{target}: assert!({clause}) at {} is not a top-level statement of harness '{harness_name}', so Kani may never reach it; it does not count toward the bound contract",
+                at(open + 1 + am.start())
+            ));
+        }
     }
     out
+}
+
+/// Bracket depth at byte `pos` of `b`, counting from 0 at the start.
+fn depth_at(b: &[u8], pos: usize) -> i32 {
+    let mut d = 0;
+    for &c in &b[..pos] {
+        match c {
+            b'(' | b'[' | b'{' => d += 1,
+            b')' | b']' | b'}' => d -= 1,
+            _ => {}
+        }
+    }
+    d
+}
+
+/// Problems with the file a harness lives in: `cargo kani` must compile
+/// it, and nothing in it may hide a harness behind a cfg.
+fn harness_file_errors(
+    s: &crate::project::SourceFile,
+    sources: &[crate::project::SourceFile],
+    target: &str,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    // Any cfg other than the plain #[cfg(kani)] wrapper can hide the
+    // harness (or the module holding it) from `cargo kani`.
+    for (n, line) in s.code.lines().enumerate() {
+        for a in hiding_attr_re().find_iter(line) {
+            if cfg_kani_mod_re().is_match(a.as_str())
+                || a.as_str().replace(' ', "") == "#[cfg(kani)]"
+            {
+                continue;
+            }
+            errors.push(format!(
+                "{target}: {}:{} has '{}' in a harness file; only the plain #[cfg(kani)] wrapper is allowed, so no harness can be hidden from `cargo kani`",
+                s.rel,
+                n + 1,
+                a.as_str().trim()
+            ));
+        }
+    }
+    // The file must be part of the crate: the crate root, or a module
+    // that some source declares with `mod <name>;`.
+    let path = std::path::Path::new(&s.rel);
+    let stem = path.file_stem().and_then(|x| x.to_str()).unwrap_or("");
+    let module = if stem == "mod" {
+        path.parent()
+            .and_then(|p| p.file_name())
+            .and_then(|x| x.to_str())
+            .unwrap_or("")
+    } else {
+        stem
+    };
+    if !matches!(module, "lib" | "main") {
+        let decl = Regex::new(&format!(r"\bmod\s+(?:r#)?{}\s*;", regex::escape(module))).unwrap();
+        let mut declared = false;
+        for o in sources {
+            let masked = rust::mask_attrs_and_literals(&o.code);
+            for d in decl.find_iter(&masked) {
+                declared = true;
+                // Attributes on the declaration: only #[cfg(kani)] is allowed.
+                let from = masked[..d.start()]
+                    .rfind([';', '{', '}'])
+                    .map(|p| p + 1)
+                    .unwrap_or(0);
+                let attrs = &o.code[from..d.start()];
+                for a in hiding_attr_re().find_iter(attrs) {
+                    if a.as_str().replace(' ', "") != "#[cfg(kani)]" {
+                        errors.push(format!(
+                            "{target}: the module declaration for {} in {} carries '{}', which can stop `cargo kani` from compiling it",
+                            s.rel,
+                            o.rel,
+                            a.as_str().trim()
+                        ));
+                    }
+                }
+            }
+        }
+        if !declared {
+            errors.push(format!(
+                "{target}: {} holds a harness but no source declares `mod {module};`, so `cargo kani` never compiles it",
+                s.rel
+            ));
+        }
+    }
+    errors
 }
 
 /// Index of the paren matching the one at `open`.
@@ -121,45 +360,66 @@ impl Backend for Kani {
     }
     fn contract_clauses(&self, h: &FnHeader, ctx: ContractContext) -> ContractClauses {
         // Kani functions carry no header clauses: the bound contract is the
-        // set of assert! arguments in the function's proof harness. All
+        // set of assert! arguments in the function's proof harnesses. All
         // bound clauses go in `ensures`; a non-empty `requires` binding is
         // rejected by the gate's comparison (actual requires is empty).
-        let re = harness_re(&h.name);
-        let mut asserts = Vec::new();
-        let mut found = false;
-        for s in ctx.sources.iter().chain(ctx.tests.iter()) {
-            if !re.is_match(&s.text) {
-                continue;
+        //
+        // A harness counts only if `cargo kani` runs it and the asserts
+        // run in it: it lives in a compiled source under src (not tests/),
+        // carries #[kani::proof], is not hidden by a cfg, calls the bound
+        // function, does not return early, and asserts each bound clause
+        // as a top-level statement.
+        let tag = harness_tag_re(&h.name);
+        let mut c = ContractClauses {
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            warnings: Vec::new(),
+            errors: Vec::new(),
+        };
+        for t in ctx.tests {
+            if tag.is_match(&t.text) {
+                c.errors.push(format!(
+                    "{}: 'Harness: {}' in {} is under the tests directory, which `cargo kani` does not run; put proof harnesses under src",
+                    h.name, h.name, t.rel
+                ));
             }
-            // The harness body: from the doc tag to the end of the function.
-            let Some(idx) = s.text.find(harness_tag(&h.name).as_str()) else {
-                continue;
-            };
-            found = true;
-            let body = &s.text[idx..];
-            // The first fn header in the body is the harness itself; cut
-            // at the next one so one harness cannot collect another's
-            // asserts.
-            let headers = rust::fn_headers(body);
-            let cut = headers
-                .get(1)
-                .map(|f| f.line)
-                .unwrap_or(body.lines().count());
-            let body = body.lines().take(cut).collect::<Vec<_>>().join("\n");
-            asserts.extend(assert_args(&body));
         }
-        let mut warnings = Vec::new();
+        let mut found = false;
+        for s in ctx.sources {
+            let mut in_file = false;
+            for m in tag.find_iter(&s.text) {
+                found = true;
+                in_file = true;
+                let hv = read_harness(s, m.end(), &h.name);
+                c.ensures.extend(hv.asserts);
+                c.warnings.extend(hv.warnings);
+                c.errors.extend(hv.errors);
+            }
+            if in_file {
+                c.errors
+                    .extend(harness_file_errors(s, ctx.sources, &h.name));
+            }
+        }
         if !found {
-            warnings.push(format!(
-                "{}: no proof harness found; add a function whose doc line is 'Harness: {}' with #[kani::proof], asserting the bound clauses",
+            c.errors.push(format!(
+                "{}: no proof harness found; add a function under src whose doc line is 'Harness: {}' with #[kani::proof], asserting the bound clauses",
                 h.name, h.name
             ));
         }
-        ContractClauses {
-            requires: Vec::new(),
-            ensures: asserts,
-            warnings,
-        }
+        c
+    }
+
+    fn escape_exempt(&self, line: &str, next: &str) -> bool {
+        // The plain #[cfg(kani)] wrapper on a module of harnesses: it can
+        // only add proof code, not change what the shipped build runs.
+        let Some(c) = cfg_kani_mod_re().captures(line) else {
+            return false;
+        };
+        c.get(1).is_some() || mod_item_re().is_match(next)
+    }
+
+    fn proved_meaning(&self) -> String {
+        "Kani checks the bound clauses in proof harnesses, for every input the harness allows, within its bounds".into()
     }
 
     fn default_verify_command(&self, _l: &crate::config::Loaded, _files: &[String]) -> Vec<String> {
@@ -177,10 +437,7 @@ impl Backend for Kani {
             let counts = summary_counts(output).unwrap_or((1, 0));
             (
                 vec![counts],
-                format!(
-                    "verification successful ({} checks)",
-                    counts.0 + counts.1
-                ),
+                format!("verification successful ({} checks)", counts.0 + counts.1),
             )
         } else if failed {
             let counts = summary_counts(output).unwrap_or((0, 1));
@@ -237,13 +494,8 @@ impl Backend for Kani {
         (!lines.is_empty()).then(|| lines.join(", "))
     }
     fn install_hint(&self) -> String {
-        "Install the pinned Kani with scripts/install-tools.sh and put cargo-kani on PATH.".into()
+        "Install the Kani release pinned in toolchain/kani.env (see the kani job in .github/workflows/verify.yml) and put cargo-kani on PATH.".into()
     }
-}
-
-/// The doc tag text that identifies a harness, e.g. "Harness: rb_write".
-fn harness_tag(name: &str) -> String {
-    format!("Harness: {name}")
 }
 
 #[cfg(test)]
@@ -310,6 +562,22 @@ mod tests {
         assert!(Kani.parse_verify(out).results.is_empty());
     }
 
+    fn target(name: &str) -> FnHeader {
+        crate::rust::fn_headers(&format!("pub fn {name}(x: u8) -> u8 {{ x }}"))
+            .into_iter()
+            .next()
+            .unwrap()
+    }
+
+    fn clauses_from(rel: &str, text: &str, name: &str) -> ContractClauses {
+        let s = source(rel, text);
+        let ctx = ContractContext {
+            sources: std::slice::from_ref(&s),
+            tests: &[],
+        };
+        Kani.contract_clauses(&target(name), ctx)
+    }
+
     #[test]
     fn contract_clauses_come_from_the_harness() {
         let harness = r#"
@@ -321,40 +589,38 @@ fn proof_add_one() {
     assert!(add_one_bounded(x));
 }
 "#;
-        let s = source("tests/harness.rs", harness);
-        let ctx = ContractContext {
-            sources: &[],
-            tests: &[s],
-        };
-        let h = crate::rust::fn_headers(harness)
-            .into_iter()
-            .find(|f| f.name == "proof_add_one")
-            .unwrap();
-        let mut target = h.clone();
-        target.name = "add_one".into();
-        let clauses = Kani.contract_clauses(&target, ctx);
+        let clauses = clauses_from("src/lib.rs", harness, "add_one");
         assert_eq!(clauses.requires, Vec::<String>::new());
         assert_eq!(
             clauses.ensures,
             vec!["add_one_post(x, add_one(x))", "add_one_bounded(x)"]
         );
         assert!(clauses.warnings.is_empty(), "{:?}", clauses.warnings);
+        assert!(clauses.errors.is_empty(), "{:?}", clauses.errors);
     }
 
     #[test]
-    fn missing_harness_is_a_warning() {
-        let s = source("tests/harness.rs", "// nothing here\n");
+    fn missing_harness_is_an_error() {
+        let clauses = clauses_from("src/lib.rs", "// nothing here\n", "add_one");
+        assert_eq!(clauses.errors.len(), 1, "{:?}", clauses.errors);
+        assert!(clauses.errors[0].contains("Harness: add_one"));
+    }
+
+    #[test]
+    fn a_harness_under_tests_does_not_count() {
+        let harness = "/// Harness: add_one\n#[kani::proof]\nfn p() { assert!(q(add_one(1))); }\n";
+        let t = source("tests/h.rs", harness);
         let ctx = ContractContext {
             sources: &[],
-            tests: &[s],
+            tests: std::slice::from_ref(&t),
         };
-        let h = crate::rust::fn_headers("pub fn add_one(x: u8) -> u8 { x }")
-            .into_iter()
-            .next()
-            .unwrap();
-        let clauses = Kani.contract_clauses(&h, ctx);
-        assert_eq!(clauses.warnings.len(), 1);
-        assert!(clauses.warnings[0].contains("Harness: add_one"));
+        let clauses = Kani.contract_clauses(&target("add_one"), ctx);
+        assert!(clauses.ensures.is_empty());
+        assert!(
+            clauses.errors.iter().any(|e| e.contains("does not run")),
+            "{:?}",
+            clauses.errors
+        );
     }
 
     #[test]
@@ -363,27 +629,76 @@ fn proof_add_one() {
 /// Harness: first
 #[kani::proof]
 fn proof_first() {
-    assert!(p(x));
+    assert!(p(first(x)));
 }
 
 /// Harness: second
 #[kani::proof]
 fn proof_second() {
-    assert!(q(x));
+    assert!(q(second(x)));
 }
 "#;
-        let s = source("tests/harness.rs", two);
-        let ctx = ContractContext {
-            sources: &[],
-            tests: &[s],
-        };
-        let h = crate::rust::fn_headers(two)
-            .into_iter()
-            .find(|f| f.name == "proof_first")
-            .unwrap();
-        let mut target = h;
-        target.name = "first".into();
-        let clauses = Kani.contract_clauses(&target, ctx);
-        assert_eq!(clauses.ensures, vec!["p(x)"]);
+        let clauses = clauses_from("src/lib.rs", two, "first");
+        assert_eq!(clauses.ensures, vec!["p(first(x))"]);
+    }
+
+    #[test]
+    fn a_tag_for_a_longer_name_is_not_this_function_s_harness() {
+        // `Harness: read_all` must not be read as `Harness: read`.
+        let text = r#"
+/// Harness: read_all
+#[kani::proof]
+fn proof_read_all() {
+    assert!(all(read_all()));
+}
+
+/// Harness: read
+#[kani::proof]
+fn proof_read() {
+    assert!(one(read()));
+}
+"#;
+        let clauses = clauses_from("src/lib.rs", text, "read");
+        assert_eq!(clauses.ensures, vec!["one(read())"]);
+        assert!(clauses.errors.is_empty(), "{:?}", clauses.errors);
+    }
+
+    #[test]
+    fn nested_asserts_do_not_count() {
+        let text = r#"
+/// Harness: f
+#[kani::proof]
+fn proof_f() {
+    let x = f(1);
+    if x > 0 { assert!(p(x)); }
+    match x { _ => assert!(q(x)) }
+    let c = || assert!(r(x));
+    assert!(s(x));
+}
+"#;
+        let clauses = clauses_from("src/lib.rs", text, "f");
+        assert_eq!(clauses.ensures, vec!["s(x)"]);
+        assert_eq!(clauses.warnings.len(), 3, "{:?}", clauses.warnings);
+    }
+
+    #[test]
+    fn a_harness_file_outside_the_module_tree_is_rejected() {
+        let text = "/// Harness: f\n#[kani::proof]\nfn proof_f() { assert!(p(f(1))); }\n";
+        let clauses = clauses_from("src/orphan.rs", text, "f");
+        assert!(
+            clauses.errors.iter().any(|e| e.contains("mod orphan;")),
+            "{:?}",
+            clauses.errors
+        );
+    }
+
+    #[test]
+    fn the_cfg_kani_module_wrapper_is_exempt_and_nothing_else() {
+        assert!(Kani.escape_exempt("#[cfg(kani)]", "mod verification {"));
+        assert!(Kani.escape_exempt("#[cfg(kani)] mod verification {", ""));
+        assert!(Kani.escape_exempt("#[cfg(kani)]", "pub(crate) mod proofs;"));
+        assert!(!Kani.escape_exempt("#[cfg(kani)]", "fn count() -> usize {"));
+        assert!(!Kani.escape_exempt("#[cfg(not(kani))]", "mod verification {"));
+        assert!(!Kani.escape_exempt("if cfg!(kani) { 1 } else { 2 }", ""));
     }
 }

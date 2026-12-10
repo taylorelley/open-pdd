@@ -15,7 +15,22 @@ pub fn run(p: &Project) -> GateResult {
     let patterns = p.backend.escape_patterns();
     let escape_re =
         regex::Regex::new(&patterns.join("|")).expect("backend escape patterns must compile");
+    let role_re = |role: Role| {
+        let extra = p.backend.role_escape_patterns(role);
+        (!extra.is_empty()).then(|| {
+            regex::Regex::new(&extra.join("|")).expect("backend escape patterns must compile")
+        })
+    };
+    let role_res = [
+        (Role::Spec, role_re(Role::Spec)),
+        (Role::Core, role_re(Role::Core)),
+        (Role::Other, role_re(Role::Other)),
+    ];
     for s in &p.sources {
+        let extra_re = role_res
+            .iter()
+            .find(|(r, _)| *r == s.role)
+            .and_then(|(_, re)| re.as_ref());
         if !s.verified {
             if matches!(s.role, Role::Spec | Role::Core) {
                 f.error(s.rel.as_str(), p.backend.unverified_source_message());
@@ -30,10 +45,22 @@ pub fn run(p: &Project) -> GateResult {
             continue;
         }
         let lines: Vec<&str> = s.text.lines().collect();
-        for (n, code) in s.code.lines().enumerate() {
-            let Some(m) = escape_re.find(code) else {
+        let code_lines: Vec<&str> = s.code.lines().collect();
+        for (n, code) in code_lines.iter().enumerate() {
+            let Some(m) = escape_re
+                .find(code)
+                .or_else(|| extra_re.and_then(|re| re.find(code)))
+            else {
                 continue;
             };
+            let next = code_lines[n + 1..]
+                .iter()
+                .find(|l| !l.trim().is_empty())
+                .copied()
+                .unwrap_or("");
+            if p.backend.escape_exempt(code, next) {
+                continue;
+            }
             hatches += 1;
             let here = lines.get(n).copied().unwrap_or("");
             let prev = if n > 0 {

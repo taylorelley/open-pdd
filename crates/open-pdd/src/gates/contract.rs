@@ -127,6 +127,17 @@ pub fn run(p: &Project) -> GateResult {
                 format!("more than one contract binding for {}", c.func),
             );
         }
+        if !p.backend.checks_contract_clauses() && !(c.requires.is_empty() && c.ensures.is_empty())
+        {
+            f.error(
+                conf.as_str(),
+                format!(
+                    "{}: binds requires/ensures clauses, but {} does not check them; select a prover that does (for C, prover = \"frama-c\")",
+                    c.func,
+                    p.backend.display_name()
+                ),
+            );
+        }
         for clause in c.requires.iter().chain(&c.ensures) {
             if !p.backend.clause_must_be_spec_call() {
                 break;
@@ -190,6 +201,9 @@ pub fn run(p: &Project) -> GateResult {
             );
             for w in clauses.warnings {
                 f.warn(loc.as_str(), w);
+            }
+            for e in clauses.errors {
+                f.error(loc.as_str(), e);
             }
         }
     }

@@ -5,8 +5,14 @@
 //!
 //! - Every C source file under `[sources] src` is verified (there is no
 //!   macro boundary like `verus!`).
-//! - Escape hatches are conservative: inline assembly, which puts code
-//!   outside the model. There is no ACSL `admit` in Frama-C 33.
+//! - Escape hatches: inline assembly (code outside the model), ACSL
+//!   `axiom` and `admit` (unproved assumptions), CBMC's `__CPROVER_*` built-ins (such as `__CPROVER_assume`)
+//!   and any `__FRAMAC__`/`__CPROVER` conditional (the prover and the
+//!   compiler would see different code). Outside the locked spec files,
+//!   every preprocessor directive except a plain local `#include` is an
+//!   escape hatch too: contracts are compared as text, so a `#define` in
+//!   core code could rewrite a bound clause (for example
+//!   `#define rb_invariant(r) 1`) without changing its text.
 //! - Spec definitions are ACSL `predicate`/`logic` functions in the locked
 //!   spec files; contract targets are non-static function definitions.
 //! - Contract clauses come from the ACSL contract block above each
@@ -18,7 +24,27 @@ use crate::rust::{FnHeader, FnKind};
 
 /// C escape hatches: constructs that put code outside the verification
 /// model. Deliberately conservative; extend through a reviewed change.
-pub const ESCAPE_PATTERNS: &[&str] = &[r"\b__asm__\b", r"\basm\b", r"\b__asm\b"];
+pub const ESCAPE_PATTERNS: &[&str] = &[
+    r"\b__asm__\b",
+    r"\basm\b",
+    r"\b__asm\b",
+    // ACSL assumptions the prover never checks.
+    r"\baxiom\b",
+    r"\badmit\b",
+    // CBMC assumptions and prover-only code paths.
+    r"\b__CPROVER\w*",
+    r"\b__FRAMAC__\b",
+];
+
+/// Preprocessor directives, escape hatches in every file that is not a
+/// locked spec file. A plain `#include "name.h"` or `#include <name.h>`
+/// is allowed; an include that reaches outside the source directory is
+/// not.
+pub const NON_SPEC_PATTERNS: &[&str] = &[
+    r"^\s*#\s*(define|undef|if|ifdef|ifndef|elif|else|endif|pragma|line)\b",
+    r#"^\s*#\s*include\s*["<][^">]*(\.\.|/)"#,
+    r"^\s*#\s*include\s*[^\s\x22<]",
+];
 
 /// The parts of [`Backend`](super::Backend) that both C backends share.
 pub struct CCommon;
@@ -43,6 +69,7 @@ impl CCommon {
             requires: h.clauses("requires"),
             ensures: h.clauses("ensures"),
             warnings,
+            errors: Vec::new(),
         }
     }
 
@@ -80,6 +107,13 @@ impl CCommon {
 
 pub fn escape_patterns() -> &'static [&'static str] {
     ESCAPE_PATTERNS
+}
+
+pub fn role_escape_patterns(role: crate::project::Role) -> &'static [&'static str] {
+    match role {
+        crate::project::Role::Spec => &[],
+        _ => NON_SPEC_PATTERNS,
+    }
 }
 
 pub fn verified_source() -> bool {

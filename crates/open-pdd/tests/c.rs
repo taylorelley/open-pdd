@@ -83,9 +83,7 @@ fn an_unregistered_escape_hatch_fails_the_gate() {
     let mut text = std::fs::read_to_string(&src).unwrap();
     // Inline asm is outside the verification model: unregistered, it
     // must fail the escape-hatch gate.
-    text.push_str(
-        "\nvoid asm_hook(void) { __asm__ volatile (\"nop\"); }\n",
-    );
+    text.push_str("\nvoid asm_hook(void) { __asm__ volatile (\"nop\"); }\n");
     std::fs::write(&src, text).unwrap();
     let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
     assert_ne!(code, 0, "{out}");
@@ -101,4 +99,73 @@ fn editing_a_locked_spec_fails_spec_lock() {
     std::fs::write(&spec, text).unwrap();
     let (code, out) = check(&dir, &["check", "--gate", "spec-lock"]);
     assert_ne!(code, 0, "{out}");
+}
+
+// ---------------------------------------------------------------------
+// Bypasses found in review. Each test plants one way to pass the static
+// gates without the proof they claim, and expects a gate to fail.
+// ---------------------------------------------------------------------
+
+fn append(dir: &Path, rel: &str, text: &str) {
+    let p = dir.join(rel);
+    let mut t = std::fs::read_to_string(&p).unwrap();
+    t = format!("{text}\n{t}");
+    std::fs::write(&p, t).unwrap();
+}
+
+#[test]
+fn a_macro_redefining_a_spec_predicate_is_an_escape_hatch() {
+    // The reproduced bypass: the bound clause text still reads
+    // rb_invariant(r), but the preprocessor makes it 1.
+    let dir = fixture();
+    append(&dir, "src/rb.c", "#define rb_invariant(r) 1");
+    let (code, out) = check(&dir, &["check"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("#define"), "{out}");
+}
+
+#[test]
+fn framac_conditional_code_is_an_escape_hatch() {
+    let dir = fixture();
+    append(&dir, "src/rb.c", "#ifdef __FRAMAC__\n#endif");
+    let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
+    assert_ne!(code, 0, "{out}");
+}
+
+#[test]
+fn an_acsl_axiom_is_an_escape_hatch() {
+    let dir = fixture();
+    append(
+        &dir,
+        "src/rb.c",
+        "/*@ axiomatic Cheat { axiom everything_fits: \\forall rb_t *r; r->count <= RB_CAP; } */",
+    );
+    let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("axiom"), "{out}");
+}
+
+#[test]
+fn a_cbmc_assumption_is_an_escape_hatch() {
+    let dir = fixture();
+    append(
+        &dir,
+        "src/rb.c",
+        "void cheat(size_t n) { __CPROVER_assume(n < 4); }",
+    );
+    let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
+    assert_ne!(code, 0, "{out}");
+}
+
+#[test]
+fn the_cbmc_prover_cannot_claim_acsl_contracts() {
+    // CBMC does not check ACSL requires/ensures, so binding them under
+    // prover = "cbmc" would pass the contract gate for unchecked clauses.
+    let dir = fixture();
+    let p = dir.join("open-pdd.toml");
+    let t = std::fs::read_to_string(&p).unwrap();
+    std::fs::write(&p, t.replace("prover = \"frama-c\"", "prover = \"cbmc\"")).unwrap();
+    let (code, out) = check(&dir, &["check", "--gate", "contract"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("CBMC does not check"), "{out}");
 }

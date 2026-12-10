@@ -223,7 +223,7 @@ pub fn c_definitions(code: &str) -> Vec<CFound> {
                             kind: FnKind::Exec,
                             sections,
                         },
-                        });
+                    });
                     pending.clear();
                     i = k;
                     continue;

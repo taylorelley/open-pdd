@@ -84,7 +84,12 @@ impl Backend for Verus {
             requires: h.clauses("requires"),
             ensures,
             warnings,
+            errors: Vec::new(),
         }
+    }
+
+    fn proved_meaning(&self) -> String {
+        "Verus checks the bound contract or cited spec for every input".into()
     }
 
     fn default_verify_command(&self, l: &crate::config::Loaded, _files: &[String]) -> Vec<String> {

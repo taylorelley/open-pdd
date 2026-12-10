@@ -54,6 +54,9 @@ pub struct ContractClauses {
     pub ensures: Vec<String>,
     /// Findings the gate should warn about (full messages).
     pub warnings: Vec<String>,
+    /// Findings that fail the gate (full messages): for example a Kani
+    /// harness that `cargo kani` would never run.
+    pub errors: Vec<String>,
 }
 
 /// What the `contract` gate can see while extracting one function's
@@ -78,6 +81,19 @@ pub trait Backend {
     // -- escape-hatch gate --
     /// Regex patterns for constructs that add unchecked assumptions.
     fn escape_patterns(&self) -> &'static [&'static str];
+    /// Further patterns that count as escape hatches only in files of the
+    /// given role. C uses this for preprocessor directives outside the
+    /// locked spec: a `#define` in core code can rewrite a bound clause.
+    fn role_escape_patterns(&self, _role: crate::project::Role) -> &'static [&'static str] {
+        &[]
+    }
+    /// Whether a matched line is a known-safe use of an escape pattern.
+    /// `line` and `next` are comment-free code lines. Kani uses this for
+    /// the plain `#[cfg(kani)]` wrapper on a harness module, which can
+    /// only add proof code, never change what the shipped build runs.
+    fn escape_exempt(&self, _line: &str, _next: &str) -> bool {
+        false
+    }
     /// Whether a source file is verified by this backend's machinery
     /// (Verus: contains a `verus!` block; Kani: any Rust source under src).
     fn verified_source(&self, code: &str) -> bool;
@@ -104,6 +120,12 @@ pub trait Backend {
     /// True for Verus and Kani; C contracts are ACSL expressions, so C
     /// backends answer false and the clauses are compared as text.
     fn clause_must_be_spec_call(&self) -> bool {
+        true
+    }
+    /// Whether this prover checks the bound requires/ensures clauses. CBMC
+    /// does not check ACSL contracts, so it answers false and the gate
+    /// rejects any bound clause rather than pass it unchecked.
+    fn checks_contract_clauses(&self) -> bool {
         true
     }
     /// Whether the gate's import/glob checks apply (they read Rust
@@ -150,6 +172,13 @@ pub trait Backend {
     fn failing_functions(&self, output: &str, text: &str, file_suffix: &str) -> Vec<String>;
 
     // -- receipt --
+    /// What "proved" means for this backend, for the receipt's legend.
+    fn proved_meaning(&self) -> String {
+        format!(
+            "{} checks the bound contract or cited spec",
+            self.display_name()
+        )
+    }
     /// Best-effort tool identification for the receipt.
     fn tool_version(&self, cwd: &Path) -> Option<String>;
     /// Help shown when the prover binary is missing.
