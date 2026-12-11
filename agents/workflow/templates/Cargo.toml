@@ -1,0 +1,18 @@
+# Inherits edition, licence, the vstd dependency and lints from the workspace.
+# The root Cargo.toml must define them first (docs/agents.md section 1).
+[package]
+name = "<package name>"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "<one line>"
+publish = false
+
+[dependencies]
+vstd.workspace = true
+
+[package.metadata.verus]
+verify = true
+
+[lints]
+workspace = true

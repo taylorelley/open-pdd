@@ -1,0 +1,27 @@
+{
+  "protected": [
+    "**/approvals.json",
+    "**/pdd.lock",
+    "pdd-agent.json",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "toolchain/**",
+    "scripts/**",
+    ".github/**",
+    "pdd/agent/**",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".claude/skills/pdd-*/**",
+    ".claude/agents/pdd-*",
+    "opencode.json",
+    "opencode.jsonc",
+    ".opencode/plugins/**",
+    ".opencode/commands/pdd-*",
+    ".opencode/agents/pdd-*"
+  ],
+  "signoff_files": [
+    "**/intent.md",
+    "**/trusted.md",
+    "**/change-requests/*.md"
+  ]
+}

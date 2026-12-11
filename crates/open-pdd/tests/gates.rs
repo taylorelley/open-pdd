@@ -978,3 +978,79 @@ fn spec_mutant_must_name_a_proof_fn() {
         "expect_fail_in names 'spec_parse_level', which is not a proof fn",
     );
 }
+
+// ---- implementation mutants: where Verus rejected them ---------------------
+
+/// A fake verifier that, when the core file holds the planted marker, reports
+/// `msg` at the line of src/verified.rs that holds `at` (after the marker).
+fn fake_core_verifier(f: &Fixture, msg: &str, at: &str) {
+    let text = f.read("src/verified.rs").replacen(
+        "pub fn parse_ssr_code",
+        "// OPEN_PDD_TEST_MUTANT\npub fn parse_ssr_code",
+        1,
+    );
+    let line = text.lines().position(|l| l.contains(at)).unwrap() + 2;
+    let script = format!(
+        "if grep -q OPEN_PDD_TEST_MUTANT examples/flight-plan-validator/src/verified.rs; then \
+         echo 'error: {msg}'; \
+         echo '   --> examples/flight-plan-validator/src/verified.rs:{line}:9'; \
+         echo 'error: aborting due to 1 previous error'; \
+         echo 'verification results:: 3 verified, 1 errors'; exit 1; fi; \
+         echo 'verification results:: 4 verified, 0 errors'"
+    );
+    f.edit(
+        "open-pdd.toml",
+        "[mutate]\nfile = \"mutants.json\"\n",
+        &format!("[mutate]\nfile = \"mutants.json\"\ncommand = [\"sh\", \"-c\", '''{script}''']\n"),
+    );
+    f.write(
+        "mutants.json",
+        r#"{"file": "src/verified.rs", "mutants": [
+  {"id": "M01", "req": "FPV-01", "what": "planted bug",
+   "from": "pub fn parse_ssr_code", "to": "// OPEN_PDD_TEST_MUTANT\npub fn parse_ssr_code"}]}"#,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn impl_mutant_caught_by_public_postcondition_has_no_warning() {
+    let f = Fixture::new();
+    fake_core_verifier(&f, "postcondition not satisfied", "pub fn parse_ssr_code");
+    let (code, out) = f.check("mutate");
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("no postcondition failure"), "{out}");
+    let list: serde_json::Value =
+        serde_json::from_str(&f.read("pdd/results/mutate-mutants.json")).unwrap();
+    assert_eq!(list[0]["status"], "caught", "{list}");
+    assert_eq!(list[0]["contract_failure"], true, "{list}");
+    assert_eq!(list[0]["failed_in"][0], "parse_ssr_code");
+    assert!(f
+        .read("pdd/results/mutate-M01-output.txt")
+        .contains("postcondition"));
+}
+
+#[cfg(unix)]
+#[test]
+fn impl_mutant_caught_only_by_private_check_is_flagged() {
+    let f = Fixture::new();
+    // An invariant failure inside a private helper, not the public contract.
+    fake_core_verifier(
+        &f,
+        "invariant not satisfied at end of loop body",
+        "fn is_octal_byte",
+    );
+    let (code, out) = f.check("mutate");
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("rejected, but Verus reported no postcondition failure")
+            && out.contains("invariant not satisfied at end of loop body (in is_octal_byte)"),
+        "{out}"
+    );
+    let list: serde_json::Value =
+        serde_json::from_str(&f.read("pdd/results/mutate-mutants.json")).unwrap();
+    assert_eq!(list[0]["status"], "caught", "{list}");
+    assert_eq!(list[0]["contract_failure"], false, "{list}");
+    assert!(f
+        .read("pdd/results/mutate-M01-output.txt")
+        .contains("invariant"));
+}

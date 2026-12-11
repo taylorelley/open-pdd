@@ -5,6 +5,7 @@ members = [
     "examples/flight-plan-validator",
     "examples/ring-buffer-kani",
     "examples/sector-handover",
+    "examples/transition-level",
 ]
 
 [workspace.package]

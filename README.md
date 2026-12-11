@@ -15,6 +15,14 @@ open-pdd --config examples/flight-plan-validator check --all    # plus Verus, te
 open-pdd --config examples/flight-plan-validator receipt
 ```
 
+## Agent commands (Claude Code, OpenCode)
+
+The workflow is packaged as nine `/pdd-*` commands that take a coding agent from your request to a receipt: intent, spec, spec check, trusted boundary, code and proof, tests, receipt, plus change requests and status. The content is written once in `agents/` and rendered into thin adapters for each agent; a guard hook and the CI gates stop agents changing approved specs or signing anything off. See [docs/agents.md](docs/agents.md), including a report of the commands building `examples/transition-level` end to end.
+
+```sh
+python3 scripts/pdd_agents.py install /path/to/your/project
+```
+
 ## Walking skeleton
 
 `examples/flight-plan-validator` runs the whole workflow in miniature on synthetic data: intent with evidence labels, a locked spec (`src/spec.rs`) with plain English beside each clause, code and proof bound to that spec, a trusted-code register with tests, a generated receipt, and a mutation check. Findings: [docs/verus-findings.md](docs/verus-findings.md).

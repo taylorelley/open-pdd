@@ -1,0 +1,21 @@
+# Minimum root Cargo.toml for a workspace that holds open-pdd crates.
+# A person sets this up once, before /pdd-intent creates the first crate: the
+# crate template (Cargo.toml in this folder) inherits these settings, and the
+# agent only adds new crates to `members`.
+
+[workspace]
+resolver = "2"
+members = []
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"   # your project's licence
+
+[workspace.dependencies]
+# Must be the vstd release that matches VERUS_RELEASE in this project's own
+# toolchain/verus.env (vstd is published per Verus release, with the release
+# date in its version). If you change the pin, change both together.
+vstd = "=<vstd version for the Verus release in toolchain/verus.env>"
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)', 'cfg(verus_keep_ghost)', 'cfg(verus_keep_ghost_body)'] }
