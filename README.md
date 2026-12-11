@@ -20,7 +20,7 @@ open-pdd is an independent project. It is not affiliated with, endorsed by or de
              for what is not proved
 ```
 
-Each requirement ends with one evidence label: **proved** (the prover checks it for every input that meets the precondition), **tested** (requirement-based tests, with the code registered in `trusted.md`) or **assumed** (a trusted-register entry with its own check and sign-off). Approved files are hashed into `pdd.lock`, and CI fails a pull request that changes them without review. See [docs/workflow.md](docs/workflow.md) for the steps and [docs/architecture.md](docs/architecture.md) for the full design.
+Each requirement ends with one evidence label: **proved** (the prover checks it for every input that meets the precondition; with Kani and CBMC, for every input the proof harness allows, within its bounds), **tested** (requirement-based tests, with the code registered in `trusted.md`) or **assumed** (a trusted-register entry with its own check and sign-off). Approved files are hashed into `pdd.lock`, and CI fails a pull request that changes them without review. See [docs/workflow.md](docs/workflow.md) for the steps and [docs/architecture.md](docs/architecture.md) for the full design.
 
 ## The `open-pdd` tool
 
@@ -59,8 +59,8 @@ All examples use synthetic data and are illustrative only. None is based on a re
 | [`flight-plan-validator`](examples/flight-plan-validator) | Rust, Verus | not set (generic) | The walking skeleton: the whole workflow in miniature. Findings: [docs/verus-findings.md](docs/verus-findings.md). |
 | [`sector-handover`](examples/sector-handover) | Rust, Verus | not set (generic) | A stateful transfer-of-control state machine. Proves one controlling sector per flight, no transfer without acceptance and safe lapse of unanswered offers, over any history of events. Spec mutants check that the safety lemmas reject a wrong protocol. |
 | [`transition-level`](examples/transition-level) | Rust, Verus | not set (generic) | Built end to end by Claude Code running the `/pdd-*` commands. Its approvals are **simulated** stand-ins, not reviews. |
-| [`ring-buffer-kani`](examples/ring-buffer-kani) | Rust, Kani | `generic` | The Kani backend. RB-001 proved; RB-002 and RB-003 tested, because no harness covers them over every buffer state. |
-| [`c-ring-buffer`](examples/c-ring-buffer) | C, Frama-C/WP and CBMC | `generic` | The C backends, run together by `verify.sh`. Same evidence split as the Kani example. |
+| [`ring-buffer-kani`](examples/ring-buffer-kani) | Rust, Kani | `generic` | The Kani backend. RB-002 and RB-003 are tested, because no harness covers them over every buffer state. RB-001 is labelled proved, but its harnesses also start from a fresh buffer and run fixed sequences, so that label overclaims too and needs a change request (open finding). |
+| [`c-ring-buffer`](examples/c-ring-buffer) | C, Frama-C/WP and CBMC | `generic` | The C backends, run together by `verify.sh`. RB-001 proved by Frama-C/WP (the buffer invariant is required and ensured by every function, so it holds for any buffer that meets it); RB-002 and RB-003 tested. |
 
 To run the Verus examples locally:
 
