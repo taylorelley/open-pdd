@@ -1,0 +1,13 @@
+{
+  "_comment": "Guard configuration for the open-pdd repository itself. This repository develops the toolkit, so its scripts, CI and agent files stay editable; the example crates' approvals, locked files and sign-offs are protected. Projects that install open-pdd get the stricter defaults in agents/adapters/pdd-agent.default.json.",
+  "protected": [
+    "**/approvals.json",
+    "**/pdd.lock",
+    "pdd-agent.json"
+  ],
+  "signoff_files": [
+    "examples/**/intent.md",
+    "examples/**/trusted.md",
+    "examples/**/change-requests/*.md"
+  ]
+}

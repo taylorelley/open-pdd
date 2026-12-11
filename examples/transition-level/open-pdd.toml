@@ -1,0 +1,68 @@
+# open-pdd gate configuration for this crate. Format: docs/cli.md section 3.
+#
+# Drafted at stage 2 with the spec, approved and locked at review R2. A change
+# needs a change request, review and a new `open-pdd lock` by the approver.
+
+[project]
+name = "Transition level calculator"
+package = "transition-level"
+workspace = "../.."
+assurance_level = "Not assigned (illustrative example, no safety assessment done)"
+
+[requirements]
+file = "intent.md"
+
+[register]
+file = "trusted.md"
+id_pattern = "TCB-[0-9]+"
+# true: every register entry must be signed off. Needed for a real baseline.
+require_signoff = false
+
+[sources]
+src = "src"
+spec = ["src/spec.rs"]
+core = ["src/verified.rs"]
+tests = ["tests"]
+
+[lock]
+file = "pdd.lock"
+# Written by the approver with `open-pdd lock` after review R3. Add
+# "mutants.json" once the mutants have been reviewed, and lock again.
+files = [
+    "open-pdd.toml",
+    "intent.md",
+    "trusted.md",
+    "src/spec.rs",
+    "../../toolchain/verus.env",
+]
+
+[results]
+dir = "pdd/results"
+
+[receipt]
+file = "receipt.md"
+
+[verify]
+command = ["cargo", "verus", "verify", "-p", "transition-level"]
+
+[test]
+command = ["cargo", "test", "-p", "transition-level"]
+
+[mutate]
+file = "mutants.json"
+
+# One entry per public function in the verified core. Each clause is a call
+# to a spec fn in src/spec.rs, written with the argument names the
+# implementation uses.
+
+# parse_qnh(s: &[u8]) -> Option<u16>
+[[contract]]
+fn = "parse_qnh"
+req = "TLC-01"
+ensures = ["parse_qnh_post(s@, r)"]
+
+# transition_level(qnh_text: &[u8], ta: i32) -> Result<u16, TlError>
+[[contract]]
+fn = "transition_level"
+req = "TLC-06"
+ensures = ["transition_level_post(qnh_text@, ta, r)"]

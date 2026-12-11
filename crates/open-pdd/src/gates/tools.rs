@@ -226,6 +226,63 @@ struct MutantResult {
     expect_fail_in: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     failed_in: Option<Vec<String>>,
+    /// Implementation mutants only: whether Verus reported a postcondition
+    /// failure inside a function bound by a `[[contract]]`. A mutant rejected
+    /// only by a private invariant, assertion or helper contract is still
+    /// `caught`, but this is false and the gate warns, because that rejection
+    /// does not show the public specification notices the bug.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contract_failure: Option<bool>,
+    /// Implementation mutants only: each Verus error as `message (in fn)`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    errors: Option<Vec<String>>,
+}
+
+/// Each Verus error in `output` with the functions of `text` (the file Verus
+/// checked, `file_suffix` as in `Backend::failing_functions`) its locations fall in:
+/// `(message, function)` pairs, in order, without duplicates. An error with
+/// no location in that file gives `(message, "")`.
+pub fn error_locations(output: &str, text: &str, file_suffix: &str) -> Vec<(String, String)> {
+    static ERR: OnceLock<Regex> = OnceLock::new();
+    static LOC: OnceLock<Regex> = OnceLock::new();
+    let err = ERR.get_or_init(|| Regex::new(r"^\s*error(?:\[\w+\])?:\s*(.+?)\s*$").unwrap());
+    let loc = LOC.get_or_init(|| Regex::new(r"-->\s+(\S+?):(\d+):\d+").unwrap());
+    let headers = crate::rust::fn_headers(text);
+    let want = file_suffix.trim_start_matches("./");
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut current: Option<(String, bool)> = None; // (message, located yet)
+    let push = |pair: (String, String), out: &mut Vec<(String, String)>| {
+        if !out.contains(&pair) {
+            out.push(pair);
+        }
+    };
+    for line in output.lines() {
+        if let Some(c) = err.captures(line) {
+            if let Some((m, false)) = current.take() {
+                push((m, String::new()), &mut out);
+            }
+            let msg = c[1].to_string();
+            current = (!msg.starts_with("aborting due to")).then_some((msg, false));
+        } else if let (Some(c), Some((msg, located))) = (loc.captures(line), current.as_mut()) {
+            let path = c[1].replace('\\', "/");
+            if !(path == want || path.ends_with(&format!("/{want}"))) {
+                continue;
+            }
+            let n: usize = c[2].parse().unwrap_or(0);
+            if let Some(h) = headers
+                .iter()
+                .filter(|h| h.line <= n)
+                .max_by_key(|h| h.line)
+            {
+                *located = true;
+                push((msg.clone(), h.name.clone()), &mut out);
+            }
+        }
+    }
+    if let Some((m, false)) = current {
+        push((m, String::new()), &mut out);
+    }
+    out
 }
 
 pub fn load_mutants(l: &Loaded) -> Result<MutantsFile, String> {
@@ -470,6 +527,16 @@ pub fn mutate(p: &Project) -> GateResult {
     } else {
         l.cfg.verify.command.clone()
     };
+    let core_suffix = {
+        let s = format!(
+            "{}/{}",
+            crate_rel.trim_end_matches('/'),
+            spec.file.trim_start_matches("./")
+        );
+        s.trim_start_matches('/').to_string()
+    };
+    let contract_fns: std::collections::BTreeSet<String> =
+        l.cfg.contracts.iter().map(|c| c.func.clone()).collect();
 
     let mut results = Vec::new();
     let mut outcome = || -> Result<(), String> {
@@ -482,14 +549,50 @@ pub fn mutate(p: &Project) -> GateResult {
             ));
         }
         for m in &spec.mutants {
-            std::fs::write(&target, original.replacen(&m.from, &m.to, 1))
-                .map_err(|e| e.to_string())?;
+            let mutated = original.replacen(&m.from, &m.to, 1);
+            std::fs::write(&target, &mutated).map_err(|e| e.to_string())?;
             let r = run_command(&cmd, &work)?;
             // Caught only if the prover ran and reported a verification
-            // error, not if the mutant merely broke the build.
+            // error, not if the mutant merely broke the build. The output is
+            // kept for every rejected mutant so a reviewer can see where it
+            // failed. For Verus, each error is also located, and a rejection
+            // with no postcondition failure in a [[contract]] function is
+            // flagged (contract_failure: false).
+            let (mut failed_in, mut errors, mut contract_failure) = (None, None, None);
             let status = match p.backend.mutant_outcome(r.ok, &r.output) {
                 MutantOutcome::Survived => "survived",
-                MutantOutcome::VerificationError => "caught",
+                MutantOutcome::VerificationError => {
+                    save(l, &format!("mutate-{}-output.txt", m.id), &r.output);
+                    if p.backend.name() == "verus" {
+                        let located = error_locations(&r.output, &mutated, &core_suffix);
+                        let fns: std::collections::BTreeSet<String> = located
+                            .iter()
+                            .filter(|(_, f)| !f.is_empty())
+                            .map(|(_, f)| f.clone())
+                            .collect();
+                        contract_failure = Some(located.iter().any(|(msg, f)| {
+                            msg.starts_with("postcondition not satisfied")
+                                && contract_fns.contains(f)
+                        }));
+                        failed_in = Some(fns.into_iter().collect());
+                        errors = Some(
+                            located
+                                .iter()
+                                .map(|(msg, f)| {
+                                    if f.is_empty() {
+                                        msg.clone()
+                                    } else {
+                                        format!("{msg} (in {f})")
+                                    }
+                                })
+                                .collect(),
+                        );
+                    } else if p.backend.locates_functions() {
+                        failed_in =
+                            Some(p.backend.failing_functions(&r.output, &mutated, &core_suffix));
+                    }
+                    "caught"
+                }
                 MutantOutcome::Invalid => {
                     save(l, &format!("mutate-{}-output.txt", m.id), &r.output);
                     "invalid"
@@ -501,7 +604,9 @@ pub fn mutate(p: &Project) -> GateResult {
                 what: m.what.clone(),
                 status,
                 expect_fail_in: None,
-                failed_in: None,
+                failed_in,
+                contract_failure,
+                errors,
             });
             std::fs::write(&target, &original).map_err(|e| e.to_string())?;
         }
@@ -545,6 +650,8 @@ pub fn mutate(p: &Project) -> GateResult {
                 status,
                 expect_fail_in: Some(m.expect_fail_in.clone()),
                 failed_in: Some(failed),
+                contract_failure: None,
+                errors: None,
             });
             std::fs::write(t, text).map_err(|e| e.to_string())?;
         }
@@ -591,6 +698,21 @@ pub fn mutate(p: &Project) -> GateResult {
                     ),
                 )
             }
+            "caught" if r.contract_failure == Some(false) => f.warn(
+                mfile,
+                format!(
+                    "{} [{}] {}: rejected, but Verus reported no postcondition failure in a function \
+                     with a [[contract]] (errors: {}). A private invariant, assertion or helper \
+                     contract caught it, which does not show the public specification notices this \
+                     bug: review {}/mutate-{}-output.txt",
+                    r.id,
+                    r.req,
+                    r.what,
+                    r.errors.clone().unwrap_or_default().join("; "),
+                    l.cfg.results.dir,
+                    r.id
+                ),
+            ),
             _ => {}
         }
     }

@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Run the open-pdd gates for one crate and print what each one said.
+
+Usage: pdd_gates.py <crate> [gate ...] [--all]
+
+Gates, in order:
+  spec          pdd_spec.py check             spec well formed before R2: English and IDs,
+                                              contract clauses call spec fns, examples,
+                                              satisfiability lemmas
+  approvals     pdd_approve.py verify         review records: files unchanged since R1/R2/R3
+  spec-lock     open-pdd check --gate ...     the CLI gates (docs/cli.md)
+  trace
+  escape-hatch
+  contract
+  verify        (needs Verus)
+  test
+  mutate        (needs Verus; slow, so only with --all or by name)
+
+With no gate names, runs every gate that applies to the crate's current stage
+and says which it skipped and why. Exit status is 1 if any gate that ran
+failed. Agent commands call this one script, so the commands stay the same
+when the CLI's interface grows.
+
+The CLI is found as `open-pdd` on PATH, then target/release or target/debug
+in the workspace, then built with `cargo build -q -p open-pdd` if this is the
+open-pdd repository. Set OPEN_PDD to override.
+"""
+
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+
+HERE = pathlib.Path(__file__).resolve().parent
+OURS = ["spec", "approvals"]
+CLI = ["spec-lock", "trace", "escape-hatch", "contract", "verify", "test", "mutate"]
+ORDER = OURS + CLI
+ALLOW_SIMULATED = "--allow-simulated"
+
+
+def repo_root() -> pathlib.Path:
+    try:
+        out = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True)
+        return pathlib.Path(out.stdout.strip())
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return pathlib.Path.cwd()
+
+
+def find_cli(root: pathlib.Path) -> list[str] | None:
+    if os.environ.get("OPEN_PDD"):
+        return [os.environ["OPEN_PDD"]]
+    if shutil.which("open-pdd"):
+        return ["open-pdd"]
+    for build in ("release", "debug"):
+        p = root / "target" / build / "open-pdd"
+        if p.exists():
+            return [str(p)]
+    if (root / "crates" / "open-pdd" / "Cargo.toml").exists():
+        if subprocess.run(["cargo", "build", "-q", "-p", "open-pdd"], cwd=root).returncode == 0:
+            return [str(root / "target" / "debug" / "open-pdd")]
+    return None
+
+
+def direct_command(crate: pathlib.Path, gate: str) -> tuple[list[str], pathlib.Path]:
+    """The `verify`, `test` or `mutate` command and its working directory, as the CLI would use them.
+
+    Reads `[verify] command`, `[test] command`, `[mutate] command` and
+    `[project] workspace` from open-pdd.toml (docs/cli.md section 3), keeping
+    the CLI's defaults when they are absent (`mutate` falls back to the verify
+    command, as in crates/open-pdd/src/config.rs), without needing the
+    register or core files to exist yet.
+    """
+    cfg = tomllib.loads((crate / "open-pdd.toml").read_text(encoding="utf-8"))
+    project = cfg.get("project", {})
+    pkg = project.get("package") or package_name(crate)
+    verify = cfg.get("verify", {}).get("command") or ["cargo", "verus", "verify", "-p", pkg]
+    if gate == "test":
+        cmd = cfg.get("test", {}).get("command") or ["cargo", "test", "-p", pkg]
+    elif gate == "mutate":
+        cmd = cfg.get("mutate", {}).get("command") or verify
+    else:
+        cmd = verify
+    # Like the CLI (crates/open-pdd/src/config.rs), `workspace` is relative to
+    # the crate directory and defaults to "." (the crate itself).
+    cwd = (crate / project.get("workspace", ".")).resolve()
+    return [str(c) for c in cmd], cwd
+
+
+def package_name(crate: pathlib.Path) -> str:
+    m = re.search(r'^name\s*=\s*"([^"]+)"', (crate / "Cargo.toml").read_text(), re.M)
+    return m.group(1) if m else crate.name
+
+
+def have_verus() -> bool:
+    return shutil.which("verus") is not None or shutil.which("cargo-verus") is not None
+
+
+def verifier_available(crate: pathlib.Path, gate: str = "verify") -> bool:
+    """Whether the crate's `[verify] command` (or, for `mutate`, its `[mutate] command`) can be started here.
+
+    The default (`cargo verus ...`) needs `verus` or `cargo-verus` on PATH. A
+    configured command (an absolute path or a wrapper script) is attempted by
+    the CLI as written, so only check that its program exists.
+    """
+    try:
+        cmd, cwd = direct_command(crate, gate)
+    except (OSError, ValueError):
+        return have_verus()
+    if not cmd or cmd[:2] == ["cargo", "verus"] or cmd[0] in ("verus", "cargo-verus"):
+        return have_verus()
+    if "/" in cmd[0] or os.sep in cmd[0]:
+        return (cwd / cmd[0]).exists()  # an absolute path ignores cwd
+    return shutil.which(cmd[0]) is not None
+
+
+def stage_files(crate: pathlib.Path) -> dict[str, bool]:
+    """Which of the crate's stage files exist, keyed by their default names.
+
+    Paths come from open-pdd.toml where it sets them (`[requirements] file`,
+    `[sources] spec` and `core`, `[register] file`, `[lock] file`, `[mutate]
+    file`), so a crate with, say, `core = ["src/core.rs"]` is not taken for an
+    early-stage one. Before open-pdd.toml exists the defaults are used.
+    """
+    cfg = {}
+    try:
+        cfg = tomllib.loads((crate / "open-pdd.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    src = cfg.get("sources", {})
+
+    def any_exists(paths: list[str]) -> bool:
+        return any((crate / p).exists() for p in paths)
+
+    def all_exist(paths: list[str]) -> bool:
+        return bool(paths) and all((crate / p).exists() for p in paths)
+
+    return {
+        "intent.md": any_exists([cfg.get("requirements", {}).get("file") or "intent.md"]),
+        "open-pdd.toml": (crate / "open-pdd.toml").exists(),
+        "src/spec.rs": all_exist(src.get("spec") or ["src/spec.rs"]),
+        "src/verified.rs": any_exists(src.get("core") or ["src/verified.rs"]),
+        "trusted.md": any_exists([cfg.get("register", {}).get("file") or "trusted.md"]),
+        "pdd.lock": any_exists([cfg.get("lock", {}).get("file") or "pdd.lock"]),
+        "mutants.json": any_exists([cfg.get("mutate", {}).get("file") or "mutants.json"]),
+        "approvals.json": (crate / "approvals.json").exists(),
+    }
+
+
+def run(cmd: list[str], cwd: pathlib.Path) -> tuple[int, str]:
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    return proc.returncode, (proc.stdout + proc.stderr).strip()
+
+
+def main() -> int:
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    flags = {a for a in sys.argv[1:] if a.startswith("--")}
+    if not args:
+        print(__doc__)
+        return 2
+    root = repo_root()
+    crate = pathlib.Path(args[0]).resolve()
+    rel = os.path.relpath(crate, root)
+    wanted = args[1:] or ORDER
+    explicit = bool(args[1:]) or "--all" in flags
+    py = sys.executable
+    results = []
+    cli = None
+
+    def skip(gate, why):
+        results.append((gate, "skipped", why))
+
+    have = stage_files(crate)
+
+    for gate in wanted:
+        if gate not in ORDER:
+            print(f"unknown gate {gate}; choose from {', '.join(ORDER)}")
+            return 2
+        if gate == "spec":
+            if not (have["src/spec.rs"] and have["open-pdd.toml"]):
+                skip(gate, "no src/spec.rs or open-pdd.toml yet")
+                continue
+            cmd = [py, str(HERE / "pdd_spec.py"), "check", rel]
+        elif gate == "approvals":
+            if not have["approvals.json"] and not have["src/spec.rs"]:
+                skip(gate, "no approvals needed yet (stage 1)")
+                continue
+            cmd = [py, str(HERE / "pdd_approve.py"), "verify", rel]
+            if ALLOW_SIMULATED in flags:
+                cmd.append(ALLOW_SIMULATED)
+        else:
+            if not have["open-pdd.toml"]:
+                skip(gate, "no open-pdd.toml yet (written at stage 2)")
+                continue
+            if gate == "spec-lock" and not have["pdd.lock"]:
+                skip(gate, "no pdd.lock yet (the approver runs `open-pdd lock` after R3)")
+                continue
+            if gate in ("trace", "escape-hatch") and not (have["trusted.md"] and have["src/verified.rs"]):
+                skip(gate, "needs trusted.md (stage 3) and src/verified.rs (stage 4)")
+                continue
+            if gate in ("contract", "mutate") and not have["src/verified.rs"]:
+                skip(gate, "no src/verified.rs yet (stage 4)")
+                continue
+            if gate in ("verify", "test") and not have["src/spec.rs"]:
+                skip(gate, "no src/spec.rs yet (stage 2)")
+                continue
+            if gate in ("verify", "mutate") and not verifier_available(crate, gate):
+                skip(gate, "Verus is not installed here; pending until a CI run covering this crate and commit, "
+                           "or a machine with Verus, produces the record")
+                continue
+            if gate == "mutate" and not explicit:
+                skip(gate, "slow; run with --all or name it")
+                continue
+            if gate == "mutate" and not have["mutants.json"]:
+                skip(gate, "no mutants.json yet (stage 6)")
+                continue
+            if gate in ("verify", "test") and not (have["trusted.md"] and have["src/verified.rs"]):
+                # The CLI loads the whole project (register and core included)
+                # before any gate, so before stage 4 run the tool directly.
+                cmd, cwd = direct_command(crate, gate)
+                code, out = run(cmd, cwd)
+                if gate == "verify" and code == 0 and not re.search(r"\b0 errors\b", out):
+                    code = 1
+                print(f"===== {gate} (direct, before stage 4) =====\n{out}\n")
+                results.append((gate, "passed" if code == 0 else "FAILED", f"exit {code}"))
+                continue
+            if cli is None:
+                cli = find_cli(root)
+            if cli is None:
+                skip(gate, "open-pdd CLI not found (docs/cli.md section 1)")
+                continue
+            cmd = cli + ["--config", rel, "check", "--gate", gate]
+        code, out = run(cmd, root)
+        print(f"===== {gate} =====\n{out}\n")
+        results.append((gate, "passed" if code == 0 else "FAILED", f"exit {code}"))
+
+    print("===== summary =====")
+    for gate, state, why in results:
+        print(f"{gate:13} {state:8} {why}")
+    return 1 if any(state == "FAILED" for _, state, _ in results) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
