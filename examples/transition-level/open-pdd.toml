@@ -6,6 +6,9 @@
 [project]
 name = "Transition level calculator"
 package = "transition-level"
+# Standards profile (docs/cli.md section 3). Illustrative example, no
+# safety assessment done, no domain standard claimed.
+profile = "generic"
 workspace = "../.."
 assurance_level = "Not assigned (illustrative example, no safety assessment done)"
 

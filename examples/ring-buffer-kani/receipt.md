@@ -10,7 +10,7 @@ Each requirement is **proved** (Kani checks the bound clauses in proof harnesses
 
 | Requirement | Summary | Evidence | Where |
 |---|---|---|---|
-| RB-001 | Capacity. A ring buffer stores at most its capacity bytes; the stored count never exceeds capacity, and a ... | proved | contract of `new`, `count`; spec cited in `src/ring.rs`, `src/spec.rs`; tests in `tests/shell.rs`; mutants M01 |
+| RB-001 | Capacity. A ring buffer stores at most its capacity bytes; the stored count never exceeds capacity, and a ... | tested | contract of `new`, `count`; tests in `tests/shell.rs`; mutants M01 |
 | RB-002 | Write. Appending a byte to a non-full buffer stores it and increases the count by one; appending to a full ... | tested | contract of `write`; tests in `tests/shell.rs`; mutants M02 |
 | RB-003 | Read. Removing a byte from a non-empty buffer returns the oldest byte and decreases the count by one; reading ... | tested | contract of `read`; tests in `tests/shell.rs`; mutants M03, M04 |
 
