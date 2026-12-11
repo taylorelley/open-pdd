@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        example: [c-ring-buffer, flight-plan-validator, ring-buffer-kani, sector-handover]
+        example: [c-ring-buffer, flight-plan-validator, ring-buffer-kani, sector-handover, transition-level]
     env:
       CRATE: examples/${{ matrix.example }}
     steps:
