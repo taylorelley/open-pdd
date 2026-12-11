@@ -46,6 +46,9 @@ impl Backend for FramaC {
         // C: match the line as written (string masking is Rust-specific).
         line.to_string()
     }
+    fn preprocessor_lines(&self, text: &str) -> Option<Vec<(usize, usize, String)>> {
+        Some(crate::c::preprocessor_lines(text))
+    }
     fn verified_source(&self, _code: &str) -> bool {
         super::c::verified_source()
     }

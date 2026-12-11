@@ -177,3 +177,34 @@ fn a_define_split_by_a_line_continuation_is_still_caught() {
     let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
     assert_ne!(code, 0, "{out}");
 }
+
+#[test]
+fn a_define_split_by_a_comment_and_continuation_is_still_caught() {
+    // The comment stripper used to remove the backslash before lines
+    // were joined; the preprocessor still reads this as `# define`.
+    let dir = fixture();
+    append(&dir, "src/rb.c", "#/*\\\n*/define rb_invariant(r) 1");
+    let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
+    assert_ne!(code, 0, "{out}");
+}
+
+#[test]
+fn a_define_split_by_a_multiline_comment_is_still_caught() {
+    // A comment is one space to the preprocessor, newlines and all.
+    let dir = fixture();
+    append(&dir, "src/rb.c", "#/*\n*/define rb_invariant(r) 1");
+    let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
+    assert_ne!(code, 0, "{out}");
+}
+
+#[test]
+fn a_cprover_name_split_by_a_continuation_is_still_caught() {
+    let dir = fixture();
+    append(
+        &dir,
+        "src/rb.c",
+        "void rb_x(void) { __CPRO\\\nVER_assume(0); }",
+    );
+    let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
+    assert_ne!(code, 0, "{out}");
+}

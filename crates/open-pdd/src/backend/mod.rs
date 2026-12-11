@@ -99,6 +99,13 @@ pub trait Backend {
     fn escape_view(&self, line: &str, _next: &str) -> String {
         crate::rust::mask_literals_outside_attrs(line)
     }
+    /// For languages with a preprocessor: the logical lines it sees, as
+    /// (first line, last line, text). The escape gate checks these too,
+    /// so a directive or name split by a comment or continuation is
+    /// still caught. `None` for languages without one.
+    fn preprocessor_lines(&self, _text: &str) -> Option<Vec<(usize, usize, String)>> {
+        None
+    }
     /// Whether a source file is verified by this backend's machinery
     /// (Verus: contains a `verus!` block; Kani: any Rust source under src).
     fn verified_source(&self, code: &str) -> bool;

@@ -46,6 +46,27 @@ pub fn run(p: &Project) -> GateResult {
         }
         let lines: Vec<&str> = s.text.lines().collect();
         let code_lines: Vec<&str> = s.code.lines().collect();
+        let mut reported: Vec<(usize, usize)> = Vec::new();
+        let check_tag = |f: &mut Findings, n: usize, what: &str| {
+            let here = lines.get(n).copied().unwrap_or("");
+            let prev = if n > 0 {
+                lines.get(n - 1).copied().unwrap_or("")
+            } else {
+                ""
+            };
+            let loc = format!("{}:{}", s.rel, n + 1);
+            let tag = p
+                .reg_tag_re
+                .captures(here)
+                .or_else(|| p.reg_tag_re.captures(prev));
+            match tag {
+                None => f.error(loc, format!("escape hatch '{what}' without a 'TRUSTED: <ID>' tag on this or the previous line")),
+                Some(t) if !registered.contains(&t[1]) => {
+                    f.error(loc, format!("{} is not an entry in {reg_file}", &t[1]))
+                }
+                Some(_) => {}
+            }
+        };
         let mut n = 0;
         while n < code_lines.len() {
             // A logical line: physical lines joined at a trailing
@@ -71,26 +92,24 @@ pub fn run(p: &Project) -> GateResult {
             else {
                 continue;
             };
-            let n = first;
+            reported.push((first, n - 1));
             hatches += 1;
-            let here = lines.get(n).copied().unwrap_or("");
-            let prev = if n > 0 {
-                lines.get(n - 1).copied().unwrap_or("")
-            } else {
-                ""
-            };
-            let loc = format!("{}:{}", s.rel, n + 1);
-            let tag = p
-                .reg_tag_re
-                .captures(here)
-                .or_else(|| p.reg_tag_re.captures(prev));
-            match tag {
-                None => f.error(loc, format!("escape hatch '{}' without a 'TRUSTED: <ID>' tag on this or the previous line", m.as_str().trim())),
-                Some(t) if !registered.contains(&t[1]) => {
-                    f.error(loc, format!("{} is not an entry in {reg_file}", &t[1]))
-                }
-                Some(_) => {}
+            check_tag(&mut f, first, m.as_str().trim());
+        }
+        // Languages with a preprocessor: also check the logical lines it
+        // sees, where a comment or continuation can join physical lines.
+        for (first, last, text) in p.backend.preprocessor_lines(&s.text).unwrap_or_default() {
+            if reported.iter().any(|&(a, b)| a <= last && first <= b) {
+                continue;
             }
+            let Some(m) = escape_re
+                .find(&text)
+                .or_else(|| extra_re.and_then(|re| re.find(&text)))
+            else {
+                continue;
+            };
+            hatches += 1;
+            check_tag(&mut f, first, m.as_str().trim());
         }
     }
 

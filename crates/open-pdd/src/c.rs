@@ -84,6 +84,105 @@ pub fn strip_ordinary_comments(src: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
+/// The logical lines the C preprocessor sees, as (first line, last line,
+/// text), lines counted from 0. Backslash-newline splices are joined first
+/// (translation phase 2), then each comment becomes one space and a
+/// newline inside a comment does not end the line (phase 3), so
+/// `#/*` + newline + `*/define` reads as `# define`. ACSL blocks are kept
+/// with their newlines turned into spaces, so their keywords still show.
+pub fn preprocessor_lines(src: &str) -> Vec<(usize, usize, String)> {
+    // Phase 2: splice, keeping the original line of each byte.
+    let raw = src.as_bytes();
+    let mut b: Vec<u8> = Vec::with_capacity(raw.len());
+    let mut at: Vec<usize> = Vec::with_capacity(raw.len());
+    let mut line = 0;
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'\\' {
+            let mut j = i + 1;
+            if j < raw.len() && raw[j] == b'\r' {
+                j += 1;
+            }
+            if j < raw.len() && raw[j] == b'\n' {
+                line += 1;
+                i = j + 1;
+                continue;
+            }
+        }
+        b.push(raw[i]);
+        at.push(line);
+        if raw[i] == b'\n' {
+            line += 1;
+        }
+        i += 1;
+    }
+    // Phase 3: comments to one space; split at newlines outside comments.
+    let n = b.len();
+    let mut out = Vec::new();
+    let mut cur: Vec<u8> = Vec::new();
+    let mut first = at.first().copied().unwrap_or(0);
+    let mut i = 0;
+    while i < n {
+        let c = b[i];
+        if c == b'/' && i + 1 < n && b[i + 1] == b'*' {
+            let acsl = i + 2 < n && b[i + 2] == b'@';
+            let mut j = i + 2;
+            while j + 1 < n && !(b[j] == b'*' && b[j + 1] == b'/') {
+                j += 1;
+            }
+            let end = (j + 2).min(n);
+            if acsl {
+                cur.extend(b[i..end].iter().map(|&x| if x == b'\n' { b' ' } else { x }));
+            } else {
+                cur.push(b' ');
+            }
+            i = end;
+            continue;
+        }
+        if c == b'/' && i + 1 < n && b[i + 1] == b'/' {
+            let acsl = i + 2 < n && b[i + 2] == b'@';
+            let start = i;
+            while i < n && b[i] != b'\n' {
+                i += 1;
+            }
+            if acsl {
+                cur.extend_from_slice(&b[start..i]);
+            } else {
+                cur.push(b' ');
+            }
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            let mut j = i + 1;
+            while j < n && b[j] != c && b[j] != b'\n' {
+                if b[j] == b'\\' && j + 1 < n {
+                    j += 1;
+                }
+                j += 1;
+            }
+            let end = if j < n && b[j] == c { j + 1 } else { j };
+            cur.extend_from_slice(&b[i..end]);
+            i = end;
+            continue;
+        }
+        if c == b'\n' {
+            let last = at[i];
+            out.push((first, last, String::from_utf8_lossy(&cur).into_owned()));
+            cur.clear();
+            i += 1;
+            first = at.get(i).copied().unwrap_or(last + 1);
+            continue;
+        }
+        cur.push(c);
+        i += 1;
+    }
+    if !cur.is_empty() {
+        let last = at.last().copied().unwrap_or(first);
+        out.push((first, last, String::from_utf8_lossy(&cur).into_owned()));
+    }
+    out
+}
+
 /// The spans of ACSL blocks (`/*@ ... */`) in `code`, as (start, end)
 /// byte offsets.
 fn acsl_blocks(code: &str) -> Vec<(usize, usize)> {

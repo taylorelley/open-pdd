@@ -252,8 +252,10 @@ C source with ACSL annotations:
 - Escape hatches, tagged `TRUSTED: <ID>` like the Rust ones: inline
   assembly (`asm`, `__asm__`), ACSL `axiom` and `admit`, CBMC
   `__CPROVER_*` built-ins (such as `__CPROVER_assume`) and `__FRAMAC__`.
-  Lines ending in a backslash are joined before the patterns are
-  matched, so a directive split across lines is still caught.
+  The patterns are also matched against the logical lines the C
+  preprocessor sees (backslash-newline joined first, then each comment
+  read as one space, even across lines), so a directive or name split
+  by a continuation or a comment is still caught.
   Outside the locked spec files, every preprocessor directive except a
   plain local `#include` is an escape hatch too: clauses are compared as
   text, so a `#define` in core code (for example
