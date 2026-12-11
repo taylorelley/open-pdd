@@ -16,15 +16,27 @@ The crate template inherits its edition, licence, `vstd` dependency and lints fr
 
 If `intent.md` is listed in `approvals.json`, it is locked: stop and use `/pdd-change-request` instead.
 
+## Standards profile
+
+Every project names the standards profile it follows (docs/cli.md section 3), chosen once, here, at project start. The profile decides which configuration rules the gates apply (for example `do-278a` requires an assurance level, and sign-offs at AL1 to AL3). It is never picked by default or by you: the person chooses it.
+
+- **New crate (no `open-pdd.toml` yet):** ask for the profile in the step 2 batch of questions (below). List the profiles with their one-line summaries, as `open-pdd profiles` prints them, and recommend `generic` unless the request names a domain standard that a listed profile implements. If the person picks a profile that needs an assurance level (`do-278a`), also ask for the level: it comes from the applicant's safety assessment, so give no recommended answer and do not guess one. Record the answer verbatim as an intent item. Once answered, create the configuration with the open-pdd CLI:
+  `open-pdd --config <crate> init --name "<human-readable name>" --package <cargo package name> --profile <profile>` (add `--assurance-level <level>` if one was given; inside the open-pdd repository use `cargo run -q -p open-pdd -- ...` if `open-pdd` is not on PATH).
+  `init` writes `open-pdd.toml` with the profile in it, and stub `intent.md` and `trusted.md` if they do not exist; replace the stub `intent.md` with the full one below. Stage 2 completes the rest of `open-pdd.toml`. If `init` refuses (for example the profile does not exist, or `do-278a` is given without a valid level), show the person its message and ask again. Do not write `open-pdd.toml` by hand to get round it.
+- **Existing `open-pdd.toml` with `profile` set:** use it. Do not ask again.
+- **Existing `open-pdd.toml` without `profile`** (the gates then use `generic` and the `trace` gate warns): ask the same questions (profile, and the assurance level if the profile needs one). The profile's rules then apply to the whole file, not only the new line: under `do-278a`, `assurance_level` must be exactly one of `AL1` to `AL6`, and at `AL1` to `AL3` `[register] require_signoff` must be `true`. If `open-pdd.toml` is not in `approvals.json` or `pdd.lock`, add `profile = "<profile>"` to its `[project]` table and set those fields as the profile requires, then confirm the file loads with `open-pdd --config <crate> check --gate trace` (an invalid configuration stops before any gate runs, with a message naming the rule). If it is locked, do not edit it: raise a change request (`/pdd-change-request`) proposing every line that must change, and carry on with stage 1.
+
+If the person is not available, put the profile question in section 4 "Open questions" with the others and do not run `init`.
+
 ## Steps
 
 1. **Record the request verbatim** as intent item `INT-01` (and `INT-02` onwards for later answers). Do not tidy the wording. This is what the requirements trace back to.
-2. **Ask clarifying questions before drafting**, in one batch, only where the answer changes a requirement: limits, units, rounding, what to do with bad input, what counts as valid. For each question, give your recommended answer so the person can reply "yes" or correct it. Record each answer verbatim as a new `INT-nn` item. If the person is not available, write the questions into section 4 "Open questions" and stop.
+2. **Ask clarifying questions before drafting**, in one batch: the standards profile if it is not set yet (see "Standards profile" above), and otherwise only questions where the answer changes a requirement: limits, units, rounding, what to do with bad input, what counts as valid. For each question, give your recommended answer so the person can reply "yes" or correct it. Record each answer verbatim as a new `INT-nn` item. If the person is not available, write the questions into section 4 "Open questions" and stop.
 3. **Draft high-level requirements** with a short crate prefix (for example `TLC-01`), one `### ID` heading each, in structured English: trigger or input, condition, response, and abnormal cases. Each one must be:
    - testable, with numbers and units stated;
    - traced to the intent items it comes from (`Traces to: INT-01, INT-03`);
    - about behaviour, not implementation.
-4. **Mark derived requirements.** Anything you had to decide that the person did not say (a limit, a rounding rule, rejecting zero) gets its own ID with `Derived: yes` and a sentence on why. DO-278A expects derived requirements to go back to the safety assessment **[verify clause]**, so they must be easy to find.
+4. **Mark derived requirements.** Anything you had to decide that the person did not say (a limit, a rounding rule, rejecting zero) gets its own ID with `Derived: yes` and a sentence on why. Safety standards such as DO-278A (the `do-278a` profile) expect derived requirements to go back to the safety assessment **[verify clause]**, so they must be easy to find.
 5. **Cover abnormal input.** For every input, say what happens when it is out of range or malformed. A requirement that only covers the happy path fails review R1.
 6. **Give every requirement its evidence label** on its own line, `Evidence: proved`, `Evidence: tested` or `Evidence: assumed` (the `trace` gate reads it), and summarise the plan in the spec landscape (section 3 of the template):
    - **proved**: pure, synchronous logic over integers, bytes, sequences or small state. This should be most of the core.
@@ -36,6 +48,7 @@ If `intent.md` is listed in `approvals.json`, it is locked: stop and use `/pdd-c
 ## Finish
 
 Tell the person:
+- the standards profile recorded in `open-pdd.toml` (and the assurance level, if any), or that the profile question is still open;
 - the requirement IDs, with derived ones called out;
 - any open questions still unanswered;
 - that the next step is **review R1**: a person checks the requirements against the request (accurate, consistent, verifiable, traceable, abnormal cases covered). When they are happy they record it with

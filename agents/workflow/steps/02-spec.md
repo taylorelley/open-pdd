@@ -18,7 +18,7 @@ Arguments: `$ARGUMENTS` (the crate directory).
 ## What to produce
 
 - `<crate>/src/spec.rs`, following `{{WORKFLOW}}/templates/spec.rs`, and `src/lib.rs` declaring `pub mod spec;` (the code modules come at stage 4).
-- `<crate>/open-pdd.toml`, the gate configuration, following `{{WORKFLOW}}/templates/open-pdd.toml` (format: docs/cli.md section 3), with one `[[contract]]` entry per public function.
+- `<crate>/open-pdd.toml`, the gate configuration, following `{{WORKFLOW}}/templates/open-pdd.toml` (format: docs/cli.md section 3), with one `[[contract]]` entry per public function. Stage 1 created it with `open-pdd init`: complete that file rather than starting again, and keep the `profile`, `assurance_level` and `[register] require_signoff` values `init` wrote, since they record the person's choice and what its profile requires (fix `workspace`, which `init` sets to `"."`, if the crate is not at the workspace root). If there is no `open-pdd.toml`, or it has no `profile`, ask the person for the standards profile as `/pdd-intent` does and run `open-pdd init` (or add the line) before drafting the spec.
 
 No implementation yet: `src/verified.rs` must not exist.
 

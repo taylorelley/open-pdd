@@ -2,7 +2,9 @@
 
 Status: draft. <Say whether data, limits and formats are synthetic. Example crates must use synthetic data only.>
 
-Assurance level: <from the applicant's safety assessment; open-pdd does not assign it>.
+Standards profile: <as recorded in open-pdd.toml by `open-pdd init`, for example generic or do-278a>.
+
+Assurance level: <from the applicant's safety assessment; open-pdd does not assign it. "Not assigned" under the generic profile if there is none>.
 
 ## 1. Intent items (the person's own words, verbatim)
 

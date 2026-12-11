@@ -9,6 +9,9 @@ package = "<cargo package name>"
 # Path from this crate to the workspace root (the directory holding the root
 # Cargo.toml): "../.." for a crate at examples/<name>, ".." for one at <name>.
 workspace = "<path to the workspace root>"
+# Standards profile, chosen by the person at stage 1 and written by
+# `open-pdd init`. Keep the line init wrote; do not change it here.
+profile = "<from open-pdd init: generic, do-278a, ...>"
 assurance_level = "<from the applicant's safety assessment>"
 
 [requirements]
@@ -18,6 +21,8 @@ file = "intent.md"
 file = "trusted.md"
 id_pattern = "TCB-[0-9]+"
 # true: every register entry must be signed off. Needed for a real baseline.
+# Keep the value `open-pdd init` wrote: the do-278a profile requires true at
+# AL1 to AL3.
 require_signoff = false
 
 [sources]
