@@ -169,3 +169,11 @@ fn the_cbmc_prover_cannot_claim_acsl_contracts() {
     assert_ne!(code, 0, "{out}");
     assert!(out.contains("CBMC does not check"), "{out}");
 }
+
+#[test]
+fn a_define_split_by_a_line_continuation_is_still_caught() {
+    let dir = fixture();
+    append(&dir, "src/rb.c", "#\\\n define rb_invariant(r) 1");
+    let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
+    assert_ne!(code, 0, "{out}");
+}

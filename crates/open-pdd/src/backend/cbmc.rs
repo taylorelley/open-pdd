@@ -26,6 +26,10 @@ impl Backend for Cbmc {
     fn role_escape_patterns(&self, role: crate::project::Role) -> &'static [&'static str] {
         super::c::role_escape_patterns(role)
     }
+    fn escape_view(&self, line: &str, _next: &str) -> String {
+        // C: match the line as written (string masking is Rust-specific).
+        line.to_string()
+    }
     fn verified_source(&self, _code: &str) -> bool {
         super::c::verified_source()
     }

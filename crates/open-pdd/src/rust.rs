@@ -479,6 +479,41 @@ pub fn mask_attrs_and_literals(code: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| code.to_string())
 }
 
+/// Blank out string and character literals outside attributes, keeping
+/// byte offsets and newlines. Attributes are kept whole (with any strings
+/// in them, such as `cfg(feature = "...")`), so a check can still read
+/// them, while text in an ordinary string is never read as code.
+pub fn mask_literals_outside_attrs(code: &str) -> String {
+    let b = code.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'#' {
+            let mut j = i + 1;
+            if j < b.len() && b[j] == b'!' {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b'[' {
+                if let Some(close) = matching_skipping_strings(b, j) {
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        if let Some(end) = literal_end(b, i) {
+            for c in out.iter_mut().take(end.min(b.len())).skip(i) {
+                if *c != b'\n' {
+                    *c = b' ';
+                }
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| code.to_string())
+}
+
 /// Index just past the string literal starting at `open` (a `"`).
 fn string_end(b: &[u8], open: usize) -> usize {
     let mut j = open + 1;

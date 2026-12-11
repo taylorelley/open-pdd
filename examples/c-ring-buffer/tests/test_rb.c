@@ -30,7 +30,9 @@ int main(void) {
     CHECK(rb_count(&r) == 1, "rb002 count increased");
     CHECK(rb_read(&r, &out) && out == 42, "rb003 read returns the byte"); /* RB-003 */
     CHECK(rb_count(&r) == 0, "rb003 count decreased");
+    out = 0xA5;
     CHECK(!rb_read(&r, &out), "rb003 empty read fails");
+    CHECK(out == 0xA5, "rb003 empty read leaves the output unchanged");
 
     for (unsigned char i = 1; i <= RB_CAP; i++) {
         CHECK(rb_write(&r, i), "rb001 fills to capacity");

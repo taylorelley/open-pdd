@@ -56,6 +56,7 @@ fn rb003_read_returns_oldest_first() {
     assert_eq!(r.read(), Some(1));
     assert_eq!(r.count(), 1);
     assert_eq!(r.read(), Some(2));
+    assert_eq!(r.read(), None);
 }
 
 #[test]

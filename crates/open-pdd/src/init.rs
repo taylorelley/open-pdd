@@ -48,7 +48,8 @@ pub fn config_text(o: &InitOptions) -> Result<String, String> {
             o.profile
         )
     })?;
-    let q = |s: &str| format!("{s:?}");
+    // TOML basic strings: escape with the toml crate, not Rust Debug.
+    let q = |s: &str| toml::Value::String(s.to_string()).to_string();
     let mut t = String::new();
     t.push_str("# open-pdd gate configuration. See docs/cli.md section 3.\n\n");
     t.push_str("[project]\n");
@@ -109,9 +110,10 @@ pub fn init(dir: &Path, o: &InitOptions) -> Result<Vec<String>, String> {
         written.push(p.display().to_string());
         Ok(())
     };
-    write(CONFIG_FILE, &text)?;
-    if !dir.join("intent.md").exists() {
-        write(
+    let result = (|| -> Result<(), String> {
+        write(CONFIG_FILE, &text)?;
+        if !dir.join("intent.md").exists() {
+            write(
             "intent.md",
             &format!(
                 "# Intent: {}\n\nStandards profile: {}.\n\n## Requirements\n\n<!-- One heading per requirement, then its text and one line:\n     Evidence: proved | tested | assumed -->\n",
@@ -119,12 +121,21 @@ pub fn init(dir: &Path, o: &InitOptions) -> Result<Vec<String>, String> {
                 config::profile(&o.profile).map(|p| p.title).unwrap_or("")
             ),
         )?;
-    }
-    if !dir.join("trusted.md").exists() {
-        write(
-            "trusted.md",
-            &format!("# Trusted register: {}\n\nNo entries yet.\n", o.name),
-        )?;
+        }
+        if !dir.join("trusted.md").exists() {
+            write(
+                "trusted.md",
+                &format!("# Trusted register: {}\n\nNo entries yet.\n", o.name),
+            )?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        // Leave no partial project behind: remove the files this call made.
+        for f in &written {
+            let _ = std::fs::remove_file(f);
+        }
+        return Err(e);
     }
     Ok(written)
 }
@@ -196,6 +207,28 @@ mod tests {
         assert!(dir.join("intent.md").exists());
         let e = init(&dir, &opts("generic", None)).unwrap_err();
         assert!(e.contains("already exists"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_are_escaped_as_toml_strings() {
+        let mut o = opts("generic", None);
+        o.name = "Caf\u{e9} \"core\"\tv2\u{7f}".into();
+        let t = config_text(&o).unwrap();
+        let cfg: config::Config = toml::from_str(&t).unwrap();
+        assert_eq!(cfg.project.name, o.name);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_leaves_no_partial_project() {
+        let dir = std::env::temp_dir().join(format!("open-pdd-init-rb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A dangling link: intent.md does not "exist", but writing it fails.
+        std::os::unix::fs::symlink(dir.join("missing/intent.md"), dir.join("intent.md")).unwrap();
+        assert!(init(&dir, &opts("generic", None)).is_err());
+        assert!(!dir.join(CONFIG_FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

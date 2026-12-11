@@ -319,3 +319,16 @@ fn library_check_rejects_an_unknown_gate_name() {
         .expect("a misspelt gate name must be an error, not an empty result");
     assert!(err.contains("verfy"), "{err}");
 }
+
+#[test]
+fn code_after_the_cfg_kani_wrapper_on_the_same_line_is_checked() {
+    let dir = fixture();
+    edit(
+        &dir,
+        "src/harnesses.rs",
+        "#[cfg(kani)]\nmod verification {",
+        "#[cfg(kani)] mod verification { fn restrict() { kani::assume(false); }",
+    );
+    let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
+    assert_ne!(code, 0, "{out}");
+}

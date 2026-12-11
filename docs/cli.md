@@ -199,11 +199,19 @@ harness is a function under `[sources] src` whose doc comment has the line
 `Harness: <function name>`. The `contract` gate accepts it only if
 `cargo kani` would run it and its asserts would run:
 
-- it is in a file the crate compiles (the crate root, or a module some
-  source declares with `mod <name>;`), not under `tests/`;
-- it carries `#[kani::proof]`, and no `cfg`, `cfg_attr`, `test` or
-  `ignore` attribute hides it or its file (only the plain `#[cfg(kani)]`
-  wrapper is allowed);
+- it is in a file the crate compiles, not under `tests/`: the gate
+  follows `mod <name>;` declarations from the crate roots (`[lib] path`
+  and `[[bin]]` paths in `Cargo.toml`, or `src/lib.rs` and `src/main.rs`)
+  and the harness file must be reached that way. A `#[path]` module or
+  one declared by a macro is not followed, so a harness there fails the
+  gate rather than passing unchecked;
+- the harness `fn` carries `#[kani::proof]`, and no `cfg`, `cfg_attr`,
+  `test` or `ignore` attribute on it, on an item that encloses it, or as
+  an inner `#![...]` attribute of its file hides it (only the plain
+  `#[cfg(kani)]` wrapper is allowed). Attributes on other items in the
+  file do not matter;
+- the `Harness:` tag is a `///` doc comment line directly above the
+  harness, not a plain comment or string;
 - it calls the bound function, and has no `return`, `process::exit` or
   `abort(` that could end it before the asserts;
 - each bound clause is a top-level `assert!` statement of the harness.
@@ -216,6 +224,12 @@ harness is a function under `[sources] src` whose doc comment has the line
 - the harness file imports no macro named `assert`, `assert_eq` or
   `assert_ne`, and glob-imports only from `crate`, `self`, `super` or
   `kani`, so nothing can shadow the standard `assert!`.
+  `std::assert!` and `core::assert!` count as `assert!`.
+
+These rules are static checks of the source text, not a Rust compiler.
+They close the known ways to make a harness look checked when it is not,
+but they are not a proof that every harness runs. A competent reviewer
+should still read each harness.
 
 Kani escape hatches: `assume` in any form (including a bare `assume(...)`
 through `use kani::*`), `any_where`, `assert_unchecked`,
@@ -238,6 +252,8 @@ C source with ACSL annotations:
 - Escape hatches, tagged `TRUSTED: <ID>` like the Rust ones: inline
   assembly (`asm`, `__asm__`), ACSL `axiom` and `admit`, CBMC
   `__CPROVER_*` built-ins (such as `__CPROVER_assume`) and `__FRAMAC__`.
+  Lines ending in a backslash are joined before the patterns are
+  matched, so a directive split across lines is still caught.
   Outside the locked spec files, every preprocessor directive except a
   plain local `#include` is an escape hatch too: clauses are compared as
   text, so a `#define` in core code (for example

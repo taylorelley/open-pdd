@@ -153,6 +153,7 @@ pub fn run(p: &Project) -> GateResult {
         }
     }
 
+    let crate_roots = crate_roots(p);
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     let mut checked = 0usize;
     for s in p.sources.iter().filter(|s| s.role == Role::Core) {
@@ -180,6 +181,7 @@ pub fn run(p: &Project) -> GateResult {
                 &h,
                 crate::backend::ContractContext {
                     sources: &p.sources,
+                    crate_roots: &crate_roots,
                     tests: &p.tests,
                 },
             );
@@ -258,6 +260,39 @@ fn compare(
             );
         }
     }
+}
+
+/// The crate root files, relative to the config directory: the `[lib]`
+/// and `[[bin]]` paths in the Cargo.toml next to the configuration, or
+/// Cargo's defaults (`src/lib.rs`, `src/main.rs`).
+fn crate_roots(p: &Project) -> Vec<String> {
+    let mut roots = Vec::new();
+    let manifest = std::fs::read_to_string(p.loaded.resolve("Cargo.toml"))
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok());
+    let norm = |s: &str| s.trim_start_matches("./").replace('\\', "/");
+    match manifest
+        .as_ref()
+        .and_then(|m| m.get("lib"))
+        .and_then(|l| l.get("path"))
+        .and_then(|v| v.as_str())
+    {
+        Some(path) => roots.push(norm(path)),
+        None => roots.push("src/lib.rs".into()),
+    }
+    roots.push("src/main.rs".into());
+    if let Some(bins) = manifest
+        .as_ref()
+        .and_then(|m| m.get("bin"))
+        .and_then(|b| b.as_array())
+    {
+        for b in bins {
+            if let Some(path) = b.get("path").and_then(|v| v.as_str()) {
+                roots.push(norm(path));
+            }
+        }
+    }
+    roots
 }
 
 /// The module path of a source file, for example `src/spec.rs` -> `crate::spec`

@@ -52,6 +52,11 @@ fn cfg_kani_mod_re() -> &'static Regex {
     })
 }
 
+fn cfg_kani_attr_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"#\s*\[\s*cfg\s*\(\s*kani\s*\)\s*\]").unwrap())
+}
+
 fn mod_item_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^\s*(pub(\s*\([^)]*\))?\s+)?mod\s+\w+").unwrap())
@@ -61,7 +66,12 @@ fn mod_item_re() -> &'static Regex {
 /// `/// Harness: write`. The word boundary keeps `Harness: read` from
 /// matching `Harness: read_all`.
 fn harness_tag_re(name: &str) -> Regex {
-    Regex::new(&format!(r"Harness:\s*{}\b", regex::escape(name))).unwrap()
+    // Only in a doc comment line: a mention elsewhere is not a tag.
+    Regex::new(&format!(
+        r"(?m)^[ \t]*///[^\n]*?\bHarness:\s*{}\b",
+        regex::escape(name)
+    ))
+    .unwrap()
 }
 
 fn fn_item_re() -> &'static Regex {
@@ -89,7 +99,7 @@ fn early_exit_re() -> &'static Regex {
 
 fn assert_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\bassert\s*!\s*\(").unwrap())
+    RE.get_or_init(|| Regex::new(r"(?:\b(?:std|core)\s*::\s*)?\bassert\s*!\s*\(").unwrap())
 }
 
 /// What one harness contributes to the bound contract.
@@ -126,7 +136,13 @@ fn read_harness(s: &crate::project::SourceFile, tag_end: usize, target: &str) ->
         ));
         return out;
     }
-    let attrs = &code[tag_end..fn_start];
+    // Attributes on the harness: from the previous item boundary (so an
+    // attribute written above the doc tag counts too) to the fn keyword.
+    let attrs_from = masked[..fn_start]
+        .rfind([';', '{', '}'])
+        .map(|p| p + 1)
+        .unwrap_or(0);
+    let attrs = &code[attrs_from..fn_start];
     if !proof_attr_re().is_match(attrs) {
         out.errors.push(format!(
             "{target}: harness '{harness_name}' at {} is not marked #[kani::proof], so `cargo kani` never runs it",
@@ -243,9 +259,13 @@ fn linked_asserts(body: &str, target: &str) -> std::collections::BTreeSet<usize>
     .unwrap();
     let mut_arg = Regex::new(r"&\s*mut\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap();
     let let_re =
-        Regex::new(r"^\s*let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]*)?=([^=].*)$")
+        Regex::new(r"(?s)^\s*let\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]*)?=([^=].*)$")
             .unwrap();
-    let assign_re = Regex::new(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=([^=].*)$").unwrap();
+    let assign_re = Regex::new(r"(?s)^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=([^=].*)$").unwrap();
+    // Code that may or may not run: branches, loops, closures and
+    // short-circuit operators. A call inside it is not a definite effect,
+    // so it neither links an assert nor taints a variable.
+    let conditional = Regex::new(r"\b(?:if|match|while|for|loop)\b|&&|\||\?").unwrap();
     let ident = Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").unwrap();
 
     let mut tainted: HashSet<String> = HashSet::new();
@@ -283,22 +303,24 @@ fn linked_asserts(body: &str, target: &str) -> std::collections::BTreeSet<usize>
             continue;
         }
         let lead = from + (raw.len() - raw.trim_start().len());
+        let definite = !conditional.is_match(text);
         if assert_re().find(text).is_some_and(|m| m.start() == 0) {
-            if call.is_match(text) || mentions_taint(text, &tainted) {
+            if (definite && call.is_match(text)) || mentions_taint(text, &tainted) {
                 linked.insert(lead);
             }
-            continue;
-        }
-        let calls = call.is_match(text);
-        if let Some(c) = let_re.captures(text).or_else(|| assign_re.captures(text)) {
+        } else if let Some(c) = let_re.captures(text).or_else(|| assign_re.captures(text)) {
             let rhs = &c[2];
-            if call.is_match(rhs) || mentions_taint(rhs, &tainted) {
+            let from_target =
+                !conditional.is_match(rhs) && (call.is_match(rhs) || mentions_taint(rhs, &tainted));
+            if from_target {
                 tainted.insert(c[1].to_string());
             } else {
                 tainted.remove(&c[1]);
             }
         }
-        if calls {
+        // The call's effects on its receiver and &mut arguments, after the
+        // statement (an assert included) has run.
+        if definite && call.is_match(text) {
             for r in recv.captures_iter(text) {
                 tainted.insert(r[1].to_string());
             }
@@ -323,30 +345,137 @@ fn depth_at(b: &[u8], pos: usize) -> i32 {
     d
 }
 
-/// Problems with the file a harness lives in: `cargo kani` must compile
-/// it, and nothing in it may hide a harness behind a cfg.
-fn harness_file_errors(
-    s: &crate::project::SourceFile,
+fn is_plain_cfg_kani(attr: &str) -> bool {
+    attr.chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        == "#[cfg(kani)]"
+}
+
+/// Hiding attributes (other than the plain `#[cfg(kani)]`) on the items
+/// that enclose byte `pos` of `code`: the modules, impls or functions
+/// around a harness. An attribute on a sibling item (such as a
+/// `#[cfg(test)]` unit-test module) cannot hide the harness and is not
+/// reported.
+fn enclosing_hiding_attrs(code: &str, pos: usize) -> Vec<(usize, String)> {
+    let masked = rust::mask_attrs_and_literals(code);
+    let b = masked.as_bytes();
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, &c) in b.iter().enumerate().take(pos) {
+        match c {
+            b'{' => stack.push(i),
+            b'}' => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for open in stack {
+        let from = masked[..open]
+            .rfind([';', '{', '}'])
+            .map(|p| p + 1)
+            .unwrap_or(0);
+        for a in hiding_attr_re().find_iter(&code[from..open]) {
+            if !is_plain_cfg_kani(a.as_str()) {
+                out.push((from + a.start(), a.as_str().trim().to_string()));
+            }
+        }
+    }
+    // Inner attributes (#![cfg(...)]) apply to the whole file or module.
+    let inner = Regex::new(r"#\s*!\s*\[\s*(cfg|cfg_attr)\b[^\]]*\]?").unwrap();
+    for a in inner.find_iter(code) {
+        out.push((a.start(), a.as_str().trim().to_string()));
+    }
+    out
+}
+
+/// The source files `cargo kani` compiles: the crate roots and every file
+/// reached from them through `mod name;` declarations (name.rs or
+/// name/mod.rs beside the declaring file, or in its own directory for a
+/// non-root, non-mod.rs file). A declaration carrying a hiding attribute
+/// other than #[cfg(kani)], or a #[path] attribute, is not followed.
+fn compiled_files(
     sources: &[crate::project::SourceFile],
-    target: &str,
-) -> Vec<String> {
-    let mut errors = Vec::new();
-    // Any cfg other than the plain #[cfg(kani)] wrapper can hide the
-    // harness (or the module holding it) from `cargo kani`.
-    for (n, line) in s.code.lines().enumerate() {
-        for a in hiding_attr_re().find_iter(line) {
-            if cfg_kani_mod_re().is_match(a.as_str())
-                || a.as_str().replace(' ', "") == "#[cfg(kani)]"
+    roots: &[String],
+) -> std::collections::HashSet<String> {
+    use std::collections::HashSet;
+    let by_rel: std::collections::HashMap<&str, &crate::project::SourceFile> =
+        sources.iter().map(|s| (s.rel.as_str(), s)).collect();
+    let decl = Regex::new(r"\bmod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*;").unwrap();
+    let path_attr = Regex::new(r"#\s*\[\s*path\b").unwrap();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut queue: Vec<String> = roots
+        .iter()
+        .filter(|r| by_rel.contains_key(r.as_str()))
+        .cloned()
+        .collect();
+    while let Some(rel) = queue.pop() {
+        if !seen.insert(rel.clone()) {
+            continue;
+        }
+        let Some(s) = by_rel.get(rel.as_str()) else {
+            continue;
+        };
+        let path = std::path::Path::new(&rel);
+        let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let stem = path.file_stem().and_then(|x| x.to_str()).unwrap_or("");
+        let child_dir = if roots.contains(&rel) || stem == "mod" {
+            dir
+        } else {
+            dir.join(stem)
+        };
+        let masked = rust::mask_attrs_and_literals(&s.code);
+        for d in decl.captures_iter(&masked) {
+            let m = d.get(0).unwrap();
+            // Only declarations at the file's top level map to files
+            // directly; inline-module nesting is not followed.
+            if depth_at(masked.as_bytes(), m.start()) != 0 {
+                continue;
+            }
+            let from = masked[..m.start()]
+                .rfind([';', '{', '}'])
+                .map(|p| p + 1)
+                .unwrap_or(0);
+            let attrs = &s.code[from..m.start()];
+            if path_attr.is_match(attrs)
+                || hiding_attr_re()
+                    .find_iter(attrs)
+                    .any(|a| !is_plain_cfg_kani(a.as_str()))
             {
                 continue;
             }
-            errors.push(format!(
-                "{target}: {}:{} has '{}' in a harness file; only the plain #[cfg(kani)] wrapper is allowed, so no harness can be hidden from `cargo kani`",
-                s.rel,
-                n + 1,
-                a.as_str().trim()
-            ));
+            for cand in [
+                child_dir.join(format!("{}.rs", &d[1])),
+                child_dir.join(&d[1]).join("mod.rs"),
+            ] {
+                let c = cand.to_string_lossy().replace('\\', "/");
+                if by_rel.contains_key(c.as_str()) {
+                    queue.push(c);
+                }
+            }
         }
+    }
+    seen
+}
+
+/// Problems with the file a harness lives in: `cargo kani` must compile
+/// it, nothing around the harness may hide it behind a cfg, and nothing
+/// imported into it may shadow `assert!`.
+fn harness_file_errors(
+    s: &crate::project::SourceFile,
+    harness_pos: usize,
+    sources: &[crate::project::SourceFile],
+    roots: &[String],
+    target: &str,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (off, attr) in enclosing_hiding_attrs(&s.code, harness_pos) {
+        errors.push(format!(
+            "{target}: {}:{} has '{attr}' around the harness; only the plain #[cfg(kani)] wrapper is allowed, so no harness can be hidden from `cargo kani`",
+            s.rel,
+            rust::line_of(&s.code, off)
+        ));
     }
     // `use` items in a harness file: none may name an assertion macro (it
     // would shadow the standard one), and glob imports may come only from
@@ -377,49 +506,12 @@ fn harness_file_errors(
             ));
         }
     }
-    // The file must be part of the crate: the crate root, or a module
-    // that some source declares with `mod <name>;`.
-    let path = std::path::Path::new(&s.rel);
-    let stem = path.file_stem().and_then(|x| x.to_str()).unwrap_or("");
-    let module = if stem == "mod" {
-        path.parent()
-            .and_then(|p| p.file_name())
-            .and_then(|x| x.to_str())
-            .unwrap_or("")
-    } else {
-        stem
-    };
-    if !matches!(module, "lib" | "main") {
-        let decl = Regex::new(&format!(r"\bmod\s+(?:r#)?{}\s*;", regex::escape(module))).unwrap();
-        let mut declared = false;
-        for o in sources {
-            let masked = rust::mask_attrs_and_literals(&o.code);
-            for d in decl.find_iter(&masked) {
-                declared = true;
-                // Attributes on the declaration: only #[cfg(kani)] is allowed.
-                let from = masked[..d.start()]
-                    .rfind([';', '{', '}'])
-                    .map(|p| p + 1)
-                    .unwrap_or(0);
-                let attrs = &o.code[from..d.start()];
-                for a in hiding_attr_re().find_iter(attrs) {
-                    if a.as_str().replace(' ', "") != "#[cfg(kani)]" {
-                        errors.push(format!(
-                            "{target}: the module declaration for {} in {} carries '{}', which can stop `cargo kani` from compiling it",
-                            s.rel,
-                            o.rel,
-                            a.as_str().trim()
-                        ));
-                    }
-                }
-            }
-        }
-        if !declared {
-            errors.push(format!(
-                "{target}: {} holds a harness but no source declares `mod {module};`, so `cargo kani` never compiles it",
-                s.rel
-            ));
-        }
+    if !compiled_files(sources, roots).contains(&s.rel) {
+        errors.push(format!(
+            "{target}: {} holds a harness but is not reached from the crate root ({}) through `mod` declarations, so `cargo kani` never compiles it",
+            s.rel,
+            roots.join(", ")
+        ));
     }
     errors
 }
@@ -515,18 +607,19 @@ impl Backend for Kani {
         }
         let mut found = false;
         for s in ctx.sources {
-            let mut in_file = false;
             for m in tag.find_iter(&s.text) {
                 found = true;
-                in_file = true;
                 let hv = read_harness(s, m.end(), &h.name);
                 c.ensures.extend(hv.asserts);
                 c.warnings.extend(hv.warnings);
                 c.errors.extend(hv.errors);
-            }
-            if in_file {
-                c.errors
-                    .extend(harness_file_errors(s, ctx.sources, &h.name));
+                c.errors.extend(harness_file_errors(
+                    s,
+                    m.end(),
+                    ctx.sources,
+                    ctx.crate_roots,
+                    &h.name,
+                ));
             }
         }
         if !found {
@@ -538,13 +631,22 @@ impl Backend for Kani {
         c
     }
 
-    fn escape_exempt(&self, line: &str, next: &str) -> bool {
-        // The plain #[cfg(kani)] wrapper on a module of harnesses: it can
-        // only add proof code, not change what the shipped build runs.
-        let Some(c) = cfg_kani_mod_re().captures(line) else {
-            return false;
+    fn escape_view(&self, line: &str, next: &str) -> String {
+        // Blank string literals, then the plain #[cfg(kani)] wrapper on a
+        // module of harnesses: it can only add proof code, not change what
+        // the shipped build runs. Only the attribute is blanked; any code
+        // after it on the same line is still checked.
+        let masked = rust::mask_literals_outside_attrs(line);
+        let Some(c) = cfg_kani_mod_re().captures(&masked) else {
+            return masked;
         };
-        c.get(1).is_some() || mod_item_re().is_match(next)
+        if c.get(1).is_none() && !mod_item_re().is_match(next) {
+            return masked;
+        }
+        let attr = cfg_kani_attr_re().find(&masked).expect("matched above");
+        let mut out = masked.clone();
+        out.replace_range(attr.range(), &" ".repeat(attr.len()));
+        out
     }
 
     fn proved_meaning(&self) -> String {
@@ -700,8 +802,10 @@ mod tests {
 
     fn clauses_from(rel: &str, text: &str, name: &str) -> ContractClauses {
         let s = source(rel, text);
+        let roots = vec!["src/lib.rs".to_string()];
         let ctx = ContractContext {
             sources: std::slice::from_ref(&s),
+            crate_roots: &roots,
             tests: &[],
         };
         Kani.contract_clauses(&target(name), ctx)
@@ -742,6 +846,7 @@ fn proof_add_one() {
         let t = source("tests/h.rs", harness);
         let ctx = ContractContext {
             sources: &[],
+            crate_roots: &[],
             tests: std::slice::from_ref(&t),
         };
         let clauses = Kani.contract_clauses(&target("add_one"), ctx);
@@ -853,6 +958,124 @@ fn proof_write() {
         );
     }
 
+    fn clauses_from_files(files: &[(&str, &str)], roots: &[&str], name: &str) -> ContractClauses {
+        let srcs: Vec<SourceFile> = files.iter().map(|(r, t)| source(r, t)).collect();
+        let roots: Vec<String> = roots.iter().map(|r| r.to_string()).collect();
+        let ctx = ContractContext {
+            sources: &srcs,
+            crate_roots: &roots,
+            tests: &[],
+        };
+        Kani.contract_clauses(&target(name), ctx)
+    }
+
+    const H: &str =
+        "/// Harness: f\n#[kani::proof]\nfn proof_f() { let y = f(1); assert!(p(y)); }\n";
+
+    #[test]
+    fn a_sibling_cfg_test_module_does_not_hide_the_harness() {
+        let text = format!("#[cfg(test)]\nmod tests {{ #[test] fn t() {{}} }}\n{H}");
+        let c = clauses_from("src/lib.rs", &text, "f");
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+        // But a cfg on an enclosing module does.
+        let text = format!("#[cfg(test)]\nmod proofs {{\n{H}}}\n");
+        let c = clauses_from("src/lib.rs", &text, "f");
+        assert!(
+            c.errors.iter().any(|e| e.contains("#[cfg(test)]")),
+            "{:?}",
+            c.errors
+        );
+    }
+
+    #[test]
+    fn a_configured_crate_root_needs_no_mod_declaration() {
+        let c = clauses_from_files(&[("src/entry.rs", H)], &["src/entry.rs"], "f");
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+    }
+
+    #[test]
+    fn a_declaration_in_an_uncompiled_file_does_not_count() {
+        // src/orphan.rs is not reached from the root, so its `mod fake;`
+        // does not bring src/orphan/fake.rs into the build.
+        let c = clauses_from_files(
+            &[
+                ("src/lib.rs", "pub mod ring;\n"),
+                ("src/orphan.rs", "mod fake;\n"),
+                ("src/orphan/fake.rs", H),
+            ],
+            &["src/lib.rs"],
+            "f",
+        );
+        assert!(
+            c.errors
+                .iter()
+                .any(|e| e.contains("not reached from the crate root")),
+            "{:?}",
+            c.errors
+        );
+        // Reached through a declared chain, it counts.
+        let c = clauses_from_files(
+            &[
+                ("src/lib.rs", "pub mod a;\n"),
+                ("src/a.rs", "#[cfg(kani)]\nmod proofs;\n"),
+                ("src/a/proofs.rs", H),
+            ],
+            &["src/lib.rs"],
+            "f",
+        );
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+    }
+
+    #[test]
+    fn a_tag_mentioned_outside_a_doc_comment_is_not_a_harness() {
+        let t = source(
+            "tests/shell.rs",
+            "// see Harness: f in src\n#[test]\nfn t() {}\n",
+        );
+        let s = source("src/lib.rs", H);
+        let roots = vec!["src/lib.rs".to_string()];
+        let ctx = ContractContext {
+            sources: std::slice::from_ref(&s),
+            crate_roots: &roots,
+            tests: std::slice::from_ref(&t),
+        };
+        let c = Kani.contract_clauses(&target("f"), ctx);
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+    }
+
+    #[test]
+    fn qualified_std_assert_counts() {
+        let text = "/// Harness: f\n#[kani::proof]\nfn proof_f() {\n    let y = f(1);\n    std::assert!(p(y));\n}\n";
+        let c = clauses_from("src/lib.rs", text, "f");
+        assert_eq!(c.ensures, vec!["p(y)"]);
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+    }
+
+    #[test]
+    fn effects_of_a_call_inside_an_assert_carry_forward() {
+        let text = "/// Harness: write\n#[kani::proof]\nfn proof_write() {\n    let mut r = Ring::new();\n    assert!(ok(r.write(1)));\n    assert!(q(r.count()));\n}\n";
+        let c = clauses_from("src/lib.rs", text, "write");
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+    }
+
+    #[test]
+    fn a_conditional_call_does_not_link_later_asserts() {
+        let text = "/// Harness: write\n#[kani::proof]\nfn proof_write() {\n    let mut r = Ring::new();\n    let c: bool = any();\n    if c { r.write(1); }\n    assert!(q(r.count()));\n}\n";
+        let c = clauses_from("src/lib.rs", text, "write");
+        assert!(
+            c.errors.iter().any(|e| e.contains("does not check")),
+            "{:?}",
+            c.errors
+        );
+    }
+
+    #[test]
+    fn a_multiline_binding_is_tracked() {
+        let text = "/// Harness: f\n#[kani::proof]\nfn proof_f() {\n    let y = f(\n        1,\n    );\n    assert!(p(y));\n}\n";
+        let c = clauses_from("src/lib.rs", text, "f");
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+    }
+
     #[test]
     fn nested_asserts_do_not_count() {
         let text = r#"
@@ -876,7 +1099,10 @@ fn proof_f() {
         let text = "/// Harness: f\n#[kani::proof]\nfn proof_f() { assert!(p(f(1))); }\n";
         let clauses = clauses_from("src/orphan.rs", text, "f");
         assert!(
-            clauses.errors.iter().any(|e| e.contains("mod orphan;")),
+            clauses
+                .errors
+                .iter()
+                .any(|e| e.contains("not reached from the crate root")),
             "{:?}",
             clauses.errors
         );
@@ -884,11 +1110,24 @@ fn proof_f() {
 
     #[test]
     fn the_cfg_kani_module_wrapper_is_exempt_and_nothing_else() {
-        assert!(Kani.escape_exempt("#[cfg(kani)]", "mod verification {"));
-        assert!(Kani.escape_exempt("#[cfg(kani)] mod verification {", ""));
-        assert!(Kani.escape_exempt("#[cfg(kani)]", "pub(crate) mod proofs;"));
-        assert!(!Kani.escape_exempt("#[cfg(kani)]", "fn count() -> usize {"));
-        assert!(!Kani.escape_exempt("#[cfg(not(kani))]", "mod verification {"));
-        assert!(!Kani.escape_exempt("if cfg!(kani) { 1 } else { 2 }", ""));
+        let hit = |line: &str, next: &str| {
+            let view = Kani.escape_view(line, next);
+            Regex::new(&ESCAPE_HATCHES.join("|"))
+                .unwrap()
+                .is_match(&view)
+        };
+        assert!(!hit("#[cfg(kani)]", "mod verification {"));
+        assert!(!hit("#[cfg(kani)] mod verification {", ""));
+        assert!(!hit("#[cfg(kani)]", "pub(crate) mod proofs;"));
+        assert!(hit("#[cfg(kani)]", "fn count() -> usize {"));
+        assert!(hit("#[cfg(not(kani))]", "mod verification {"));
+        assert!(hit("if cfg!(kani) { 1 } else { 2 }", ""));
+        // Code after the wrapper on the same line is still checked.
+        assert!(hit(
+            "#[cfg(kani)] mod verification { fn restrict() { kani::assume(false); }",
+            ""
+        ));
+        // A string is not an assumption.
+        assert!(!hit("pub fn word() -> &'static str { \"assume\" }", ""));
     }
 }

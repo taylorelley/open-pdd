@@ -46,21 +46,32 @@ pub fn run(p: &Project) -> GateResult {
         }
         let lines: Vec<&str> = s.text.lines().collect();
         let code_lines: Vec<&str> = s.code.lines().collect();
-        for (n, code) in code_lines.iter().enumerate() {
-            let Some(m) = escape_re
-                .find(code)
-                .or_else(|| extra_re.and_then(|re| re.find(code)))
-            else {
-                continue;
-            };
-            let next = code_lines[n + 1..]
+        let mut n = 0;
+        while n < code_lines.len() {
+            // A logical line: physical lines joined at a trailing
+            // backslash (C and macro continuations), so `#\` + newline +
+            // ` define` reads as `# define`. Reported at its first line.
+            let first = n;
+            let mut logical = code_lines[n].to_string();
+            while logical.trim_end().ends_with('\\') && n + 1 < code_lines.len() {
+                let t = logical.trim_end();
+                logical = format!("{}{}", &t[..t.len() - 1], code_lines[n + 1]);
+                n += 1;
+            }
+            n += 1;
+            let next = code_lines[n.min(code_lines.len())..]
                 .iter()
                 .find(|l| !l.trim().is_empty())
                 .copied()
                 .unwrap_or("");
-            if p.backend.escape_exempt(code, next) {
+            let view = p.backend.escape_view(&logical, next);
+            let Some(m) = escape_re
+                .find(&view)
+                .or_else(|| extra_re.and_then(|re| re.find(&view)))
+            else {
                 continue;
-            }
+            };
+            let n = first;
             hatches += 1;
             let here = lines.get(n).copied().unwrap_or("");
             let prev = if n > 0 {

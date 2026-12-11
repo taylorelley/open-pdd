@@ -66,6 +66,9 @@ pub struct ContractClauses {
 pub struct ContractContext<'a> {
     /// Spec, core and other sources under [sources] src.
     pub sources: &'a [crate::project::SourceFile],
+    /// Crate root files (config-relative paths): the Cargo lib and bin
+    /// target paths, from the manifest next to the configuration.
+    pub crate_roots: &'a [String],
     /// Test sources under [sources] tests.
     pub tests: &'a [crate::project::SourceFile],
 }
@@ -87,12 +90,14 @@ pub trait Backend {
     fn role_escape_patterns(&self, _role: crate::project::Role) -> &'static [&'static str] {
         &[]
     }
-    /// Whether a matched line is a known-safe use of an escape pattern.
-    /// `line` and `next` are comment-free code lines. Kani uses this for
-    /// the plain `#[cfg(kani)]` wrapper on a harness module, which can
-    /// only add proof code, never change what the shipped build runs.
-    fn escape_exempt(&self, _line: &str, _next: &str) -> bool {
-        false
+    /// The text of one logical line that the escape patterns are matched
+    /// against. `line` and `next` are comment-free code lines (`next` is
+    /// the next non-blank one). Rust backends blank string literals (so a
+    /// string "assume" is not an assumption); Kani also blanks the plain
+    /// `#[cfg(kani)]` wrapper on a harness module, which can only add
+    /// proof code, while the rest of that line is still checked.
+    fn escape_view(&self, line: &str, _next: &str) -> String {
+        crate::rust::mask_literals_outside_attrs(line)
     }
     /// Whether a source file is verified by this backend's machinery
     /// (Verus: contains a `verus!` block; Kani: any Rust source under src).
