@@ -65,6 +65,21 @@ fn mod_item_re() -> &'static Regex {
 /// The doc tag that binds a harness to a core function, e.g.
 /// `/// Harness: write`. The word boundary keeps `Harness: read` from
 /// matching `Harness: read_all`.
+/// The `Harness:` doc tags for `name` in a file: matches of
+/// [`harness_tag_re`] whose `///` is a real comment. In `code` comments
+/// are blanked and string contents kept, so a `///` line inside a string
+/// literal (such as a raw string in a test) is still there and is skipped.
+fn harness_tags<'t>(f: &'t crate::project::SourceFile, name: &str) -> Vec<regex::Match<'t>> {
+    let code = f.code.as_bytes();
+    harness_tag_re(name)
+        .find_iter(&f.text)
+        .filter(|m| {
+            let slash = m.start() + f.text[m.start()..].find("///").unwrap_or(0);
+            code.get(slash).is_none_or(|&c| c != b'/')
+        })
+        .collect()
+}
+
 fn harness_tag_re(name: &str) -> Regex {
     // Only in a doc comment line: a mention elsewhere is not a tag.
     Regex::new(&format!(
@@ -602,7 +617,6 @@ impl Backend for Kani {
         // carries #[kani::proof], is not hidden by a cfg, calls the bound
         // function, does not return early, and asserts each bound clause
         // as a top-level statement.
-        let tag = harness_tag_re(&h.name);
         let mut c = ContractClauses {
             requires: Vec::new(),
             ensures: Vec::new(),
@@ -610,7 +624,7 @@ impl Backend for Kani {
             errors: Vec::new(),
         };
         for t in ctx.tests {
-            if tag.is_match(&t.text) {
+            if !harness_tags(t, &h.name).is_empty() {
                 c.errors.push(format!(
                     "{}: 'Harness: {}' in {} is under the tests directory, which `cargo kani` does not run; put proof harnesses under src",
                     h.name, h.name, t.rel
@@ -619,7 +633,7 @@ impl Backend for Kani {
         }
         let mut found = false;
         for s in ctx.sources {
-            for m in tag.find_iter(&s.text) {
+            for m in harness_tags(s, &h.name) {
                 found = true;
                 let hv = read_harness(s, m.end(), &h.name);
                 c.ensures.extend(hv.asserts);
@@ -983,6 +997,36 @@ fn proof_write() {
 
     const H: &str =
         "/// Harness: f\n#[kani::proof]\nfn proof_f() { let y = f(1); assert!(p(y)); }\n";
+
+    #[test]
+    fn a_tag_inside_a_string_in_a_test_is_not_a_harness() {
+        let srcs = vec![source("src/lib.rs", H)];
+        let tests = vec![source(
+            "tests/doc.rs",
+            "const EXAMPLE: &str = r#\"\n/// Harness: f\n\"#;\n",
+        )];
+        let roots = vec!["src/lib.rs".to_string()];
+        let ctx = ContractContext {
+            sources: &srcs,
+            crate_roots: &roots,
+            tests: &tests,
+        };
+        let c = Kani.contract_clauses(&target("f"), ctx);
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+        // A real doc tag under tests/ is still rejected.
+        let tests = vec![source("tests/fake.rs", H)];
+        let ctx = ContractContext {
+            sources: &srcs,
+            crate_roots: &roots,
+            tests: &tests,
+        };
+        let c = Kani.contract_clauses(&target("f"), ctx);
+        assert!(
+            c.errors.iter().any(|e| e.contains("tests directory")),
+            "{:?}",
+            c.errors
+        );
+    }
 
     #[test]
     fn a_sibling_cfg_test_module_does_not_hide_the_harness() {
