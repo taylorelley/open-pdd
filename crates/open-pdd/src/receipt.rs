@@ -8,6 +8,10 @@ use serde_json::Value;
 #[derive(Serialize)]
 pub struct Receipt {
     pub title: String,
+    /// The standards profile in force, and whether the configuration
+    /// chose it (false: the default applied).
+    pub profile: String,
+    pub profile_chosen: bool,
     pub assurance_level: Option<String>,
     pub requirements: Vec<ReqRow>,
     pub register: Vec<RegRow>,
@@ -146,6 +150,8 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
     let run = with_results.then(|| run_info(p));
     Receipt {
         title: cfg.project.name.clone(),
+        profile: cfg.profile().name.to_string(),
+        profile_chosen: cfg.project.profile.is_some(),
         assurance_level: cfg.project.assurance_level.clone(),
         requirements,
         register,
@@ -243,12 +249,23 @@ pub fn markdown(r: &Receipt, p: &Project) -> String {
         cfg.register.file,
         p.loaded.config_rel()
     ));
+    let prof = cfg.profile();
+    o.push_str(&format!(
+        "Standards profile: {} (`{}`{}).\n\n",
+        prof.title,
+        prof.name,
+        if r.profile_chosen {
+            ""
+        } else {
+            ", the default: no profile is set in the configuration"
+        }
+    ));
     if let Some(al) = &r.assurance_level {
         o.push_str(&format!(
             "Assurance level (from the configuration): {al}.\n\n"
         ));
     }
-    o.push_str("Each requirement is **proved** (Verus checks the bound contract or cited spec for every input), **tested** (requirement-based tests, with any trusted code listed below) or **assumed** (a trusted-boundary entry, with its own covering evidence and sign-off).\n\n");
+    o.push_str(&format!("Each requirement is **proved** ({}), **tested** (requirement-based tests, with any trusted code listed below) or **assumed** (a trusted-boundary entry, with its own covering evidence and sign-off).\n\n", p.backend.proved_meaning()));
     o.push_str(
         "## Requirements\n\n| Requirement | Summary | Evidence | Where |\n|---|---|---|---|\n",
     );

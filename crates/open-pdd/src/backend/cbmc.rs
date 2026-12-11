@@ -23,6 +23,20 @@ impl Backend for Cbmc {
     fn escape_patterns(&self) -> &'static [&'static str] {
         super::c::escape_patterns()
     }
+    fn role_escape_patterns(&self, role: crate::project::Role) -> &'static [&'static str] {
+        super::c::role_escape_patterns(role)
+    }
+    fn escape_view(&self, line: &str, _next: &str) -> String {
+        // C: match the line as written (string masking is Rust-specific).
+        line.to_string()
+    }
+    fn escape_source(&self, code: &str) -> String {
+        // C: match the source as written (string masking is Rust-specific).
+        code.to_string()
+    }
+    fn preprocessor_lines(&self, text: &str) -> Option<Vec<(usize, usize, String, String)>> {
+        Some(crate::c::preprocessor_lines(text))
+    }
     fn verified_source(&self, _code: &str) -> bool {
         super::c::verified_source()
     }
@@ -53,8 +67,23 @@ impl Backend for Cbmc {
     fn checks_imports(&self) -> bool {
         false
     }
+    fn checks_contract_clauses(&self) -> bool {
+        // CBMC checks the harness's assertions and runtime errors, not
+        // ACSL requires/ensures.
+        false
+    }
     fn contract_clauses(&self, h: &FnHeader, _ctx: ContractContext) -> ContractClauses {
-        super::c::contract_clauses(h)
+        let mut c = super::c::contract_clauses(h);
+        if !c.requires.is_empty() || !c.ensures.is_empty() {
+            c.errors.push(format!(
+                "{}: has ACSL requires/ensures, but CBMC does not check ACSL contracts; use prover = \"frama-c\" for contract-bearing code",
+                h.name
+            ));
+        }
+        c
+    }
+    fn proved_meaning(&self) -> String {
+        "CBMC checks the harness assertions and runtime errors within its unwinding bounds".into()
     }
     fn locates_functions(&self) -> bool {
         false
@@ -111,7 +140,7 @@ impl Backend for Cbmc {
     }
 
     fn install_hint(&self) -> String {
-        "Install CBMC (the distribution package, pinned in toolchain/versions.env) and put cbmc on PATH.".into()
+        "Install the CBMC release pinned in toolchain/c-tools.env and put cbmc on PATH.".into()
     }
 }
 

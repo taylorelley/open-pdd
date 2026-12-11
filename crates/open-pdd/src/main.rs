@@ -15,8 +15,15 @@ open-pdd: verification gates, spec lock and receipts for proof-driven developmen
 Usage:
   open-pdd [--config <path>] check [--gate <name>]... [--all] [--baseline <git-ref>] [--json]
   open-pdd [--config <path>] lock
+  open-pdd [--config <dir>] init --name <text> --package <name> [--profile <profile>]
+                                [--assurance-level <AL>] [--prover <prover>]
+  open-pdd profiles
   open-pdd [--config <path>] receipt [--check] [--with-results] [--out <path>] [--json <path>]
   open-pdd --version | --help
+
+Profiles: the compliance standard a project follows, chosen at init and
+          written to open-pdd.toml. `open-pdd profiles` lists them; the
+          default is generic (no domain standard).
 
 Gates: spec-lock, trace, escape-hatch, contract (static, the default set),
        verify, test, mutate (run tools; included by --all).
@@ -35,6 +42,11 @@ struct Args {
     with_results: bool,
     out: Option<String>,
     json_out: Option<String>,
+    name: Option<String>,
+    package: Option<String>,
+    profile: Option<String>,
+    assurance_level: Option<String>,
+    prover: Option<String>,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
@@ -50,6 +62,11 @@ fn parse_args() -> Result<Option<Args>, String> {
         with_results: false,
         out: None,
         json_out: None,
+        name: None,
+        package: None,
+        profile: None,
+        assurance_level: None,
+        prover: None,
     };
     let value = |it: &mut dyn Iterator<Item = String>, flag: &str| {
         it.next().ok_or_else(|| format!("{flag} needs a value"))
@@ -73,6 +90,11 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--check" => a.check = true,
             "--with-results" => a.with_results = true,
             "--out" => a.out = Some(value(&mut it, &arg)?),
+            "--name" => a.name = Some(value(&mut it, &arg)?),
+            "--package" => a.package = Some(value(&mut it, &arg)?),
+            "--profile" => a.profile = Some(value(&mut it, &arg)?),
+            "--assurance-level" => a.assurance_level = Some(value(&mut it, &arg)?),
+            "--prover" => a.prover = Some(value(&mut it, &arg)?),
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
             s if a.command.is_empty() => a.command = s.to_string(),
             s => return Err(format!("unexpected argument {s}")),
@@ -85,6 +107,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         "check" => &["gates", "all", "baseline", "json"],
         "lock" => &[],
         "receipt" => &["check", "with_results", "out", "json_out"],
+        "init" => &["name", "package", "profile", "assurance_level", "prover"],
+        "profiles" => &[],
         c => return Err(format!("unknown command {c}")),
     };
     let used = [
@@ -96,6 +120,11 @@ fn parse_args() -> Result<Option<Args>, String> {
         ("with_results", a.with_results),
         ("out", a.out.is_some()),
         ("json_out", a.json_out.is_some()),
+        ("name", a.name.is_some()),
+        ("package", a.package.is_some()),
+        ("profile", a.profile.is_some()),
+        ("assurance_level", a.assurance_level.is_some()),
+        ("prover", a.prover.is_some()),
     ];
     for (name, set) in used {
         if set && !allowed.contains(&name) {
@@ -137,6 +166,39 @@ fn main() -> ExitCode {
 }
 
 fn run(a: Args) -> Result<bool, String> {
+    match a.command.as_str() {
+        "profiles" => {
+            print!("{}", open_pdd::init::profiles_text());
+            return Ok(true);
+        }
+        "init" => {
+            let dir = std::path::PathBuf::from(a.config.as_deref().unwrap_or("."));
+            let o = open_pdd::init::InitOptions {
+                name: a.name.clone().unwrap_or_default(),
+                package: a.package.clone().unwrap_or_default(),
+                profile: a
+                    .profile
+                    .clone()
+                    .unwrap_or_else(|| open_pdd::config::DEFAULT_PROFILE.into()),
+                assurance_level: a.assurance_level.clone(),
+                prover: a.prover.clone().unwrap_or_else(|| "verus".into()),
+            };
+            for w in open_pdd::init::init(&dir, &o)? {
+                println!("open-pdd init: wrote {w}");
+            }
+            println!(
+                "open-pdd init: standards profile {}{}",
+                o.profile,
+                if a.profile.is_none() {
+                    " (the default; pass --profile to choose another, `open-pdd profiles` lists them)"
+                } else {
+                    ""
+                }
+            );
+            return Ok(true);
+        }
+        _ => {}
+    }
     let loaded = Loaded::load(a.config.as_deref())?;
     match a.command.as_str() {
         "lock" => {

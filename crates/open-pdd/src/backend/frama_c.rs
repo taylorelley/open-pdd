@@ -39,6 +39,20 @@ impl Backend for FramaC {
     fn escape_patterns(&self) -> &'static [&'static str] {
         super::c::escape_patterns()
     }
+    fn role_escape_patterns(&self, role: crate::project::Role) -> &'static [&'static str] {
+        super::c::role_escape_patterns(role)
+    }
+    fn escape_view(&self, line: &str, _next: &str) -> String {
+        // C: match the line as written (string masking is Rust-specific).
+        line.to_string()
+    }
+    fn escape_source(&self, code: &str) -> String {
+        // C: match the source as written (string masking is Rust-specific).
+        code.to_string()
+    }
+    fn preprocessor_lines(&self, text: &str) -> Option<Vec<(usize, usize, String, String)>> {
+        Some(crate::c::preprocessor_lines(text))
+    }
     fn verified_source(&self, _code: &str) -> bool {
         super::c::verified_source()
     }
@@ -72,6 +86,10 @@ impl Backend for FramaC {
     fn contract_clauses(&self, h: &FnHeader, _ctx: ContractContext) -> ContractClauses {
         super::c::contract_clauses(h)
     }
+    fn proved_meaning(&self) -> String {
+        "Frama-C/WP proves the bound ACSL contract for every input that meets its requires clauses"
+            .into()
+    }
     fn locates_functions(&self) -> bool {
         false
     }
@@ -91,15 +109,34 @@ impl Backend for FramaC {
     }
 
     fn parse_verify(&self, output: &str) -> VerifyParse {
-        let (proved, failed, unknown) = CCommon::parse_stats(output);
-        let has_stats = proved + failed + unknown > 0;
-        let (results, summary) = if has_stats {
-            (
-                vec![(proved, failed)],
-                format!("{proved} proved, {failed} failed, {unknown} unknown"),
-            )
-        } else {
-            (Vec::new(), "no verification result".to_string())
+        // WP's "Proved goals: X / Y" line is the verdict: every scheduled
+        // goal must be proved (Qed or a solver such as Alt-Ergo). The
+        // statistics block says why the rest were not; any goal that is
+        // unproved and not reported as Failed counts as undecided, so a
+        // status line WP prints in another form can never read as a pass.
+        let (_qed, mut failed, mut unknown) = CCommon::parse_stats(output);
+        let (results, summary) = match proved_goals(output) {
+            Some((proved, total)) => {
+                let unproved = total.saturating_sub(proved);
+                if failed + unknown < unproved {
+                    unknown = unproved - failed;
+                }
+                if total == 0 {
+                    // Nothing was proved because nothing was scheduled.
+                    failed = failed.max(1);
+                }
+                (
+                    vec![(proved, failed)],
+                    format!(
+                        "{proved} / {total} goals proved, {failed} failed, {unknown} undecided"
+                    ),
+                )
+            }
+            None => {
+                failed = 0;
+                unknown = 0;
+                (Vec::new(), "no verification result".to_string())
+            }
         };
         VerifyParse {
             results,
@@ -110,7 +147,7 @@ impl Backend for FramaC {
     }
 
     fn no_result_message(&self) -> String {
-        "no WP statistics (Qed/Failed/Timeout) in the Frama-C output".into()
+        "no 'Proved goals: X / Y' line in the Frama-C/WP output".into()
     }
 
     fn mutant_outcome(&self, ok: bool, output: &str) -> MutantOutcome {
@@ -145,7 +182,7 @@ impl Backend for FramaC {
     }
 
     fn install_hint(&self) -> String {
-        "Install pinned Frama-C (scripts/install-tools.sh with FVA_TOOLS_C=1, or nix develop) and put frama-c on PATH.".into()
+        "Install the Frama-C release pinned in toolchain/c-tools.env (opam) and put frama-c on PATH.".into()
     }
 }
 
@@ -208,7 +245,32 @@ mod tests {
     fn output_without_statistics_has_no_result() {
         let p = FramaC.parse_verify("[kernel] Frama-C aborted: invalid user input.");
         assert!(p.results.is_empty());
-        assert!(FramaC.no_result_message().contains("statistics"));
+        assert!(FramaC.no_result_message().contains("Proved goals"));
+    }
+
+    #[test]
+    fn every_goal_must_be_proved() {
+        // Fewer goals proved than scheduled, with no Failed/Timeout line:
+        // the missing goals are undecided, which fails the gate.
+        let p = FramaC.parse_verify(
+            "[wp] Proved goals:   30 / 31\n  Qed:            16\n  Alt-Ergo :      14\n",
+        );
+        assert_eq!(p.errors, 0);
+        assert_eq!(p.unknown, 1, "{}", p.summary);
+        // Goals proved by Alt-Ergo count, not only Qed.
+        let ok = FramaC.parse_verify(&fixture("wp-success"));
+        assert!(
+            ok.summary.starts_with("31 / 31 goals proved"),
+            "{}",
+            ok.summary
+        );
+        assert_eq!(ok.errors + ok.unknown, 0);
+    }
+
+    #[test]
+    fn no_goals_is_not_a_pass() {
+        let p = FramaC.parse_verify("[wp] Proved goals:    0 / 0\n");
+        assert!(p.errors > 0, "{}", p.summary);
     }
 
     #[test]

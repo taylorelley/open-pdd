@@ -9,6 +9,18 @@ use std::sync::OnceLock;
 /// Replace every comment with spaces, keeping byte offsets and newlines, so
 /// line numbers stay the same. String and character literals are kept.
 pub fn strip_comments(src: &str) -> String {
+    strip_comments_impl(src, &mut Vec::new())
+}
+
+/// Byte offsets where a line comment (`//`, including `///`) starts: not
+/// inside a block comment or a string or character literal.
+pub fn line_comment_starts(src: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    strip_comments_impl(src, &mut starts);
+    starts
+}
+
+fn strip_comments_impl(src: &str, line_starts: &mut Vec<usize>) -> String {
     let b = src.as_bytes();
     let n = b.len();
     let mut out: Vec<u8> = Vec::with_capacity(n);
@@ -18,6 +30,7 @@ pub fn strip_comments(src: &str) -> String {
         let c = b[i];
         let next = if i + 1 < n { b[i + 1] } else { 0 };
         if c == b'/' && next == b'/' {
+            line_starts.push(i);
             while i < n && b[i] != b'\n' {
                 out.push(b' ');
                 i += 1;
@@ -476,6 +489,41 @@ pub fn mask_attrs_and_literals(code: &str) -> String {
     }
     // Blanked ranges start and end on ASCII delimiters, so whole characters
     // are replaced and the result is valid UTF-8 of the same length.
+    String::from_utf8(out).unwrap_or_else(|_| code.to_string())
+}
+
+/// Blank out string and character literals outside attributes, keeping
+/// byte offsets and newlines. Attributes are kept whole (with any strings
+/// in them, such as `cfg(feature = "...")`), so a check can still read
+/// them, while text in an ordinary string is never read as code.
+pub fn mask_literals_outside_attrs(code: &str) -> String {
+    let b = code.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'#' {
+            let mut j = i + 1;
+            if j < b.len() && b[j] == b'!' {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b'[' {
+                if let Some(close) = matching_skipping_strings(b, j) {
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        if let Some(end) = literal_end(b, i) {
+            for c in out.iter_mut().take(end.min(b.len())).skip(i) {
+                if *c != b'\n' {
+                    *c = b' ';
+                }
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
     String::from_utf8(out).unwrap_or_else(|_| code.to_string())
 }
 

@@ -15,11 +15,15 @@ Evidence: proved
 Write. Appending a byte to a non-full buffer stores it and increases the
 count by one; appending to a full buffer is refused and changes nothing.
 
-Evidence: proved
+Evidence: tested
+
+Not proved: The proof harness starts from an empty buffer, so the refused write on a full buffer is never reached, and no proof says which byte is stored.
 
 ### RB-003
 Read. Removing a byte from a non-empty buffer returns the oldest byte and
 decreases the count by one; reading an empty buffer returns None and
 changes nothing.
 
-Evidence: proved
+Evidence: tested
+
+Not proved: No proof covers which byte a read returns for an arbitrary buffer: FIFO order is checked only on concrete values, which is test-level evidence.

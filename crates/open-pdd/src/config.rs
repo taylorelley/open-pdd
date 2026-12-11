@@ -76,22 +76,88 @@ impl Backend {
     }
 }
 
+/// A standards profile: the compliance standard a project is developed
+/// against, chosen once at project start (`open-pdd init --profile`, or
+/// `profile` in `[project]`). The gates are the same under every profile;
+/// a profile adds configuration rules and is named in the receipt.
+pub struct Profile {
+    pub name: &'static str,
+    pub title: &'static str,
+    pub summary: &'static str,
+}
+
+/// The default profile when `[project] profile` is not set.
+pub const DEFAULT_PROFILE: &str = "generic";
+
+/// Every profile this version implements. Add a profile here, with its
+/// rules in [`Config::validate`] and a section in docs/cli.md.
+pub const PROFILES: &[Profile] = &[
+    Profile {
+        name: "generic",
+        title: "Generic (no compliance standard)",
+        summary: "The default. No domain standard; the gates and evidence labels apply as documented. assurance_level, if set, is informative.",
+    },
+    Profile {
+        name: "do-278a",
+        title: "DO-278A (CNS/ATM ground software)",
+        summary: "Requires assurance_level AL1 to AL6. AL1 to AL3 also require register.require_signoff = true. See docs/architecture.md; its standards statements are marked [verify].",
+    },
+];
+
+pub fn profile(name: &str) -> Option<&'static Profile> {
+    PROFILES.iter().find(|p| p.name == name)
+}
+
+fn profile_names() -> String {
+    PROFILES
+        .iter()
+        .map(|p| format!("{:?}", p.name))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
         self.backend.validate()?;
         match self.project.profile.as_deref() {
             None | Some("generic") => Ok(()),
             Some("do-278a") => {
-                if self.project.assurance_level.is_none() {
-                    Err("profile \"do-278a\" requires project.assurance_level to be set".into())
-                } else {
-                    Ok(())
+                let Some(al) = self.project.assurance_level.as_deref() else {
+                    return Err(
+                        "profile \"do-278a\" requires project.assurance_level (AL1 to AL6)".into(),
+                    );
+                };
+                let n = match al {
+                    "AL1" => 1,
+                    "AL2" => 2,
+                    "AL3" => 3,
+                    "AL4" => 4,
+                    "AL5" => 5,
+                    "AL6" => 6,
+                    other => {
+                        return Err(format!(
+                        "profile \"do-278a\": assurance_level {other:?} is not one of AL1 to AL6"
+                    ))
+                    }
+                };
+                if n <= 3 && !self.register.require_signoff {
+                    return Err(format!(
+                        "profile \"do-278a\" at {al} requires [register] require_signoff = true"
+                    ));
                 }
+                Ok(())
             }
             Some(other) => Err(format!(
-                "unknown project profile {other:?}; expected \"generic\" or \"do-278a\""
+                "unknown project profile {other:?}; expected one of {}",
+                profile_names()
             )),
         }
+    }
+
+    /// The profile in force: the one set in `[project]`, or the default.
+    pub fn profile(&self) -> &'static Profile {
+        profile(self.project.profile.as_deref().unwrap_or(DEFAULT_PROFILE))
+            .expect("validate() accepts only known profiles")
     }
 }
 
@@ -104,8 +170,9 @@ pub struct Project {
     pub workspace: String,
     #[serde(default)]
     pub assurance_level: Option<String>,
-    /// \"generic\" (default) or \"do-278a\". The domain is never built in;
-    /// DO-278A is an optional profile (FVA BUILD_BRIEF.md non-negotiable 5).
+    /// The standards profile, one of [`PROFILES`]. Unset means
+    /// [`DEFAULT_PROFILE`] ("generic"); `open-pdd init` always writes it
+    /// so the choice is explicit from project start.
     #[serde(default)]
     pub profile: Option<String>,
 }
@@ -396,6 +463,28 @@ assurance_level = "AL4"
         )
         .unwrap();
         cfg.validate().unwrap();
+        assert_eq!(cfg.profile().name, "do-278a");
+    }
+
+    #[test]
+    fn do278a_profile_checks_the_assurance_level() {
+        let bad = parse(
+            "[project]\nname = \"t\"\npackage = \"t\"\nprofile = \"do-278a\"\nassurance_level = \"DAL-B\"\n",
+        )
+        .unwrap();
+        assert!(bad.validate().unwrap_err().contains("AL1 to AL6"));
+        let al3 = "[project]\nname = \"t\"\npackage = \"t\"\nprofile = \"do-278a\"\nassurance_level = \"AL3\"\n";
+        let err = parse(al3).unwrap().validate().unwrap_err();
+        assert!(err.contains("require_signoff"), "{err}");
+        let ok = parse(&format!("{al3}\n[register]\nrequire_signoff = true\n")).unwrap();
+        ok.validate().unwrap();
+    }
+
+    #[test]
+    fn unset_profile_means_generic() {
+        let cfg = parse(MINIMAL).unwrap();
+        assert_eq!(cfg.profile().name, DEFAULT_PROFILE);
+        assert_eq!(DEFAULT_PROFILE, "generic");
     }
 
     #[test]

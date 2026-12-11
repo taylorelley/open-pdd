@@ -54,6 +54,9 @@ pub struct ContractClauses {
     pub ensures: Vec<String>,
     /// Findings the gate should warn about (full messages).
     pub warnings: Vec<String>,
+    /// Findings that fail the gate (full messages): for example a Kani
+    /// harness that `cargo kani` would never run.
+    pub errors: Vec<String>,
 }
 
 /// What the `contract` gate can see while extracting one function's
@@ -63,6 +66,9 @@ pub struct ContractClauses {
 pub struct ContractContext<'a> {
     /// Spec, core and other sources under [sources] src.
     pub sources: &'a [crate::project::SourceFile],
+    /// Crate root files (config-relative paths): the Cargo lib and bin
+    /// target paths, from the manifest next to the configuration.
+    pub crate_roots: &'a [String],
     /// Test sources under [sources] tests.
     pub tests: &'a [crate::project::SourceFile],
 }
@@ -78,6 +84,36 @@ pub trait Backend {
     // -- escape-hatch gate --
     /// Regex patterns for constructs that add unchecked assumptions.
     fn escape_patterns(&self) -> &'static [&'static str];
+    /// Further patterns that count as escape hatches only in files of the
+    /// given role. C uses this for preprocessor directives outside the
+    /// locked spec: a `#define` in core code can rewrite a bound clause.
+    fn role_escape_patterns(&self, _role: crate::project::Role) -> &'static [&'static str] {
+        &[]
+    }
+    /// The text of one logical line that the escape patterns are matched
+    /// against. `line` and `next` are comment-free code lines (`next` is
+    /// the next non-blank one). Rust backends blank string literals (so a
+    /// string "assume" is not an assumption); Kani also blanks the plain
+    /// `#[cfg(kani)]` wrapper on a harness module, which can only add
+    /// proof code, while the rest of that line is still checked.
+    fn escape_view(&self, line: &str, _next: &str) -> String {
+        line.to_string()
+    }
+    /// The whole-file text the escape gate splits into lines, made once
+    /// so state that spans lines (a multi-line string) is read right. The
+    /// default (Rust) blanks string and character literals outside
+    /// attributes, so text in a string is never read as code.
+    fn escape_source(&self, code: &str) -> String {
+        crate::rust::mask_literals_outside_attrs(code)
+    }
+    /// For languages with a preprocessor: the logical lines it sees, as
+    /// (first line, last line, text with annotation comments kept, text
+    /// with every comment as a space). The escape gate checks these too,
+    /// so a directive or name split by a comment or continuation is
+    /// still caught. `None` for languages without one.
+    fn preprocessor_lines(&self, _text: &str) -> Option<Vec<(usize, usize, String, String)>> {
+        None
+    }
     /// Whether a source file is verified by this backend's machinery
     /// (Verus: contains a `verus!` block; Kani: any Rust source under src).
     fn verified_source(&self, code: &str) -> bool;
@@ -104,6 +140,12 @@ pub trait Backend {
     /// True for Verus and Kani; C contracts are ACSL expressions, so C
     /// backends answer false and the clauses are compared as text.
     fn clause_must_be_spec_call(&self) -> bool {
+        true
+    }
+    /// Whether this prover checks the bound requires/ensures clauses. CBMC
+    /// does not check ACSL contracts, so it answers false and the gate
+    /// rejects any bound clause rather than pass it unchecked.
+    fn checks_contract_clauses(&self) -> bool {
         true
     }
     /// Whether the gate's import/glob checks apply (they read Rust
@@ -150,6 +192,13 @@ pub trait Backend {
     fn failing_functions(&self, output: &str, text: &str, file_suffix: &str) -> Vec<String>;
 
     // -- receipt --
+    /// What "proved" means for this backend, for the receipt's legend.
+    fn proved_meaning(&self) -> String {
+        format!(
+            "{} checks the bound contract or cited spec",
+            self.display_name()
+        )
+    }
     /// Best-effort tool identification for the receipt.
     fn tool_version(&self, cwd: &Path) -> Option<String>;
     /// Help shown when the prover binary is missing.

@@ -10,6 +10,15 @@ pub const LABELS: &[&str] = &["proved", "tested", "assumed"];
 
 pub fn run(p: &Project) -> GateResult {
     let mut f = Findings::default();
+    if p.loaded.cfg.project.profile.is_none() {
+        f.warn(
+            p.loaded.config_rel().as_str(),
+            format!(
+                "no standards profile chosen; using \"{}\". Choose one at project start: `open-pdd init --profile <name>`, or set `profile` in [project] (see `open-pdd profiles`)",
+                crate::config::DEFAULT_PROFILE
+            ),
+        );
+    }
     let cfg = &p.loaded.cfg;
     let intent = &cfg.requirements.file;
     let reqs = p.req_ids();

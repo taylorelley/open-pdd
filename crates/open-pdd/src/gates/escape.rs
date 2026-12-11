@@ -15,7 +15,22 @@ pub fn run(p: &Project) -> GateResult {
     let patterns = p.backend.escape_patterns();
     let escape_re =
         regex::Regex::new(&patterns.join("|")).expect("backend escape patterns must compile");
+    let role_re = |role: Role| {
+        let extra = p.backend.role_escape_patterns(role);
+        (!extra.is_empty()).then(|| {
+            regex::Regex::new(&extra.join("|")).expect("backend escape patterns must compile")
+        })
+    };
+    let role_res = [
+        (Role::Spec, role_re(Role::Spec)),
+        (Role::Core, role_re(Role::Core)),
+        (Role::Other, role_re(Role::Other)),
+    ];
     for s in &p.sources {
+        let extra_re = role_res
+            .iter()
+            .find(|(r, _)| *r == s.role)
+            .and_then(|(_, re)| re.as_ref());
         if !s.verified {
             if matches!(s.role, Role::Spec | Role::Core) {
                 f.error(s.rel.as_str(), p.backend.unverified_source_message());
@@ -30,11 +45,19 @@ pub fn run(p: &Project) -> GateResult {
             continue;
         }
         let lines: Vec<&str> = s.text.lines().collect();
-        for (n, code) in s.code.lines().enumerate() {
-            let Some(m) = escape_re.find(code) else {
-                continue;
+        let source_view = p.backend.escape_source(&s.code);
+        let code_lines: Vec<&str> = source_view.lines().collect();
+        // The next nonblank line after each line, found in one reverse pass.
+        let mut next_nonblank: Vec<&str> = vec![""; code_lines.len() + 1];
+        for i in (0..code_lines.len()).rev() {
+            next_nonblank[i] = if code_lines[i].trim().is_empty() {
+                next_nonblank[i + 1]
+            } else {
+                code_lines[i]
             };
-            hatches += 1;
+        }
+        let mut reported: Vec<(usize, usize)> = Vec::new();
+        let check_tag = |f: &mut Findings, n: usize, what: &str| {
             let here = lines.get(n).copied().unwrap_or("");
             let prev = if n > 0 {
                 lines.get(n - 1).copied().unwrap_or("")
@@ -47,12 +70,60 @@ pub fn run(p: &Project) -> GateResult {
                 .captures(here)
                 .or_else(|| p.reg_tag_re.captures(prev));
             match tag {
-                None => f.error(loc, format!("escape hatch '{}' without a 'TRUSTED: <ID>' tag on this or the previous line", m.as_str().trim())),
+                None => f.error(loc, format!("escape hatch '{what}' without a 'TRUSTED: <ID>' tag on this or the previous line")),
                 Some(t) if !registered.contains(&t[1]) => {
                     f.error(loc, format!("{} is not an entry in {reg_file}", &t[1]))
                 }
                 Some(_) => {}
             }
+        };
+        let mut n = 0;
+        while n < code_lines.len() {
+            // A logical line: physical lines joined at a trailing
+            // backslash (C and macro continuations), so `#\` + newline +
+            // ` define` reads as `# define`. Reported at its first line.
+            let first = n;
+            let mut logical = code_lines[n].to_string();
+            while logical.trim_end().ends_with('\\') && n + 1 < code_lines.len() {
+                let t = logical.trim_end();
+                logical = format!("{}{}", &t[..t.len() - 1], code_lines[n + 1]);
+                n += 1;
+            }
+            n += 1;
+            let next = next_nonblank[n.min(code_lines.len())];
+            let view = p.backend.escape_view(&logical, next);
+            let Some(m) = escape_re
+                .find(&view)
+                .or_else(|| extra_re.and_then(|re| re.find(&view)))
+            else {
+                continue;
+            };
+            reported.push((first, n - 1));
+            hatches += 1;
+            check_tag(&mut f, first, m.as_str().trim());
+        }
+        // Languages with a preprocessor: also check the logical lines it
+        // sees, where a comment or continuation can join physical lines.
+        for (first, _last, text, bare) in p.backend.preprocessor_lines(&s.text).unwrap_or_default()
+        {
+            // Skip only when the first pass already checked a tag at this
+            // same first line; a match on a later physical line of the
+            // directive does not cover its first line.
+            if reported.iter().any(|&(a, _)| a == first) {
+                continue;
+            }
+            // Annotation patterns (axiom, admit) need the ACSL text;
+            // directive patterns need the comment-free text, where a
+            // leading comment is one space.
+            let Some(m) = escape_re
+                .find(&text)
+                .or_else(|| escape_re.find(&bare))
+                .or_else(|| extra_re.and_then(|re| re.find(&bare)))
+            else {
+                continue;
+            };
+            hatches += 1;
+            check_tag(&mut f, first, m.as_str().trim());
         }
     }
 

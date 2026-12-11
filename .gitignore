@@ -1,4 +1,4 @@
-/target
+target/
 /.verus
 Cargo.lock.bak
 __pycache__/
