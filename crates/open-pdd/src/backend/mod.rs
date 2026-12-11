@@ -97,13 +97,21 @@ pub trait Backend {
     /// `#[cfg(kani)]` wrapper on a harness module, which can only add
     /// proof code, while the rest of that line is still checked.
     fn escape_view(&self, line: &str, _next: &str) -> String {
-        crate::rust::mask_literals_outside_attrs(line)
+        line.to_string()
+    }
+    /// The whole-file text the escape gate splits into lines, made once
+    /// so state that spans lines (a multi-line string) is read right. The
+    /// default (Rust) blanks string and character literals outside
+    /// attributes, so text in a string is never read as code.
+    fn escape_source(&self, code: &str) -> String {
+        crate::rust::mask_literals_outside_attrs(code)
     }
     /// For languages with a preprocessor: the logical lines it sees, as
-    /// (first line, last line, text). The escape gate checks these too,
+    /// (first line, last line, text with annotation comments kept, text
+    /// with every comment as a space). The escape gate checks these too,
     /// so a directive or name split by a comment or continuation is
     /// still caught. `None` for languages without one.
-    fn preprocessor_lines(&self, _text: &str) -> Option<Vec<(usize, usize, String)>> {
+    fn preprocessor_lines(&self, _text: &str) -> Option<Vec<(usize, usize, String, String)>> {
         None
     }
     /// Whether a source file is verified by this backend's machinery

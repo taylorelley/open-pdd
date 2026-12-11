@@ -292,6 +292,30 @@ fn crate_roots(p: &Project) -> Vec<String> {
             }
         }
     }
+    // Binaries Cargo discovers on its own (unless `autobins = false`):
+    // src/bin/<name>.rs and src/bin/<name>/main.rs.
+    let autobins = manifest
+        .as_ref()
+        .and_then(|m| m.get("package"))
+        .and_then(|pk| pk.get("autobins"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    if autobins {
+        for s in &p.sources {
+            let Some(rest) = s.rel.strip_prefix("src/bin/") else {
+                continue;
+            };
+            let parts: Vec<&str> = rest.split('/').collect();
+            let auto = match parts.as_slice() {
+                [file] => file.ends_with(".rs"),
+                [_, "main.rs"] => true,
+                _ => false,
+            };
+            if auto && !roots.contains(&s.rel) {
+                roots.push(s.rel.clone());
+            }
+        }
+    }
     roots
 }
 

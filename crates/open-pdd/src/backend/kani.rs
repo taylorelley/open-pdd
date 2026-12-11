@@ -279,7 +279,13 @@ fn linked_asserts(body: &str, target: &str) -> std::collections::BTreeSet<usize>
     // Code that may or may not run: branches, loops, closures and
     // short-circuit operators. A call inside it is not a definite effect,
     // so it neither links an assert nor taints a variable.
-    let conditional = Regex::new(r"\b(?:if|match|while|for|loop)\b|&&|\||\?").unwrap();
+    // Code that may not run: a branch or loop, a short-circuit operator, a
+    // closure (`|x| ..` or `move |..|`, where `|` follows no operand), or
+    // `?`. A bitwise `a | b` always evaluates both sides and is not here.
+    let conditional = Regex::new(
+        r"\b(?:if|match|while|for|loop)\b|&&|\|\||(?:^|[=(,{;\[]|\bmove|\breturn)\s*\||\?",
+    )
+    .unwrap();
     let ident = Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").unwrap();
 
     let mut tainted: HashSet<String> = HashSet::new();
@@ -416,6 +422,24 @@ fn enclosing_hiding_attrs(code: &str, pos: usize) -> Vec<(usize, String)> {
     out
 }
 
+/// Whether a file carries an inner `#![cfg(..)]` or `#![cfg_attr(..)]` at
+/// its top level (other than a plain `#![cfg(kani)]`), which can remove
+/// the file's contents from the build.
+fn file_inner_hiding_attr(code: &str) -> bool {
+    let inner = Regex::new(r"#\s*!\s*\[\s*(cfg|cfg_attr)\b[^\]]*\]?").unwrap();
+    let masked = rust::mask_literals_outside_attrs(code);
+    let b = masked.as_bytes();
+    let hit = inner.find_iter(&masked).any(|a| {
+        depth_at(b, a.start()) == 0
+            && a.as_str()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+                != "#![cfg(kani)]"
+    });
+    hit
+}
+
 /// The source files `cargo kani` compiles: the crate roots and every file
 /// reached from them through `mod name;` declarations (name.rs or
 /// name/mod.rs beside the declaring file, or in its own directory for a
@@ -451,6 +475,11 @@ fn compiled_files(
         } else {
             dir.join(stem)
         };
+        // A file-level inner cfg (#![cfg(..)]) can remove the whole file,
+        // and with it every module it declares: follow none of them.
+        if file_inner_hiding_attr(&s.code) {
+            continue;
+        }
         let masked = rust::mask_attrs_and_literals(&s.code);
         for d in decl.captures_iter(&masked) {
             let m = d.get(0).unwrap();
@@ -657,11 +686,13 @@ impl Backend for Kani {
     }
 
     fn escape_view(&self, line: &str, next: &str) -> String {
-        // Blank string literals, then the plain #[cfg(kani)] wrapper on a
+        // Blank the plain #[cfg(kani)] wrapper on a
         // module of harnesses: it can only add proof code, not change what
         // the shipped build runs. Only the attribute is blanked; any code
         // after it on the same line is still checked.
-        let masked = rust::mask_literals_outside_attrs(line);
+        // `line` comes from the whole-file view of escape_source, so string
+        // literals (even ones spanning lines) are already blanked.
+        let masked = line.to_string();
         let Some(c) = cfg_kani_mod_re().captures(&masked) else {
             return masked;
         };
@@ -1057,6 +1088,53 @@ fn proof_write() {
     }
 
     #[test]
+    fn a_bitwise_or_on_the_result_still_links() {
+        let text =
+            "/// Harness: f\n#[kani::proof]\nfn proof_f() { let y = f(1) | 1; assert!(p(y)); }\n";
+        let c = clauses_from("src/lib.rs", text, "f");
+        assert_eq!(c.ensures, vec!["p(y)"], "{:?}", c.errors);
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+        // A closure still counts as code that may not run.
+        let text = "/// Harness: f\n#[kani::proof]\nfn proof_f() { let g = |a: u8| f(a); let y = 0; assert!(p(y)); }\n";
+        let c = clauses_from("src/lib.rs", text, "f");
+        assert!(!c.errors.is_empty());
+    }
+
+    #[test]
+    fn an_inner_cfg_on_an_ancestor_file_hides_its_modules() {
+        let c = clauses_from_files(
+            &[
+                ("src/lib.rs", "mod a;\n"),
+                (
+                    "src/a.rs",
+                    "#![cfg(any())]\nconst S: () = ();\nmod proofs;\n",
+                ),
+                ("src/a/proofs.rs", H),
+            ],
+            &["src/lib.rs"],
+            "f",
+        );
+        assert!(
+            c.errors
+                .iter()
+                .any(|e| e.contains("not reached from the crate root")),
+            "{:?}",
+            c.errors
+        );
+        // Without the inner cfg the harness is reached.
+        let c = clauses_from_files(
+            &[
+                ("src/lib.rs", "mod a;\n"),
+                ("src/a.rs", "const S: () = ();\nmod proofs;\n"),
+                ("src/a/proofs.rs", H),
+            ],
+            &["src/lib.rs"],
+            "f",
+        );
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+    }
+
+    #[test]
     fn a_configured_crate_root_needs_no_mod_declaration() {
         let c = clauses_from_files(&[("src/entry.rs", H)], &["src/entry.rs"], "f");
         assert!(c.errors.is_empty(), "{:?}", c.errors);
@@ -1180,7 +1258,7 @@ fn proof_f() {
     #[test]
     fn the_cfg_kani_module_wrapper_is_exempt_and_nothing_else() {
         let hit = |line: &str, next: &str| {
-            let view = Kani.escape_view(line, next);
+            let view = Kani.escape_view(&Kani.escape_source(line), next);
             Regex::new(&ESCAPE_HATCHES.join("|"))
                 .unwrap()
                 .is_match(&view)
