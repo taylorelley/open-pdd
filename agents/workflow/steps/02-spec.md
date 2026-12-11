@@ -40,10 +40,13 @@ No implementation yet: `src/verified.rs` must not exist.
 4. **Preconditions are requirements too.** If `pre_f` can be false, the intent must say what the caller does in that case. If it does not, raise it as an open question rather than inventing a precondition. Prefer total functions (no precondition, `Option` or `Result` for bad input) at the boundary of the core.
 5. **Spec examples.** From the requirements (not from any implementation), write concrete cases the spec must accept and reject, as proof functions Verus checks:
    ```rust
-   /// [TLC-05] Example: QNH 1013, TA 3000 ft gives FL40.
+   /// [TLC-05] Example: QNH "1013", TA 3000 ft gives FL40.
    proof fn example_tlc05_standard()
-       ensures spec_transition_level(1013, 3000) == Some(40u16),
+       ensures
+           spec_transition_level(seq![49u8, 48u8, 49u8, 51u8], 3000i32) == Ok::<u16, TlError>(40u16),
    {
+       assert(spec_transition_level(seq![49u8, 48u8, 49u8, 51u8], 3000i32) == Ok::<u16, TlError>(40u16))
+           by (compute);
    }
    ```
    Include boundaries (lowest and highest valid input, just outside each limit), every abnormal case in the requirements, and at least one case per derived requirement. Use `by (compute)` or `by (compute_only)` for arithmetic that needs it.
