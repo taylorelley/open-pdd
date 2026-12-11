@@ -1,6 +1,6 @@
 # The open-pdd workflow, and how it maps to DO-278A
 
-Status: draft, December 2026. This describes the workflow the walking skeleton (`examples/flight-plan-validator`) follows in miniature. Statements about DO-278A, DO-330 and DO-333 are our reading of secondary sources, not of the standards themselves; items marked **[verify]** must be checked against the documents by someone competent in software assurance before they inform a plan or a certification argument.
+Status: draft, December 2026. This describes the workflow the walking skeleton (`examples/flight-plan-validator`) follows in miniature. It is written for Rust with Verus, the primary back end; the Kani, Frama-C/WP and CBMC backends follow the same steps with the differences in [cli.md](cli.md) section 3. The DO-278A mapping applies to projects that choose the `do-278a` standards profile; the default `generic` profile uses the same workflow without it. Statements about DO-278A, DO-330 and DO-333 are our reading of secondary sources, not of the standards themselves; items marked **[verify]** must be checked against the documents by someone competent in software assurance before they inform a plan or a certification argument.
 
 ## 1. The workflow in one picture
 
@@ -107,7 +107,7 @@ What this does **not** remove: DO-278A source code review objectives also cover 
 
 ## 4. Not covered yet
 
-Agent integration for Claude Code and OpenCode is in [agents.md](agents.md).
+Agent integration for Claude Code and OpenCode is in [agents.md](agents.md). The agent commands target Verus crates only, and `/pdd-intent` does not yet ask for the standards profile.
 
 - Coding standard and its checker.
 - Structural coverage strategy under DO-333.

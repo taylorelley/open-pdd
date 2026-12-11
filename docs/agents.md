@@ -30,7 +30,7 @@ The gates come from the open-pdd CLI (`cargo install --path crates/open-pdd`, se
 
 ## 2. The commands
 
-The same nine commands in both agents (Claude Code: skills in `.claude/skills/`; OpenCode: `.opencode/commands/`).
+The same nine commands in both agents (Claude Code: skills in `.claude/skills/`; OpenCode: `.opencode/commands/`). They currently target Rust crates verified with Verus: the templates and steps do not yet cover the Kani or C backends, and `/pdd-intent` does not yet ask for the standards profile or call `open-pdd init` ([cli.md](cli.md) section 2). Until it does, a person runs `open-pdd init --profile` before the first command, or sets `profile` in `open-pdd.toml` before review R2 locks it.
 
 | Command | Stage | Produces | Then a person |
 |---|---|---|---|
