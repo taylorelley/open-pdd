@@ -19,7 +19,9 @@ cargo install --git https://github.com/taylorelley/open-pdd open-pdd --locked
 cargo run -q -p open-pdd -- --config examples/flight-plan-validator check
 ```
 
-The tool itself builds with stable Rust. The `verify` and `mutate` gates call Verus, so they need the pinned Verus release on `PATH` (`scripts/setup-verus.sh`). All other gates are plain text checks and run anywhere.
+The tool itself builds with stable Rust. The `verify` and `mutate` gates call the project's prover, so they need it on `PATH` at the pinned version: Verus (`scripts/setup-verus.sh`, pinned in `toolchain/verus.env`), Kani (`toolchain/kani.env`) or Frama-C/WP and CBMC (`toolchain/c-tools.env`); CI's `kani` and `c-gates` jobs in `.github/workflows/verify.yml` show the install steps. All other gates are plain text checks and run anywhere.
+
+`crates/open-pdd` is also a Rust library (`open_pdd`, `src/lib.rs`): `open_pdd::check` runs the same gates and returns typed results, for tools that embed open-pdd. The command line interface below is the stable contract.
 
 ## 2. Usage
 
@@ -57,6 +59,8 @@ Gates:
 | `test` | Runs the configured test command (default `cargo test -p <package>`). Passes if it exits 0. Records the pass count. | No (stable Rust) |
 | `mutate` | Applies each planted bug from the mutants file to a copy of the workspace and runs Verus. Every mutant must be rejected by a verification error. A mutant that verifies means the spec is too weak to notice it. The unmutated baseline must verify first. Also warns about proved requirements with no mutant. | Yes |
 
+The table describes the Verus backend, which is the default. Under Kani and the C backends the same gates run with backend-specific rules (section 3): "Needs Verus" then means the project's prover.
+
 Planned gates (from architecture.md, not built yet): `dataflow`, `lint`, spec examples and satisfiability checks.
 
 ### `open-pdd init` and `open-pdd profiles`
@@ -67,7 +71,7 @@ open-pdd [--config <dir>] init --name <text> --package <name> [--profile <profil
 open-pdd profiles
 ```
 
-`init` starts a project: it writes `open-pdd.toml` (and `intent.md` and `trusted.md` if they do not exist) in the `--config` directory, default `.`. It refuses to overwrite an existing `open-pdd.toml`. The standards profile is chosen here, at project start, and always written into the file, so a project never follows a standard by accident. Without `--profile` it writes `profile = "generic"` and says so. `--prover` is `verus` (default), `kani`, `frama-c` or `cbmc`; the language follows from it. Agent commands that start a project (for example `/pdd-intent`) should ask which profile applies and call `init`.
+`init` starts a project: it writes `open-pdd.toml` (and `intent.md` and `trusted.md` if they do not exist) in the `--config` directory, default `.`. It refuses to overwrite an existing `open-pdd.toml`. The standards profile is chosen here, at project start, and always written into the file, so a project never follows a standard by accident. Without `--profile` it writes `profile = "generic"` and says so. `--prover` is `verus` (default), `kani`, `frama-c` or `cbmc`; the language follows from it. Agent commands that start a project (for example `/pdd-intent`) should ask which profile applies and call `init`; `/pdd-intent` does not do this yet.
 
 `profiles` lists the profiles this version implements. See section 3 for what each one does.
 
@@ -279,7 +283,7 @@ Rules:
 
 - `[verify] command`, `[test] command` and `[mutate] command` run with the workspace root as working directory. `[test] command` defaults to `cargo test -p <package>`; `[verify] command` defaults to `cargo verus verify -p <package>`.
 - In a `[[contract]]` entry, `requires` and `ensures` list the exact clause text (whitespace is ignored when comparing). Fixing the arguments, not only the predicate name, stops a clause being bound to the right predicate with the wrong inputs. Every clause must call a `spec fn` defined in a `spec` file.
-- `require_signoff = true` is what the AL3 profile needs before a verified baseline. The example is AL4 and illustrative, so it leaves sign-offs pending and gets a warning.
+- `require_signoff = true` is what the `do-278a` profile requires at AL1 to AL3. The example sets no profile (so the generic default applies, with a warning) and is illustrative, so it leaves sign-offs pending and gets a warning.
 
 ## 4. What the crate's files must contain
 

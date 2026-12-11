@@ -2,6 +2,8 @@
 
 Status: draft, 8 December 2026 (NZDT). Answers Taylor's question: if Lean is not a requirement, would Verus be a better option, now that the scope is safety-critical software starting with DO-278A? Figures are the sources' own claims and have not been reproduced by us. Items marked **[verify]** need checking before we rely on them. All statements about DO-278A, DO-330 and DO-333 are our reading of secondary sources, not of the standards themselves, and must be checked against the documents by someone competent in software assurance before they inform a certification plan.
 
+**Update, December 2026.** Since this was written, open-pdd has added Kani (Rust) and Frama-C/WP and CBMC (C) as alternative back ends behind the same gates (cli.md section 3), and the scope has widened beyond DO-278A: each project chooses a standards profile, `generic` by default. Verus remains the primary back end. Aeneas + Lean is not built yet, and Kani is a back end of its own rather than the standard extra check on Verus code that recommendation 4 proposes.
+
 ## 1. Short answer
 
 **Yes. If Lean is not required, Verus is the better primary verifier for open-pdd today**, on Rust coverage, agent proof success, maturity of code-level tooling and fit with PDD Kit's workflow. It is not better on every axis. Aeneas + Lean wins on the size and independence of the proof checker and on leaving the shipped Rust untouched. Those two points matter more in DO-278A than in a web app, but neither is a blocker for Verus, and both have practical mitigations (section 6).

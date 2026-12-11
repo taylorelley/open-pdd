@@ -28,7 +28,7 @@ Section 3 gives the refined workflow. Sections 4 to 9 cover artefacts and trace 
 4. **The spec is locked while code is written.** If the agent cannot prove against the spec, the loop stops and raises a change request. It never weakens the spec to get a green build.
 5. **Verified core, trusted shell.** Synchronous, side-effect-free logic (validation, state transitions, authorisation, safety interlocks) is proved. Async I/O, database, clock, network and crypto are a thin shell behind named contracts. Verus and Aeneas both lack async support, so this split is required anyway, and it suits CNS/ATM ground software.
 6. **Evidence is reproducible.** Any baseline can be re-verified from a clean checkout with pinned tools, and the result is byte-for-byte the same receipt (apart from timestamps).
-7. **The workflow is prover-neutral.** Verus is the primary back end; Aeneas + Lean is an optional second back end for small high-assurance cores; Kani is a standard extra check.
+7. **The workflow is prover-neutral.** Verus is the primary back end. Kani (Rust) and Frama-C/WP and CBMC (C) are implemented as alternative back ends behind the same gates (cli.md section 3); Aeneas + Lean is a possible later back end for small high-assurance cores. Kani as a second, independent check on a Verus core (section 5) is not built yet.
 
 ## 3. The refined workflow
 
@@ -267,7 +267,7 @@ DO-278A requires some objectives to be met with independence at higher assurance
 | 6 | Draft tests from requirements | `tests/` | Test review, coverage |
 | 7 | Summarise gate findings for reviewers | Advisory report | R7 reviewer |
 
-**Integration.** open-pdd is a CLI (`pdd`) plus plain files. Each agent gets a thin adapter: command templates (for example `.claude/commands/pdd-*.md` for Claude Code and `.opencode/command/pdd-*.md` for OpenCode **[verify current paths]**), a project instructions file, and hooks where the agent supports them to block edits to locked files early. The adapters are a convenience. The real enforcement is in the gates, so an agent without hooks, or one that ignores its instructions, still cannot get unapproved changes through.
+**Integration.** open-pdd is a CLI (`open-pdd`, [cli.md](cli.md)) plus plain files. Each agent gets a thin adapter generated from one agent-neutral source: skills in `.claude/skills/` for Claude Code and commands in `.opencode/commands/` for OpenCode, a project instructions file (`AGENTS.md`), and a guard hook where the agent supports it to block edits to locked files early. See [agents.md](agents.md). The adapters are a convenience. The real enforcement is in the gates, so an agent without hooks, or one that ignores its instructions, still cannot get unapproved changes through.
 
 **Rules every adapter states:** do not edit locked files; never add `assume`, `admit`, `external_body` or `unsafe` without a register entry; when a proof will not go through, raise a change request instead of weakening the spec; record which requirement each function implements.
 
@@ -279,7 +279,7 @@ DO-278A requires some objectives to be met with independence at higher assurance
 4. Track certified SMT answers for Verus as a route to AL1/AL2.
 5. Decide how `dataflow` is computed (from MIR, or from Verus's own information) and how precise it must be.
 6. Check structural coverage tooling for Rust at the levels needed for fallback testing.
-7. Pick a pilot: an AL3 function in a small CNS/ATM-style example, with the full artefact set, to test the workflow end to end.
+7. Pick a pilot: an AL3 function in a small CNS/ATM-style example, with the full artefact set and real (not simulated) reviews, to test the workflow end to end. The examples so far are synthetic, set no profile or `generic`, and leave sign-offs pending, so none would pass `do-278a` validation at AL3 as it stands.
 8. Check whether the applicant's approval authority has its own guidance on DO-278A, formal methods or AI-assisted development that adds to the above.
 
 ## 11. Sources
