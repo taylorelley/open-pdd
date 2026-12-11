@@ -332,3 +332,30 @@ fn code_after_the_cfg_kani_wrapper_on_the_same_line_is_checked() {
     let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
     assert_ne!(code, 0, "{out}");
 }
+
+#[test]
+fn a_multiline_string_cannot_hide_an_assumption() {
+    // The closing line of a two-line string, read alone, looked like it
+    // opened a string, so the assume after it was blanked.
+    let dir = fixture();
+    edit(
+        &dir,
+        "src/harnesses.rs",
+        "        let b: u8 = any();\n        let before",
+        "        let b: u8 = any();\n        let _ = \"start\n\"; kani::assume(b == 0); let _ = \"end\";\n        let before",
+    );
+    let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("assume"), "{out}");
+}
+
+#[test]
+fn a_harness_in_an_automatic_binary_target_is_reached() {
+    // Cargo builds src/bin/<name>.rs without a [[bin]] entry.
+    let dir = fixture();
+    std::fs::create_dir_all(dir.join("src/bin")).unwrap();
+    std::fs::rename(dir.join("src/harnesses.rs"), dir.join("src/bin/check.rs")).unwrap();
+    edit(&dir, "src/lib.rs", "pub mod harnesses;", "");
+    let (code, out) = check(&dir, &["check", "--gate", "contract"]);
+    assert_eq!(code, 0, "{out}");
+}

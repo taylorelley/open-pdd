@@ -85,12 +85,13 @@ pub fn strip_ordinary_comments(src: &str) -> String {
 }
 
 /// The logical lines the C preprocessor sees, as (first line, last line,
-/// text), lines counted from 0. Backslash-newline splices are joined first
+/// text with ACSL kept, text with every comment as a space), lines
+/// counted from 0. Backslash-newline splices are joined first
 /// (translation phase 2), then each comment becomes one space and a
 /// newline inside a comment does not end the line (phase 3), so
 /// `#/*` + newline + `*/define` reads as `# define`. ACSL blocks are kept
 /// with their newlines turned into spaces, so their keywords still show.
-pub fn preprocessor_lines(src: &str) -> Vec<(usize, usize, String)> {
+pub fn preprocessor_lines(src: &str) -> Vec<(usize, usize, String, String)> {
     // Phase 2: splice, keeping the original line of each byte.
     let raw = src.as_bytes();
     let mut b: Vec<u8> = Vec::with_capacity(raw.len());
@@ -117,39 +118,43 @@ pub fn preprocessor_lines(src: &str) -> Vec<(usize, usize, String)> {
         i += 1;
     }
     // Phase 3: comments to one space; split at newlines outside comments.
+    // `text` keeps ACSL comments (with newlines as spaces) for the ACSL
+    // escape patterns; `bare` has every comment as one space, as the
+    // preprocessor sees it, for directive patterns. A line is placed at
+    // its first byte of content, not at a comment that leads it.
     let n = b.len();
     let mut out = Vec::new();
-    let mut cur: Vec<u8> = Vec::new();
-    let mut first = at.first().copied().unwrap_or(0);
+    let mut text: Vec<u8> = Vec::new();
+    let mut bare: Vec<u8> = Vec::new();
+    let mut start_line = at.first().copied().unwrap_or(0);
+    let mut content: Option<usize> = None;
     let mut i = 0;
     while i < n {
         let c = b[i];
-        if c == b'/' && i + 1 < n && b[i + 1] == b'*' {
+        if c == b'/' && i + 1 < n && (b[i + 1] == b'*' || b[i + 1] == b'/') {
+            let block = b[i + 1] == b'*';
             let acsl = i + 2 < n && b[i + 2] == b'@';
-            let mut j = i + 2;
-            while j + 1 < n && !(b[j] == b'*' && b[j + 1] == b'/') {
-                j += 1;
-            }
-            let end = (j + 2).min(n);
-            if acsl {
-                cur.extend(b[i..end].iter().map(|&x| if x == b'\n' { b' ' } else { x }));
+            let end = if block {
+                let mut j = i + 2;
+                while j + 1 < n && !(b[j] == b'*' && b[j + 1] == b'/') {
+                    j += 1;
+                }
+                (j + 2).min(n)
             } else {
-                cur.push(b' ');
+                let mut j = i;
+                while j < n && b[j] != b'\n' {
+                    j += 1;
+                }
+                j
+            };
+            if acsl {
+                content.get_or_insert(at[i]);
+                text.extend(b[i..end].iter().map(|&x| if x == b'\n' { b' ' } else { x }));
+            } else {
+                text.push(b' ');
             }
+            bare.push(b' ');
             i = end;
-            continue;
-        }
-        if c == b'/' && i + 1 < n && b[i + 1] == b'/' {
-            let acsl = i + 2 < n && b[i + 2] == b'@';
-            let start = i;
-            while i < n && b[i] != b'\n' {
-                i += 1;
-            }
-            if acsl {
-                cur.extend_from_slice(&b[start..i]);
-            } else {
-                cur.push(b' ');
-            }
             continue;
         }
         if c == b'"' || c == b'\'' {
@@ -161,24 +166,42 @@ pub fn preprocessor_lines(src: &str) -> Vec<(usize, usize, String)> {
                 j += 1;
             }
             let end = if j < n && b[j] == c { j + 1 } else { j };
-            cur.extend_from_slice(&b[i..end]);
+            content.get_or_insert(at[i]);
+            text.extend_from_slice(&b[i..end]);
+            bare.extend_from_slice(&b[i..end]);
             i = end;
             continue;
         }
         if c == b'\n' {
             let last = at[i];
-            out.push((first, last, String::from_utf8_lossy(&cur).into_owned()));
-            cur.clear();
+            out.push((
+                content.unwrap_or(start_line),
+                last,
+                String::from_utf8_lossy(&text).into_owned(),
+                String::from_utf8_lossy(&bare).into_owned(),
+            ));
+            text.clear();
+            bare.clear();
+            content = None;
             i += 1;
-            first = at.get(i).copied().unwrap_or(last + 1);
+            start_line = at.get(i).copied().unwrap_or(last + 1);
             continue;
         }
-        cur.push(c);
+        if !c.is_ascii_whitespace() {
+            content.get_or_insert(at[i]);
+        }
+        text.push(c);
+        bare.push(c);
         i += 1;
     }
-    if !cur.is_empty() {
-        let last = at.last().copied().unwrap_or(first);
-        out.push((first, last, String::from_utf8_lossy(&cur).into_owned()));
+    if !text.is_empty() {
+        let last = at.last().copied().unwrap_or(start_line);
+        out.push((
+            content.unwrap_or(start_line),
+            last,
+            String::from_utf8_lossy(&text).into_owned(),
+            String::from_utf8_lossy(&bare).into_owned(),
+        ));
     }
     out
 }

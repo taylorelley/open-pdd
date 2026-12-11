@@ -234,3 +234,30 @@ fn a_cprover_name_split_by_a_continuation_is_still_caught() {
     let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
     assert_ne!(code, 0, "{out}");
 }
+
+#[test]
+fn an_acsl_comment_before_a_define_does_not_hide_it() {
+    let dir = fixture();
+    append(&dir, "src/rb.c", "/*@ */ #define HIDE_ASSERT(x) ((void)0)");
+    let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
+    assert_ne!(code, 0, "{out}");
+}
+
+#[test]
+fn a_directive_after_a_leading_comment_is_placed_at_its_own_line() {
+    // The tag is on the directive's line; the comment that leads it
+    // starts a line earlier and must not move the check there.
+    let dir = fixture();
+    append(
+        &dir,
+        "trusted.md",
+        "\n### TCB-01\n- **What:** test entry.\n- **Covers requirement:** RB-001\n- **Sign-off:** _pending_\n",
+    );
+    append(
+        &dir,
+        "src/rb.c",
+        "/* docs\n*/ #define P(x) 1 /* TRUSTED: TCB-01 */",
+    );
+    let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
+    assert_eq!(code, 0, "{out}");
+}

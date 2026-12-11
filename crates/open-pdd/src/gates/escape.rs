@@ -45,7 +45,17 @@ pub fn run(p: &Project) -> GateResult {
             continue;
         }
         let lines: Vec<&str> = s.text.lines().collect();
-        let code_lines: Vec<&str> = s.code.lines().collect();
+        let source_view = p.backend.escape_source(&s.code);
+        let code_lines: Vec<&str> = source_view.lines().collect();
+        // The next nonblank line after each line, found in one reverse pass.
+        let mut next_nonblank: Vec<&str> = vec![""; code_lines.len() + 1];
+        for i in (0..code_lines.len()).rev() {
+            next_nonblank[i] = if code_lines[i].trim().is_empty() {
+                next_nonblank[i + 1]
+            } else {
+                code_lines[i]
+            };
+        }
         let mut reported: Vec<(usize, usize)> = Vec::new();
         let check_tag = |f: &mut Findings, n: usize, what: &str| {
             let here = lines.get(n).copied().unwrap_or("");
@@ -80,11 +90,7 @@ pub fn run(p: &Project) -> GateResult {
                 n += 1;
             }
             n += 1;
-            let next = code_lines[n.min(code_lines.len())..]
-                .iter()
-                .find(|l| !l.trim().is_empty())
-                .copied()
-                .unwrap_or("");
+            let next = next_nonblank[n.min(code_lines.len())];
             let view = p.backend.escape_view(&logical, next);
             let Some(m) = escape_re
                 .find(&view)
@@ -98,16 +104,21 @@ pub fn run(p: &Project) -> GateResult {
         }
         // Languages with a preprocessor: also check the logical lines it
         // sees, where a comment or continuation can join physical lines.
-        for (first, _last, text) in p.backend.preprocessor_lines(&s.text).unwrap_or_default() {
+        for (first, _last, text, bare) in p.backend.preprocessor_lines(&s.text).unwrap_or_default()
+        {
             // Skip only when the first pass already checked a tag at this
             // same first line; a match on a later physical line of the
             // directive does not cover its first line.
             if reported.iter().any(|&(a, _)| a == first) {
                 continue;
             }
+            // Annotation patterns (axiom, admit) need the ACSL text;
+            // directive patterns need the comment-free text, where a
+            // leading comment is one space.
             let Some(m) = escape_re
                 .find(&text)
-                .or_else(|| extra_re.and_then(|re| re.find(&text)))
+                .or_else(|| escape_re.find(&bare))
+                .or_else(|| extra_re.and_then(|re| re.find(&bare)))
             else {
                 continue;
             };
