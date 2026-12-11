@@ -189,6 +189,32 @@ fn a_define_split_by_a_comment_and_continuation_is_still_caught() {
 }
 
 #[test]
+fn a_tag_on_a_later_line_does_not_cover_a_split_define() {
+    // The second physical line matches `__CPROVER` and carries a valid
+    // tag; the directive starting on the first line still needs its own.
+    let dir = fixture();
+    append(
+        &dir,
+        "trusted.md",
+        "\n### TCB-01\n- **What:** test entry.\n- **Covers requirement:** RB-001\n- **Sign-off:** _pending_\n",
+    );
+    let body = "define rb_invariant(r) (1 + 0 * sizeof(\"__CPROVER\")) /* TRUSTED: TCB-01 */";
+    // Control: with the tag also on the directive's first line, it passes.
+    let ok = fixture();
+    std::fs::copy(dir.join("trusted.md"), ok.join("trusted.md")).unwrap();
+    append(
+        &ok,
+        "src/rb.c",
+        &format!("#/* TRUSTED: TCB-01 *\\\n*/{body}"),
+    );
+    let (code, out) = check(&ok, &["check", "--gate", "escape-hatch"]);
+    assert_eq!(code, 0, "{out}");
+    append(&dir, "src/rb.c", &format!("#/*\\\n*/{body}"));
+    let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
+    assert_ne!(code, 0, "{out}");
+}
+
+#[test]
 fn a_define_split_by_a_multiline_comment_is_still_caught() {
     // A comment is one space to the preprocessor, newlines and all.
     let dir = fixture();
