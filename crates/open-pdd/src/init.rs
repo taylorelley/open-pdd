@@ -103,12 +103,16 @@ pub fn init(dir: &Path, o: &InitOptions) -> Result<Vec<String>, String> {
     }
     let text = config_text(o)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let mut written = Vec::new();
+    // Paths this call creates, recorded before the write so a write that
+    // creates the file and then fails is still rolled back.
+    let mut written: Vec<std::path::PathBuf> = Vec::new();
     let mut write = |name: &str, body: &str| -> Result<(), String> {
         let p = dir.join(name);
-        std::fs::write(&p, body).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
-        written.push(p.display().to_string());
-        Ok(())
+        // symlink_metadata: a dangling link is an existing entry, not ours.
+        if std::fs::symlink_metadata(&p).is_err() {
+            written.push(p.clone());
+        }
+        std::fs::write(&p, body).map_err(|e| format!("cannot write {}: {e}", p.display()))
     };
     let result = (|| -> Result<(), String> {
         write(CONFIG_FILE, &text)?;
@@ -137,7 +141,7 @@ pub fn init(dir: &Path, o: &InitOptions) -> Result<Vec<String>, String> {
         }
         return Err(e);
     }
-    Ok(written)
+    Ok(written.iter().map(|p| p.display().to_string()).collect())
 }
 
 /// The profile list, as `open-pdd profiles` prints it.
@@ -229,6 +233,8 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("missing/intent.md"), dir.join("intent.md")).unwrap();
         assert!(init(&dir, &opts("generic", None)).is_err());
         assert!(!dir.join(CONFIG_FILE).exists());
+        // The link was there before, so it is left alone.
+        assert!(std::fs::symlink_metadata(dir.join("intent.md")).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
