@@ -360,18 +360,22 @@ fn is_plain_cfg_kani(attr: &str) -> bool {
 fn enclosing_hiding_attrs(code: &str, pos: usize) -> Vec<(usize, String)> {
     let masked = rust::mask_attrs_and_literals(code);
     let b = masked.as_bytes();
-    let mut stack: Vec<usize> = Vec::new();
-    for (i, &c) in b.iter().enumerate().take(pos) {
-        match c {
-            b'{' => stack.push(i),
-            b'}' => {
-                stack.pop();
+    let open_braces = |pos: usize| {
+        let mut stack: Vec<usize> = Vec::new();
+        for (i, &c) in b.iter().enumerate().take(pos) {
+            match c {
+                b'{' => stack.push(i),
+                b'}' => {
+                    stack.pop();
+                }
+                _ => {}
             }
-            _ => {}
         }
-    }
+        stack
+    };
+    let stack = open_braces(pos);
     let mut out = Vec::new();
-    for open in stack {
+    for &open in &stack {
         let from = masked[..open]
             .rfind([';', '{', '}'])
             .map(|p| p + 1)
@@ -382,10 +386,18 @@ fn enclosing_hiding_attrs(code: &str, pos: usize) -> Vec<(usize, String)> {
             }
         }
     }
-    // Inner attributes (#![cfg(...)]) apply to the whole file or module.
+    // Inner attributes (#![cfg(...)]) apply to the file, or to the module
+    // whose braces hold them: count one only if that is the file or a
+    // module enclosing the harness, not a sibling.
     let inner = Regex::new(r"#\s*!\s*\[\s*(cfg|cfg_attr)\b[^\]]*\]?").unwrap();
     for a in inner.find_iter(code) {
-        out.push((a.start(), a.as_str().trim().to_string()));
+        let applies = match open_braces(a.start()).last() {
+            None => true,
+            Some(owner) => stack.contains(owner),
+        };
+        if applies {
+            out.push((a.start(), a.as_str().trim().to_string()));
+        }
     }
     out
 }
@@ -985,6 +997,20 @@ fn proof_write() {
             "{:?}",
             c.errors
         );
+    }
+
+    #[test]
+    fn a_sibling_inner_cfg_does_not_hide_the_harness() {
+        let text = format!("mod tests {{\n    #![cfg(test)]\n}}\n{H}");
+        let c = clauses_from("src/lib.rs", &text, "f");
+        assert!(c.errors.is_empty(), "{:?}", c.errors);
+        // An inner cfg at file level, or in an enclosing module, does.
+        let text = format!("#![cfg(test)]\n{H}");
+        let c = clauses_from("src/lib.rs", &text, "f");
+        assert!(!c.errors.is_empty());
+        let text = format!("mod proofs {{\n#![cfg(test)]\n{H}}}\n");
+        let c = clauses_from("src/lib.rs", &text, "f");
+        assert!(!c.errors.is_empty());
     }
 
     #[test]
