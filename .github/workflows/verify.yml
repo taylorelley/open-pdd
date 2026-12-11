@@ -243,7 +243,8 @@ jobs:
           cbmc --version
           # Fail if anything else on PATH shadows the pinned versions.
           frama-c --version | grep -q "^$FRAMA_C_VERSION"
-          alt-ergo --version | grep -q "$ALT_ERGO_VERSION"
+          # alt-ergo 2.6.5 reports a git describe string, so ask opam.
+          [ "$(opam list --switch=frama --installed --short --columns=version alt-ergo)" = "$ALT_ERGO_VERSION" ]
           cbmc --version | grep -q "^$CBMC_VERSION"
 
       - name: Build open-pdd (stable Rust)
