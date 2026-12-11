@@ -71,7 +71,7 @@ open-pdd [--config <dir>] init --name <text> --package <name> [--profile <profil
 open-pdd profiles
 ```
 
-`init` starts a project: it writes `open-pdd.toml` (and `intent.md` and `trusted.md` if they do not exist) in the `--config` directory, default `.`. It refuses to overwrite an existing `open-pdd.toml`. The standards profile is chosen here, at project start, and always written into the file, so a project never follows a standard by accident. Without `--profile` it writes `profile = "generic"` and says so. `--prover` is `verus` (default), `kani`, `frama-c` or `cbmc`; the language follows from it. Agent commands that start a project (for example `/pdd-intent`) should ask which profile applies and call `init`; `/pdd-intent` does not do this yet.
+`init` starts a project: it writes `open-pdd.toml` (and `intent.md` and `trusted.md` if they do not exist) in the `--config` directory, default `.`. It refuses to overwrite an existing `open-pdd.toml`. The standards profile is chosen here, at project start, and always written into the file, so a project never follows a standard by accident. Without `--profile` it writes `profile = "generic"` and says so. `--prover` is `verus` (default), `kani`, `frama-c` or `cbmc`; the language follows from it. Agent commands that start a project do the same: `/pdd-intent` asks the person which profile applies and calls `init`.
 
 `profiles` lists the profiles this version implements. See section 3 for what each one does.
 

@@ -107,7 +107,7 @@ What this does **not** remove: DO-278A source code review objectives also cover 
 
 ## 4. Not covered yet
 
-Agent integration for Claude Code and OpenCode is in [agents.md](agents.md). The agent commands target Verus crates only, and `/pdd-intent` does not yet ask for the standards profile.
+Agent integration for Claude Code and OpenCode is in [agents.md](agents.md). The agent commands target Verus crates only. `/pdd-intent` asks the person for the standards profile and runs `open-pdd init` at stage 1.
 
 - Coding standard and its checker.
 - Structural coverage strategy under DO-333.

@@ -30,11 +30,11 @@ The gates come from the open-pdd CLI (`cargo install --path crates/open-pdd`, se
 
 ## 2. The commands
 
-The same nine commands in both agents (Claude Code: skills in `.claude/skills/`; OpenCode: `.opencode/commands/`). They currently target Rust crates verified with Verus: the templates and steps do not yet cover the Kani or C backends, and `/pdd-intent` does not yet ask for the standards profile or call `open-pdd init` ([cli.md](cli.md) section 2). Until it does, a person runs `open-pdd init --profile` before the first command, or sets `profile` in `open-pdd.toml` before review R2 locks it, together with what the profile requires (for `do-278a`: `assurance_level`, and `[register] require_signoff = true` at AL1 to AL3), and checks that `open-pdd check` accepts the configuration.
+The same nine commands in both agents (Claude Code: skills in `.claude/skills/`; OpenCode: `.opencode/commands/`). They currently target Rust crates verified with Verus: the templates and steps do not yet cover the Kani or C backends. `/pdd-intent` asks the person for the standards profile (and the assurance level, if the profile needs one) and runs `open-pdd init` to write `open-pdd.toml` ([cli.md](cli.md) section 2); it never picks a profile itself. For a crate whose `open-pdd.toml` has no `profile`, it asks the same questions and adds the line, or raises a change request if the file is locked. `/pdd-spec` keeps the values `init` wrote.
 
 | Command | Stage | Produces | Then a person |
 |---|---|---|---|
-| `/pdd-intent <crate> <request>` | 1 | `intent.md`: request verbatim, clarifying questions, numbered requirements with evidence labels, derived requirements marked | reviews and approves **R1** (locks `intent.md`) |
+| `/pdd-intent <crate> <request>` | 1 | `open-pdd.toml` via `open-pdd init` with the chosen standards profile; `intent.md`: request verbatim, clarifying questions, numbered requirements with evidence labels, derived requirements marked | reviews and approves **R1** (locks `intent.md`) |
 | `/pdd-spec <crate>` | 2 | `src/spec.rs` (spec fns with English and IDs, examples, satisfiability lemmas, spec lemmas), `open-pdd.toml` with `[[contract]]` bindings | |
 | `/pdd-spec-check <crate>` | 2a | `spec-review.md`: mechanical checks, Verus on the spec alone, clause table, independent back-translation compared, coverage, flags | reviews and approves **R2** (locks spec and config) |
 | `/pdd-boundary <crate>` | 3 | `trusted.md`: every trusted item with why, covering evidence, risk, pending sign-off | signs off and approves **R3**, runs `open-pdd lock` |
