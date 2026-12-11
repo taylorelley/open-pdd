@@ -20,7 +20,7 @@ open-pdd is an independent project. It is not affiliated with, endorsed by or de
              for what is not proved
 ```
 
-Each requirement ends with one evidence label: **proved** (the prover checks it for every input that meets the precondition; with Kani and CBMC, for every input the proof harness allows, within its bounds), **tested** (requirement-based tests, with the code registered in `trusted.md`) or **assumed** (a trusted-register entry with its own check and sign-off). Approved files are hashed into `pdd.lock`, and CI fails a pull request that changes them without review. See [docs/workflow.md](docs/workflow.md) for the steps and [docs/architecture.md](docs/architecture.md) for the full design.
+Each requirement ends with one evidence label: **proved** (the prover checks it for every input that meets the precondition; with Kani and CBMC, for every input the proof harness allows, within its bounds, so the harness must range over every state the requirement covers, or the requirement is labelled tested), **tested** (requirement-based tests, with the code registered in `trusted.md`) or **assumed** (a trusted-register entry with its own check and sign-off). Approved files are hashed into `pdd.lock`, and CI fails a pull request that changes them without review. See [docs/workflow.md](docs/workflow.md) for the steps and [docs/architecture.md](docs/architecture.md) for the full design.
 
 ## The `open-pdd` tool
 
@@ -72,7 +72,7 @@ cargo run -q -p open-pdd -- --config examples/sector-handover check --all
 
 ## CI and pinned tools
 
-`.github/workflows/verify.yml` runs on every push and pull request: the static gates, receipt check and change control for every example, then the prover, tests and mutation check for each, and the agent-integration tests. Prover versions are pinned with checksums in `toolchain/` (`verus.env`, `kani.env`, `c-tools.env`).
+`.github/workflows/verify.yml` runs on every push and pull request: the static gates and receipt check for every example, then the prover, tests and mutation check for each, and the agent-integration tests. On pull requests it also runs change control (`spec-lock --baseline` against the base branch) for every example. Prover versions are pinned in `toolchain/`: `verus.env` and `kani.env` also pin checksums of what CI downloads, and `c-tools.env` pins the Frama-C, Alt-Ergo and OCaml versions (installed through opam) and the CBMC package with its checksum.
 
 On a pull request, any change to a locked file fails the change-control step. When the change has been reviewed and approved, a maintainer adds the `pdd-change-approved` label; only the run that labelling starts, on the head commit at the time, accepts it. See [docs/agents.md](docs/agents.md) and `agents/workflow/steps/08-change-request.md`.
 
