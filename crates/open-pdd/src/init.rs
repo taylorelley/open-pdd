@@ -94,12 +94,25 @@ pub fn init(dir: &Path, o: &InitOptions) -> Result<Vec<String>, String> {
     if o.name.trim().is_empty() || o.package.trim().is_empty() {
         return Err("init needs --name and --package".into());
     }
+    // symlink_metadata sees an entry even when it is a dangling link.
+    let entry = |p: &Path| std::fs::symlink_metadata(p).is_ok();
     let cfg_path = dir.join(CONFIG_FILE);
-    if cfg_path.exists() {
+    if entry(&cfg_path) {
         return Err(format!(
             "{} already exists; the profile of an existing project is changed by editing it, which is a locked-file change",
             cfg_path.display()
         ));
+    }
+    // intent.md and trusted.md are kept if present, but a dangling link
+    // would make init write through it, outside this project.
+    for name in ["intent.md", "trusted.md"] {
+        let p = dir.join(name);
+        if entry(&p) && !p.exists() {
+            return Err(format!(
+                "{} is a link to nothing; remove it first",
+                p.display()
+            ));
+        }
     }
     let text = config_text(o)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -108,11 +121,19 @@ pub fn init(dir: &Path, o: &InitOptions) -> Result<Vec<String>, String> {
     let mut written: Vec<std::path::PathBuf> = Vec::new();
     let mut write = |name: &str, body: &str| -> Result<(), String> {
         let p = dir.join(name);
-        // symlink_metadata: a dangling link is an existing entry, not ours.
-        if std::fs::symlink_metadata(&p).is_err() {
-            written.push(p.clone());
-        }
-        std::fs::write(&p, body).map_err(|e| format!("cannot write {}: {e}", p.display()))
+        written.push(p.clone());
+        // create_new: never follow or replace an entry that appeared since
+        // the checks above.
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&p)
+            .map_err(|e| {
+                written.pop();
+                format!("cannot write {}: {e}", p.display())
+            })?;
+        std::io::Write::write_all(&mut f, body.as_bytes())
+            .map_err(|e| format!("cannot write {}: {e}", p.display()))
     };
     let result = (|| -> Result<(), String> {
         write(CONFIG_FILE, &text)?;
@@ -229,12 +250,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("open-pdd-init-rb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // A dangling link: intent.md does not "exist", but writing it fails.
+        // A dangling link: intent.md does not "exist", but writing through
+        // it would put the file outside the project.
         std::os::unix::fs::symlink(dir.join("missing/intent.md"), dir.join("intent.md")).unwrap();
         assert!(init(&dir, &opts("generic", None)).is_err());
         assert!(!dir.join(CONFIG_FILE).exists());
         // The link was there before, so it is left alone.
         assert!(std::fs::symlink_metadata(dir.join("intent.md")).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_config_link_is_refused_and_not_written_through() {
+        let dir = std::env::temp_dir().join(format!("open-pdd-init-ln-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        let target = dir.join("elsewhere/open-pdd.toml");
+        std::os::unix::fs::symlink(&target, dir.join(CONFIG_FILE)).unwrap();
+        let e = init(&dir, &opts("generic", None)).unwrap_err();
+        assert!(e.contains("already exists"), "{e}");
+        assert!(!target.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
