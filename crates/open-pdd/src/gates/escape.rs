@@ -98,11 +98,10 @@ pub fn run(p: &Project) -> GateResult {
         }
         // Languages with a preprocessor: also check the logical lines it
         // sees, where a comment or continuation can join physical lines.
-        for (first, last, text) in p.backend.preprocessor_lines(&s.text).unwrap_or_default() {
+        for (first, _last, text) in p.backend.preprocessor_lines(&s.text).unwrap_or_default() {
             // Skip only when the first pass already checked a tag at this
             // same first line; a match on a later physical line of the
             // directive does not cover its first line.
-            let _ = last;
             if reported.iter().any(|&(a, _)| a == first) {
                 continue;
             }

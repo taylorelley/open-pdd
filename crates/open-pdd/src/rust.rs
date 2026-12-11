@@ -9,6 +9,18 @@ use std::sync::OnceLock;
 /// Replace every comment with spaces, keeping byte offsets and newlines, so
 /// line numbers stay the same. String and character literals are kept.
 pub fn strip_comments(src: &str) -> String {
+    strip_comments_impl(src, &mut Vec::new())
+}
+
+/// Byte offsets where a line comment (`//`, including `///`) starts: not
+/// inside a block comment or a string or character literal.
+pub fn line_comment_starts(src: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    strip_comments_impl(src, &mut starts);
+    starts
+}
+
+fn strip_comments_impl(src: &str, line_starts: &mut Vec<usize>) -> String {
     let b = src.as_bytes();
     let n = b.len();
     let mut out: Vec<u8> = Vec::with_capacity(n);
@@ -18,6 +30,7 @@ pub fn strip_comments(src: &str) -> String {
         let c = b[i];
         let next = if i + 1 < n { b[i + 1] } else { 0 };
         if c == b'/' && next == b'/' {
+            line_starts.push(i);
             while i < n && b[i] != b'\n' {
                 out.push(b' ');
                 i += 1;

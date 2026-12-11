@@ -66,16 +66,15 @@ fn mod_item_re() -> &'static Regex {
 /// `/// Harness: write`. The word boundary keeps `Harness: read` from
 /// matching `Harness: read_all`.
 /// The `Harness:` doc tags for `name` in a file: matches of
-/// [`harness_tag_re`] whose `///` is a real comment. In `code` comments
-/// are blanked and string contents kept, so a `///` line inside a string
-/// literal (such as a raw string in a test) is still there and is skipped.
+/// [`harness_tag_re`] whose `///` starts a real line comment, not text in
+/// a string literal or a block comment.
 fn harness_tags<'t>(f: &'t crate::project::SourceFile, name: &str) -> Vec<regex::Match<'t>> {
-    let code = f.code.as_bytes();
+    let starts = rust::line_comment_starts(&f.text);
     harness_tag_re(name)
         .find_iter(&f.text)
         .filter(|m| {
             let slash = m.start() + f.text[m.start()..].find("///").unwrap_or(0);
-            code.get(slash).is_none_or(|&c| c != b'/')
+            starts.binary_search(&slash).is_ok()
         })
         .collect()
 }
@@ -1003,7 +1002,7 @@ fn proof_write() {
         let srcs = vec![source("src/lib.rs", H)];
         let tests = vec![source(
             "tests/doc.rs",
-            "const EXAMPLE: &str = r#\"\n/// Harness: f\n\"#;\n",
+            "const EXAMPLE: &str = r#\"\n/// Harness: f\n\"#;\n/*\n/// Harness: f\n*/\n",
         )];
         let roots = vec!["src/lib.rs".to_string()];
         let ctx = ContractContext {
