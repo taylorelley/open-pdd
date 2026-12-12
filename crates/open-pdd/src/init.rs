@@ -33,12 +33,65 @@ impl Default for InitOptions {
     }
 }
 
-/// The path from `dir` to the nearest directory at or above it whose
-/// `Cargo.toml` has a `[workspace]` table, as `"."` or `"../.."`. With no
-/// such directory, `"."` (the crate is its own workspace root). Worked out
-/// on the path as given (made absolute, not following links), so a crate in
-/// `crates/<name>` gets `"../.."`.
+/// The path from `dir` to the Cargo workspace root that `dir` belongs to,
+/// as `"."` or `"../.."`. That is the nearest directory at or above `dir`
+/// whose `Cargo.toml` has a `[workspace]` table that does not exclude `dir`
+/// and, if it lists `members`, includes it. With none, `"."` (the crate is
+/// its own root). The path is resolved through any links that exist, so a
+/// crate in `crates/<name>` gets `"../.."`.
 pub fn workspace_rel(dir: &Path) -> String {
+    let abs = resolve(dir);
+    for (up, anc) in abs.ancestors().enumerate() {
+        let manifest = anc.join("Cargo.toml");
+        let Some(ws) = std::fs::read_to_string(&manifest)
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .and_then(|t| t.get("workspace").and_then(|w| w.as_table()).cloned())
+        else {
+            continue;
+        };
+        let rel: Vec<String> = abs
+            .strip_prefix(anc)
+            .map(|r| {
+                r.components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let list = |key: &str| -> Vec<String> {
+            ws.get(key)
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let excluded = list("exclude").iter().any(|e| {
+            let e: Vec<&str> = e
+                .split('/')
+                .filter(|c| !c.is_empty() && *c != ".")
+                .collect();
+            !e.is_empty() && rel.len() >= e.len() && rel.iter().zip(&e).all(|(a, b)| a == b)
+        });
+        let members = list("members");
+        let member = up == 0 || members.iter().any(|m| glob_path(m, &rel));
+        // The nearest workspace decides: Cargo does not look further up.
+        return if excluded || !member {
+            ".".into()
+        } else if up == 0 {
+            ".".into()
+        } else {
+            vec![".."; up].join("/")
+        };
+    }
+    ".".into()
+}
+
+/// `dir` made absolute, with its longest existing prefix resolved through
+/// links and the rest normalised lexically.
+fn resolve(dir: &Path) -> std::path::PathBuf {
     let abs = if dir.is_absolute() {
         dir.to_path_buf()
     } else {
@@ -46,32 +99,51 @@ pub fn workspace_rel(dir: &Path) -> String {
             .map(|c| c.join(dir))
             .unwrap_or_else(|_| dir.to_path_buf())
     };
-    // Lexical normalisation: drop `.` and fold `..`.
-    let mut norm = std::path::PathBuf::new();
+    let mut base = std::path::PathBuf::new();
+    let mut rest: Vec<std::path::Component> = Vec::new();
     for c in abs.components() {
+        if rest.is_empty() {
+            let next = base.join(c);
+            if next.exists() {
+                base = next.canonicalize().unwrap_or(next);
+                continue;
+            }
+        }
+        rest.push(c);
+    }
+    for c in rest {
         match c {
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
-                norm.pop();
+                base.pop();
             }
-            other => norm.push(other),
+            other => base.push(other),
         }
     }
-    for (up, anc) in norm.ancestors().enumerate() {
-        let manifest = anc.join("Cargo.toml");
-        let is_ws = std::fs::read_to_string(&manifest)
-            .ok()
-            .and_then(|t| t.parse::<toml::Table>().ok())
-            .is_some_and(|t| t.contains_key("workspace"));
-        if is_ws {
-            return if up == 0 {
-                ".".into()
-            } else {
-                vec![".."; up].join("/")
-            };
+    base
+}
+
+/// Whether a workspace `members` entry (path components, `*` and `?`
+/// within one component) names the path `rel`.
+fn glob_path(pattern: &str, rel: &[String]) -> bool {
+    let pat: Vec<&str> = pattern
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .collect();
+    pat.len() == rel.len() && pat.iter().zip(rel).all(|(p, r)| glob_one(p, r))
+}
+
+fn glob_one(p: &str, s: &str) -> bool {
+    let (p, s): (Vec<char>, Vec<char>) = (p.chars().collect(), s.chars().collect());
+    fn go(p: &[char], s: &[char]) -> bool {
+        match p.first() {
+            None => s.is_empty(),
+            Some('*') => (0..=s.len()).any(|i| go(&p[1..], &s[i..])),
+            Some('?') => !s.is_empty() && go(&p[1..], &s[1..]),
+            Some(c) => s.first() == Some(c) && go(&p[1..], &s[1..]),
         }
     }
-    ".".into()
+    go(&p, &s)
 }
 
 fn language_of(prover: &str) -> Result<&'static str, String> {
@@ -162,7 +234,16 @@ pub fn init(dir: &Path, o: &InitOptions) -> Result<Vec<String>, String> {
             ));
         }
     }
-    let ws = o.workspace.clone().unwrap_or_else(|| workspace_rel(dir));
+    // C backends pass crate-relative source paths to their tools, which run
+    // from the workspace directory, so a C crate stays its own root.
+    let c_backend = matches!(o.prover.as_str(), "frama-c" | "cbmc");
+    let ws = o.workspace.clone().unwrap_or_else(|| {
+        if c_backend {
+            ".".into()
+        } else {
+            workspace_rel(dir)
+        }
+    });
     let text = config_text(&InitOptions {
         name: o.name.clone(),
         package: o.package.clone(),
@@ -283,6 +364,31 @@ mod tests {
         assert_eq!(workspace_rel(&root.join("crates/./x/../demo")), "../..");
         // The crate at the root itself.
         assert_eq!(workspace_rel(&root), ".");
+        // An excluded package, or one the members list does not name, is its own root.
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\nexclude = [\"crates/standalone\"]\n",
+        )
+        .unwrap();
+        assert_eq!(workspace_rel(&root.join("crates/standalone")), ".");
+        assert_eq!(workspace_rel(&root.join("tools/other")), ".");
+        assert_eq!(workspace_rel(&root.join("crates/demo")), "../..");
+        // A link is followed before `..` is applied.
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(root.join("deep/d1/d2")).unwrap();
+            std::fs::create_dir_all(root.join("sub")).unwrap();
+            std::os::unix::fs::symlink(root.join("deep/d1/d2"), root.join("sub/link")).unwrap();
+            // sub/link/../gen is deep/d1/gen: not a member of crates/*.
+            assert_eq!(workspace_rel(&root.join("sub/link/../gen")), ".");
+        }
+        // A C crate keeps "." so its tools find crate-relative sources.
+        let mut c = opts("generic", None);
+        c.prover = "frama-c".into();
+        let cdir = root.join("crates/cdemo");
+        init(&cdir, &c).unwrap();
+        let t = std::fs::read_to_string(cdir.join(CONFIG_FILE)).unwrap();
+        assert!(t.contains("workspace = \".\""), "{t}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

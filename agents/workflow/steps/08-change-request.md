@@ -22,7 +22,7 @@ Use this whenever a locked file would have to change, a hook blocked an edit, or
    - **Status:** `open`. Leave the decision fields empty.
 3. **Stage the change as a proposal**, so a person can apply it in one step. Ask the person who directed you for their name and email if you do not have them (never guess). Write the complete new content of each locked file into a draft file outside the crate's locked files (for example `pdd/drafts/<crate>/CR-nnn/spec.rs`, or a temporary directory), then run:
    `python3 {{TOOLS}}/pdd_change.py propose <crate> CR-nnn <file>=<draft> [<file>=<draft> ...] --author "<Name> <email>"`
-   It writes `change-requests/CR-nnn.proposal.json` and `CR-nnn.diff`. It refuses a proposal that fills in or changes a sign-off (resetting one to `_pending_` is allowed, and expected when the entry it signs changes). If you revise the proposal before the decision, run `propose` again. If the change cannot be drafted yet (for example it depends on the person's answer), leave it out and say so.
+   It writes `change-requests/CR-nnn.proposal.json` and `CR-nnn.diff`. It refuses a proposal that fills in or changes a sign-off (resetting one to `_pending_` is allowed, and expected when the entry it signs changes). If you revise the proposal before the decision, run `propose` again. If the change cannot be drafted yet (for example it depends on the person's answer), ask for what you need and propose it once you have it. Tell the person not to decide the change request before its proposal exists: accepting one without a proposal records the decision only and closes the request.
 4. Do not make the change. Do not edit any locked file, and do not start work that depends on the change being accepted.
 
 ## Finish

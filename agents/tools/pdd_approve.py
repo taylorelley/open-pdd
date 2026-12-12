@@ -106,8 +106,58 @@ def load(crate: pathlib.Path) -> dict:
     return json.loads(p.read_text())
 
 
+def write_safely(path: pathlib.Path, text: str) -> None:
+    """Replace a file's content without following a link at its path.
+
+    Writes a temporary file beside it and renames it into place, so a link
+    planted at the destination is replaced, never written through.
+    """
+    path = pathlib.Path(path)
+    if path.is_symlink():
+        raise OSError(f"{path} is a symbolic link; refusing to write through it")
+    if path.exists() and not path.is_file():
+        raise OSError(f"{path} is not a regular file")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        if path.exists():
+            os.chmod(tmp, path.stat().st_mode & 0o777)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
 def save(crate: pathlib.Path, data: dict) -> None:
-    (crate / LOCK_NAME).write_text(json.dumps(data, indent=2) + "\n")
+    write_safely(crate / LOCK_NAME, json.dumps(data, indent=2) + "\n")
+
+
+class ledger:
+    """`with ledger(crate) as data:` reads approvals.json under an exclusive
+    lock on the crate directory and saves it on success, so two approvals
+    recorded at once never lose one another's records."""
+
+    def __init__(self, crate: pathlib.Path):
+        self.crate = crate
+
+    def __enter__(self) -> dict:
+        import fcntl
+        self.fd = os.open(self.crate, os.O_RDONLY)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        self.data = load(self.crate)
+        return self.data
+
+    def __exit__(self, exc_type, exc, tb):
+        import fcntl
+        try:
+            if exc_type is None:
+                save(self.crate, self.data)
+        finally:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+            os.close(self.fd)
+        return False
 
 
 def norm(f: str) -> str:
@@ -213,24 +263,37 @@ def record_people(rec: dict) -> tuple[tuple[str, str | None], tuple[str, str | N
 
 # ---------------------------------------------------------------- signatures
 
-def signatures_required(crate: pathlib.Path) -> str | None:
-    """Why this crate needs signed approvals, or None."""
+class ConfigError(Exception):
+    pass
+
+
+def profile_of(toml_text: str) -> str | None:
+    import tomllib
+    try:
+        project = tomllib.loads(toml_text).get("project", {})
+    except tomllib.TOMLDecodeError:
+        return None
+    return project.get("profile") if isinstance(project, dict) else None
+
+
+def signatures_required(crate: pathlib.Path, proposed_config: str | None = None) -> str | None:
+    """Why this crate needs signed approvals, or None. With proposed_config,
+    the configuration a pending change would install counts as well."""
     cfg = crate / "open-pdd.toml"
-    if cfg.exists():
-        import tomllib
-        try:
-            profile = tomllib.loads(cfg.read_text()).get("project", {}).get("profile")
-        except tomllib.TOMLDecodeError:
-            profile = None
-        if profile == "do-278a":
-            return 'the crate\'s profile is "do-278a"'
+    if cfg.exists() and profile_of(cfg.read_text()) == "do-278a":
+        return 'the crate\'s profile is "do-278a"'
+    if proposed_config is not None and profile_of(proposed_config) == "do-278a":
+        return 'the proposed open-pdd.toml sets profile "do-278a"'
     agent_cfg = project_root(crate) / "pdd-agent.json"
     if agent_cfg.exists():
         try:
-            if json.loads(agent_cfg.read_text()).get("require_signed_approvals") is True:
-                return "pdd-agent.json sets require_signed_approvals"
-        except ValueError:
-            pass
+            conf = json.loads(agent_cfg.read_text())
+        except ValueError as exc:
+            raise ConfigError(f"pdd-agent.json is not valid JSON ({exc})")
+        if not isinstance(conf, dict):
+            raise ConfigError("pdd-agent.json must hold a JSON object")
+        if conf.get("require_signed_approvals") is True:
+            return "pdd-agent.json sets require_signed_approvals"
     return None
 
 
@@ -404,7 +467,6 @@ def cmd_approve(args) -> int:
     if problem:
         print(f"Refusing: {problem}", file=sys.stderr)
         return 2
-    data = load(crate)
     record = new_record(args.review, approver, author, hashes, via="shell")
     if args.simulated:
         record["simulated"] = True
@@ -424,8 +486,12 @@ def cmd_approve(args) -> int:
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             print(f"Refusing: {exc}", file=sys.stderr)
             return 2
-    data["approvals"].append(record)
-    save(crate, data)
+        why = verify_signature(record, project_root(crate) / ALLOWED_SIGNERS)
+        if why:
+            print(f"Refusing: the signature would not pass the approvals check ({why}).", file=sys.stderr)
+            return 2
+    with ledger(crate) as data:
+        data["approvals"].append(record)
     kind = "SIMULATED approval" if args.simulated else ("signed approval" if key else "approval")
     print(f"Recorded {args.review} {kind} by {record['approver']}; locked: {', '.join(files)}")
     if args.lock:
@@ -442,20 +508,22 @@ class Refuse(Exception):
 
 
 # An explicit marker: `Answered:` (or **Answered:**, Resolved:, Withdrawn:), not the word alone.
-ANSWERED = re.compile(r"\b(answered|resolved|withdrawn)(\*\*)?\s*:", re.I)
+ANSWERED = re.compile(r"\b(answered|resolved|withdrawn)(\*\*)?\s*:\s*(\*\*)?\s*[^\s*]", re.I)
 
 
-def open_questions(crate: pathlib.Path) -> list[str]:
+def open_questions(crate: pathlib.Path, text: str | None = None) -> list[str]:
     """Unanswered items in intent.md's "Open questions" section.
 
     A question counts as answered once its item says `Answered:` (or
     `Resolved:` or `Withdrawn:`) with the answer, which is also folded into
     the requirements. "None." means there are none.
     """
-    p = crate / "intent.md"
-    if not p.exists():
-        return []
-    text = re.sub(r"<!--.*?-->", "", p.read_text(), flags=re.S)
+    if text is None:
+        p = crate / "intent.md"
+        if not p.exists():
+            return []
+        text = p.read_text()
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
     lines = text.splitlines()
     start = next((i for i, l in enumerate(lines) if re.match(r"#+\s.*open questions", l.strip(), re.I)), None)
     if start is None:
@@ -481,8 +549,8 @@ def open_questions(crate: pathlib.Path) -> list[str]:
     return out
 
 
-def open_questions_problem(crate: pathlib.Path) -> str | None:
-    qs = open_questions(crate)
+def open_questions_problem(crate: pathlib.Path, text: str | None = None) -> str | None:
+    qs = open_questions(crate, text)
     if not qs:
         return None
     first = qs[0] if len(qs[0]) <= 120 else qs[0][:117] + "..."
@@ -606,57 +674,6 @@ def signoffs_added(old: str, new: str) -> set[str]:
     return signoff_lines(new) - signoff_lines(old)
 
 
-def tui_review(crate: pathlib.Path, review: str, opts: dict, who: dict) -> tuple[list[str], str, callable]:
-    data = load(crate)
-    latest = locked_files(data)
-    files = [f for f in DEFAULT_FILES[review] if (crate / f).exists()]
-    if not files:
-        raise Refuse(f"none of the {review} files ({', '.join(DEFAULT_FILES[review])}) exist yet.")
-    author = parse_person(opts.get("author", ""))
-    problem = people_problem(who["person"], author)
-    if problem:
-        raise Refuse(problem)
-    if review == "R1":
-        problem = open_questions_problem(crate)
-        if problem:
-            raise Refuse(problem)
-    hashes, problem = check_files(crate, review, files)
-    if problem:
-        raise Refuse(problem)
-    lines = [f"Review {review} of {crate}: approve these files as they are now.", ""]
-    changed = []
-    for f, h in hashes.items():
-        prev = latest.get(f)
-        if prev is None:
-            state = "not approved before"
-        elif prev["sha256"] == h:
-            state = f"unchanged since its {prev['review']} approval on {prev['date']}"
-        else:
-            state = f"CHANGED since its {prev['review']} approval on {prev['date']}"
-        if prev is None or prev["sha256"] != h:
-            changed.append(f)
-        lines.append(f"  {f}  sha256 {h}  ({state})")
-    if not changed:
-        raise Refuse(f"every {review} file is already approved as it is; there is nothing to approve.")
-    relock = review == "R3" or (crate / "pdd.lock").exists()
-    lines += ["", f"Approver: {who['approver']}    Author: {show(author)}",
-              f"Then: {'re-lock with open-pdd lock' if relock else 'no lock yet (open-pdd lock follows R3)'}"]
-    code = code_of(str(crate.resolve()), review, json.dumps(hashes, sort_keys=True), who["approver"], show(author))
-
-    def apply() -> list[str]:
-        rec = new_record(review, who["person"], author, hashes, via=who["via"], code=code,
-                         note=opts.get("note"))
-        sign_or_refuse(crate, rec, who)
-        data["approvals"].append(rec)
-        save(crate, data)
-        out = [f"Recorded {review} approval by {who['approver']}{' (signed)' if 'signature' in rec else ''}; "
-               f"locked: {', '.join(hashes)}"]
-        if relock:
-            out.append(lock_line(crate))
-        return out
-    return lines, code, apply
-
-
 SIGNOFF_LINE = re.compile(r"^\s*[-*]\s*\*\*Sign-?off:?\*\*", re.I)
 
 
@@ -686,62 +703,198 @@ def signed_entries_changed(old: str, new: str) -> list[str]:
     return out
 
 
-def tui_signoff(crate: pathlib.Path, entry: str, opts: dict, who: dict) -> tuple[list[str], str, callable]:
+def lock_drift(crate: pathlib.Path, exclude: set[str]) -> list[str]:
+    """Files in pdd.lock, other than `exclude`, whose content no longer
+    matches their locked hash. Re-locking would approve them silently."""
+    p = crate / "pdd.lock"
+    out = []
+    if not p.exists():
+        return out
+    for line in p.read_text().splitlines():
+        parts = line.split(None, 1)
+        if len(parts) != 2 or line.lstrip().startswith("#"):
+            continue
+        f = norm(parts[1].strip())
+        if f in exclude:
+            continue
+        t = crate / f
+        if (sha256(t) if t.is_file() else None) != parts[0]:
+            out.append(f)
+    return out
+
+
+def drift_problem(crate: pathlib.Path, exclude: set[str]) -> str | None:
+    drift = lock_drift(crate, exclude)
+    if not drift:
+        return None
+    return (f"{', '.join(drift)} no longer match pdd.lock and are not part of this decision; re-locking would "
+            "approve them without review. Settle those first (a change request, or restore them).")
+
+
+def tui_review(crate: pathlib.Path, review: str, opts: dict, who: dict):
+    data = load(crate)
+    latest = locked_files(data)
+    files = [f for f in DEFAULT_FILES[review] if (crate / f).exists()]
+    if not files:
+        raise Refuse(f"none of the {review} files ({', '.join(DEFAULT_FILES[review])}) exist yet.")
+    author = parse_person(opts.get("author", ""))
+    problem = people_problem(who["person"], author)
+    if problem:
+        raise Refuse(problem)
+    if review == "R1":
+        problem = open_questions_problem(crate)
+        if problem:
+            raise Refuse(problem)
+    hashes, problem = check_files(crate, review, files)
+    if problem:
+        raise Refuse(problem)
+    lines = [f"Review {review} of {crate}: approve these files as they are now.", ""]
+    changed = []
+    for f, h in hashes.items():
+        prev = latest.get(f)
+        if prev is None:
+            state = "not approved before"
+        elif prev["sha256"] != h:
+            state = f"CHANGED since its {prev['review']} approval on {prev['date']}"
+        elif prev["simulated"]:
+            state = f"approved only by a SIMULATED record on {prev['date']}, which is not evidence"
+        else:
+            state = f"unchanged since its {prev['review']} approval on {prev['date']}"
+        if prev is None or prev["sha256"] != h or prev["simulated"]:
+            changed.append(f)
+        lines.append(f"  {f}  sha256 {h}  ({state})")
+    if not changed and not opts.get("again"):
+        raise Refuse(f"every {review} file is already approved as it is. To record a repeat review of the same "
+                     f"files (for example {review} again after an accepted change elsewhere), add the word again.")
+    if not changed:
+        lines.append(f"  (a repeat {review} review of unchanged files)")
+    relock = review == "R3" or (crate / "pdd.lock").exists()
+    if relock:
+        problem = drift_problem(crate, set(hashes))
+        if problem:
+            raise Refuse(problem)
+    lines += ["", f"Approver: {who['approver']}    Author: {show(author)}",
+              f"Then: {'re-lock with open-pdd lock' if relock else 'no lock yet (open-pdd lock follows R3)'}"]
+    basis = [review, json.dumps(hashes, sort_keys=True), show(author), relock]
+
+    def apply(code: str) -> list[str]:
+        for f, h in hashes.items():
+            if sha256(crate / f) != h:
+                raise Refuse(f"{f} changed after the code was confirmed; nothing recorded.")
+        rec = new_record(review, who["person"], author, hashes, via=who["via"], code=code,
+                         note=opts.get("note"), repeat=True if not changed else None)
+        sign_or_refuse(crate, rec, who)
+        with ledger(crate) as d:
+            d["approvals"].append(rec)
+        out = [f"Recorded {review} approval by {who['approver']}{' (signed)' if 'signature' in rec else ''}; "
+               f"locked: {', '.join(hashes)}"]
+        if relock:
+            out.append(lock_line(crate))
+        return out
+    return lines, basis, apply
+
+
+def latest_author(data: dict, review: str) -> tuple[str, str | None]:
+    rec = next((r for r in reversed(data.get("approvals", [])) if r.get("review") == review
+                and not r.get("simulated")), None)
+    return (str(rec.get("author", "")), rec.get("author_email")) if rec else ("", None)
+
+
+def tui_signoff(crate: pathlib.Path, entry: str, opts: dict, who: dict):
     reg = crate / "trusted.md"
-    if not reg.exists():
+    if not reg.is_file():
         raise Refuse("the crate has no trusted.md.")
-    latest = locked_files(load(crate))
-    if "trusted.md" in latest or "trusted.md" in cli_locked(crate):
-        raise Refuse("trusted.md is locked (approved at R3 or listed in pdd.lock). Signing an entry now "
-                     "changes a locked file: raise a change request instead.")
+    data = load(crate)
+    latest = locked_files(data)
     text = reg.read_text()
+    locked = "trusted.md" in latest or "trusted.md" in cli_locked(crate)
+    author = None
+    if locked:
+        # Signing an entry of a locked register is the one change to it that
+        # needs no change request: only the entry's sign-off line changes, and
+        # the same act records a new R3 approval of the register and re-locks.
+        if "trusted.md" in latest and latest["trusted.md"]["sha256"] != sha256(reg):
+            raise Refuse("trusted.md has changed since its R3 approval; settle that first (change request).")
+        if lock_drift(crate, set()) and "trusted.md" in lock_drift(crate, set()):
+            raise Refuse("trusted.md does not match pdd.lock; settle that first (change request).")
+        author = parse_person(opts["author"]) if opts.get("author") else latest_author(data, "R3")
+        problem = people_problem(who["person"], author)
+        if problem:
+            raise Refuse(problem + " (signing a locked register also records a new R3 approval; give the "
+                         "register's author with author=\"Name <email>\" if it is not recorded)")
+        problem = drift_problem(crate, {"trusted.md"})
+        if problem:
+            raise Refuse(problem)
     rng = section(text, entry)
     if rng is None:
         raise Refuse(f"trusted.md has no entry headed {entry}.")
     lines_all = text.splitlines()
     start, end = rng
-    idx = next((i for i in range(start, end)
-                if re.match(r"[-*]\s*\*\*Sign-?off:?\*\*", lines_all[i].strip(), re.I)), None)
+    idx = next((i for i in range(start, end) if SIGNOFF_LINE.match(lines_all[i])), None)
     if idx is None:
         raise Refuse(f"{entry} has no `- **Sign-off:**` line.")
-    current = re.sub(r"^[-*]\s*\*\*Sign-?off:?\*\*:?", "", lines_all[idx].strip(), flags=re.I).strip()
+    current = entry_body(text, entry)[1]
     if current.replace("_pending_", "").strip():
         raise Refuse(f"{entry} is already signed off ({current}).")
     body = "\n".join(lines_all[start:end])
     out = [f"Sign off trusted-register entry {entry} in {crate}/trusted.md:", "", body, "",
            f"Signed off by: {who['approver']}"]
-    code = code_of(str(crate.resolve()), entry, body, who["approver"])
+    if locked:
+        out.append(f"trusted.md is locked, so this also records a new R3 approval of trusted.md (only this "
+                   f"sign-off line changes; author {show(author)}) and re-locks if the crate has a pdd.lock.")
+    basis = [entry, hashlib.sha256(text.encode()).hexdigest(), locked, show(author) if author else ""]
 
-    def apply() -> list[str]:
+    def apply(code: str) -> list[str]:
+        if reg.read_text() != text:
+            raise Refuse("trusted.md changed after the code was confirmed; nothing recorded.")
         today = datetime.date.today().isoformat()
-        indent = lines_all[idx][:len(lines_all[idx]) - len(lines_all[idx].lstrip())]
-        lines_all[idx] = f"{indent}- **Sign-off:** {who['person'][0] or who['approver']}, {today} ({who['via']}, code {code})"
+        new_lines = list(lines_all)
+        indent = new_lines[idx][:len(new_lines[idx]) - len(new_lines[idx].lstrip())]
+        new_lines[idx] = f"{indent}- **Sign-off:** {who['person'][0] or who['approver']}, {today} ({who['via']}, code {code})"
+        new_text = "\n".join(new_lines) + ("\n" if text.endswith("\n") else "")
         rec = {"entry": entry, "file": "trusted.md", **person_fields("approver", who["person"]), "date": today,
                "entry_sha256": entry_hash(entry_body(text, entry)[0]), "via": who["via"], "code": code}
         if opts.get("note"):
             rec["note"] = opts["note"]
         sign_or_refuse(crate, rec, who)
-        reg.write_text("\n".join(lines_all) + ("\n" if text.endswith("\n") else ""))
-        data = load(crate)
-        data.setdefault("signoffs", []).append(rec)
-        save(crate, data)
-        return [f"Signed off {entry} as {who['approver']}{' (signed)' if 'signature' in rec else ''}."]
-    return out, code, apply
+        r3 = None
+        if locked:
+            r3 = new_record("R3", who["person"], author,
+                            {"trusted.md": hashlib.sha256(new_text.encode()).hexdigest()},
+                            via=who["via"], code=code, signoff=entry)
+            sign_or_refuse(crate, r3, who)
+        with ledger(crate) as d:
+            write_safely(reg, new_text)
+            d.setdefault("signoffs", []).append(rec)
+            if r3:
+                d["approvals"].append(r3)
+        res = [f"Signed off {entry} as {who['approver']}{' (signed)' if 'signature' in rec else ''}."]
+        if r3:
+            res.append("Recorded a new R3 approval of trusted.md.")
+            if (crate / "pdd.lock").exists():
+                res.append(lock_line(crate))
+        return res
+    return out, basis, apply
 
 
-def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict,
-                       who: dict) -> tuple[list[str], str, callable]:
+def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, who: dict):
     md = crate / "change-requests" / f"{cr}.md"
-    if not md.exists():
+    if not md.is_file():
         raise Refuse(f"there is no change request {md}.")
     text = md.read_text()
     status = cr_status(text)
-    if status.lower().split(" ")[0] not in ("open", ""):
-        raise Refuse(f"{cr} is already decided (Status: {status}).")
+    if not status.lower().startswith("open"):
+        raise Refuse(f"{cr} is not open (Status: {status or 'missing'}); only a change request with "
+                     "`- **Status:** open` can be decided.")
     if decision not in ("accept", "reject"):
         raise Refuse(f"say whether to accept or reject {cr}: /pdd-approve {crate} {cr} accept|reject")
     prop, raw = load_proposal(crate, cr)
-    author = parse_person(opts.get("author") or (prop or {}).get("author") or "")
+    recorded = parse_person((prop or {}).get("author") or "")
+    given = parse_person(opts["author"]) if opts.get("author") else None
+    if given and (recorded[0] or recorded[1]) and given != recorded:
+        raise Refuse(f"the proposal records its author as {show(recorded)}; the author cannot be replaced here. "
+                     "If it is wrong, the agent proposes again with the right author.")
+    author = recorded if (recorded[0] or recorded[1]) else (given or ("", None))
     if decision == "accept" and prop:
         problem = people_problem(who["person"], author)
         if problem:
@@ -749,15 +902,16 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict,
     elif (author[0] or author[1]) and same_person(who["person"], author):
         raise Refuse(INDEPENDENCE)
     title = next((l for l in text.splitlines() if l.startswith("# ")), f"# {cr}")[2:]
-    out = [f"Change request {cr}: {title}", f"Status: {status or 'open'}    Decision: {decision.upper()}",
+    out = [f"Change request {cr}: {title}", f"Status: {status}    Decision: {decision.upper()}",
            f"Decided by: {who['approver']}" + (f"    Author: {show(author)}" if author[0] or author[1] else ""), ""]
     stale, base_hashes, by_review, relock_only = [], {}, {}, []
     latest = locked_files(load(crate))
     cli = cli_locked(crate)
+    has_lock = (crate / "pdd.lock").exists()
     if prop:
         for f, e in sorted(prop["files"].items()):
             p = crate / f
-            cur = sha256(p) if p.exists() else None
+            cur = sha256(p) if p.is_file() else None
             base_hashes[f] = cur
             if cur != e["base_sha256"]:
                 stale.append(f)
@@ -778,38 +932,44 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict,
             out.append(f"STALE: {', '.join(stale)} changed since the proposal was drafted; it cannot be applied. "
                        "Ask the agent to propose again.")
         if decision == "accept":
-            for f, e in prop["files"].items():
-                p = crate / f
-                old = p.read_text() if p.exists() else ""
-                added = signoffs_added(old, e["content"])
-                if added:
-                    raise Refuse(f"the proposal fills in a sign-off or decision in {f}; only people do that, "
-                                 f"after the change: {sorted(added)[0]}")
-                changed = signed_entries_changed(old, e["content"])
-                if changed:
-                    raise Refuse(f"the proposal changes {', '.join(changed)} in {f} but keeps its sign-off; a "
-                                 "changed entry needs a fresh sign-off, so the proposal must reset it to _pending_.")
+            if stale:
+                raise Refuse(f"{', '.join(stale)} changed since the proposal was drafted, so it cannot be applied. "
+                             "Ask the agent to propose the change again against the current files.")
+            problem = proposal_problem(crate, prop)
+            if problem:
+                raise Refuse(problem)
+            if "open-pdd.toml" in prop["files"] and not who["key"]:
+                need = signatures_required(crate, prop["files"]["open-pdd.toml"]["content"])
+                if need:
+                    raise Refuse(f"this change needs signed approvals ({need}): give sign=<path to your SSH key>.")
+            if has_lock:
+                problem = drift_problem(crate, set(prop["files"]))
+                if problem:
+                    raise Refuse(problem)
             for review, fs in sorted(by_review.items()):
                 out.append(f"On accept: record a new {review} approval for {', '.join(fs)}.")
             if relock_only:
                 out.append(f"On accept: re-lock {', '.join(relock_only)} (pdd.lock).")
-            if (crate / "pdd.lock").exists():
+            if has_lock:
                 out.append("On accept: re-lock with open-pdd lock.")
             if "intent.md" in prop["files"]:
-                out.append("After accept: every spec clause tracing to a changed requirement needs R2 again.")
+                out.append("After accept: every spec clause tracing to a changed requirement needs R2 again "
+                           f"(/pdd-approve {crate} R2 ... again if spec.rs and open-pdd.toml do not change).")
     else:
-        out.append(f"No proposal ({cr}.proposal.json) is attached: this records the decision only; any "
-                   "change is then made and reviewed by people.")
-    if decision == "accept" and stale:
-        raise Refuse(f"{', '.join(stale)} changed since the proposal was drafted, so it cannot be applied. "
-                     "Ask the agent to propose the change again against the current files.")
-    code = code_of(str(crate.resolve()), cr, decision, raw, json.dumps(base_hashes, sort_keys=True),
-                   who["approver"], show(author), hashlib.sha256(text.encode()).hexdigest())
+        out.append(f"No proposal ({cr}.proposal.json) is attached: this records the decision only. If the change "
+                   "is not drafted yet, ask the agent to propose it before accepting.")
+    basis = [cr, decision, raw, json.dumps(base_hashes, sort_keys=True), show(author),
+             hashlib.sha256(text.encode()).hexdigest(), has_lock]
 
-    def apply() -> list[str]:
+    def apply(code: str) -> list[str]:
+        if md.read_text() != text or load_proposal(crate, cr)[1] != raw:
+            raise Refuse(f"{cr} or its proposal changed after the code was confirmed; nothing recorded.")
+        for f, h in base_hashes.items():
+            p = crate / f
+            if (sha256(p) if p.is_file() else None) != h:
+                raise Refuse(f"{f} changed after the code was confirmed; nothing recorded.")
         today = datetime.date.today().isoformat()
         decided = "Accepted" if decision == "accept" else "Rejected"
-        data = load(crate)
         rec = {"change_request": cr, "decision": decided.lower(), **person_fields("approver", who["person"]),
                "date": today, "via": who["via"], "code": code}
         if author[0] or author[1]:
@@ -820,6 +980,7 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict,
             rec["note"] = opts["note"]
         sign_or_refuse(crate, rec, who)
         approvals = []
+        writes = {}
         if decision == "accept" and prop:
             for review, fs in sorted(by_review.items()):
                 hashes = {f: hashlib.sha256(prop["files"][f]["content"].encode()).hexdigest() for f in fs}
@@ -827,22 +988,78 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict,
                                change_request=cr, note=opts.get("note"))
                 sign_or_refuse(crate, a, who)
                 approvals.append(a)
-            for f, e in prop["files"].items():
-                (crate / f).parent.mkdir(parents=True, exist_ok=True)
-                (crate / f).write_text(e["content"], encoding="utf-8")
-        data.setdefault("decisions", []).append(rec)
-        data["approvals"].extend(approvals)
-        save(crate, data)
+            writes = {f: e["content"] for f, e in prop["files"].items()}
         notes = (f"{who['via']}, code {code}" + (f"; {opts['note']}" if opts.get("note") else "")).replace("|", "/")
-        md.write_text(fill_decision(text, decided, who["person"][0] or who["approver"], today, notes))
+        writes_md = fill_decision(text, decided, who["person"][0] or who["approver"], today, notes)
+        with ledger(crate) as d:
+            apply_files(crate, {**writes, f"change-requests/{cr}.md": writes_md})
+            d.setdefault("decisions", []).append(rec)
+            d["approvals"].extend(approvals)
         res = [f"{cr} {decided.lower()} by {who['approver']}{' (signed)' if 'signature' in rec else ''}."]
         if approvals:
             res += [f"Applied the proposal; recorded {a['review']} approval for {', '.join(a['files'])}."
                     for a in approvals]
-        if decision == "accept" and prop and (crate / "pdd.lock").exists():
+        if decision == "accept" and prop and has_lock:
             res.append(lock_line(crate))
         return res
-    return out, code, apply
+    return out, basis, apply
+
+
+def proposal_problem(crate: pathlib.Path, prop: dict) -> str | None:
+    """Why a proposal cannot be applied as it stands, or None."""
+    files = sorted(prop["files"])
+    for f in files:
+        if f.split("/")[0] == "change-requests":
+            return f"the proposal changes {f}; change-request records are not proposed, only decided."
+        for g in files:
+            if g != f and g.startswith(f + "/"):
+                return f"the proposal writes both {f} and {g} inside it; one path cannot be a file and a directory."
+        parent = (crate / f).parent
+        while parent != crate and parent != parent.parent:
+            if parent.exists() and not parent.is_dir():
+                return f"the proposal writes {f}, but {parent.relative_to(crate)} is a file."
+            if parent.is_symlink():
+                return f"the proposal writes {f} through the link {parent.relative_to(crate)}."
+            parent = parent.parent
+        if (crate / f).is_symlink():
+            return f"{f} is a symbolic link; proposals replace regular files only."
+    for f, e in prop["files"].items():
+        p = crate / f
+        old = p.read_text() if p.is_file() else ""
+        added = signoffs_added(old, e["content"])
+        if added:
+            return f"the proposal fills in a sign-off or decision in {f}; only people do that: {sorted(added)[0]}"
+        changed = signed_entries_changed(old, e["content"])
+        if changed:
+            return (f"the proposal changes {', '.join(changed)} in {f} but keeps its sign-off; a changed entry needs "
+                    "a fresh sign-off, so the proposal must reset it to _pending_.")
+        if f == "intent.md":
+            problem = open_questions_problem(crate, e["content"])
+            if problem:
+                return "the proposed " + problem
+    return None
+
+
+def apply_files(crate: pathlib.Path, writes: dict[str, str]) -> None:
+    """Write every file or none: on any failure, put back what was there."""
+    backups: dict[pathlib.Path, str | None] = {}
+    try:
+        for f, content in writes.items():
+            p = crate / f
+            backups[p] = p.read_text() if p.is_file() else None
+            p.parent.mkdir(parents=True, exist_ok=True)
+            write_safely(p, content)
+    except BaseException:
+        for p, old in backups.items():
+            try:
+                if old is None:
+                    if p.is_file():
+                        p.unlink()
+                else:
+                    write_safely(p, old)
+            except OSError:
+                pass
+        raise
 
 
 def lock_line(crate: pathlib.Path) -> str:
@@ -861,6 +1078,9 @@ def sign_or_refuse(crate: pathlib.Path, rec: dict, who: dict) -> None:
             sign(rec, who["key"], who["signer"])
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             raise Refuse(str(exc))
+        why = verify_signature(rec, project_root(crate) / ALLOWED_SIGNERS)
+        if why:
+            raise Refuse(f"the signature would not pass the approvals check ({why}); nothing recorded.")
 
 
 TUI_KEYS = ("code", "author", "approver", "note", "sign", "signer")
@@ -882,9 +1102,10 @@ def cmd_tui(argv: list[str]) -> int:
         else:
             pos.append(a)
     if len(pos) < 2:
-        return done(["Usage: /pdd-approve <crate> R1|R2|R3|TCB-nn|CR-nnn [accept|reject] author=\"Name <email>\" "
-                     "[code=...] [note=\"...\"] [sign=<ssh key>]"], "NOTHING RECORDED")
+        return done(["Usage: /pdd-approve <crate> R1|R2|R3 [again]|TCB-nn|CR-nnn accept|reject "
+                     "author=\"Name <email>\" [code=...] [note=\"...\"] [sign=<ssh key>]"], "NOTHING RECORDED")
     crate, target = pathlib.Path(pos[0]), pos[1].upper()
+    extra = [p.lower() for p in pos[2:]]
     try:
         if not crate.is_dir():
             raise Refuse(f"{crate} is not a directory: name the crate directory.")
@@ -904,16 +1125,27 @@ def cmd_tui(argv: list[str]) -> int:
             raise Refuse(f"the signer ({who['signer']}) must be the approver ({person[1] or 'no email'}): a record "
                          "is signed by the person it names as approver.")
         if target in DEFAULT_FILES:
-            lines, code, apply = tui_review(crate, target, opts, who)
+            if extra not in ([], ["again"]):
+                raise Refuse(f"unexpected words after {target}: {' '.join(pos[2:])}")
+            opts["again"] = extra == ["again"]
+            lines, basis, apply = tui_review(crate, target, opts, who)
         elif re.fullmatch(r"TCB-\d+", target):
-            lines, code, apply = tui_signoff(crate, target, opts, who)
+            if extra:
+                raise Refuse(f"unexpected words after {target}: {' '.join(pos[2:])}")
+            lines, basis, apply = tui_signoff(crate, target, opts, who)
         elif re.fullmatch(r"CR-\d+", target):
-            lines, code, apply = tui_change_request(crate, target, (pos[2] if len(pos) > 2 else "").lower(),
-                                                    opts, who)
+            if len(extra) > 1:
+                raise Refuse(f"unexpected words after {target}: {' '.join(pos[2:])}")
+            lines, basis, apply = tui_change_request(crate, target, extra[0] if extra else "", opts, who)
         else:
             raise Refuse(f"unknown target {pos[1]}: use R1, R2, R3, TCB-nn or CR-nnn.")
+        if opts.get("note"):
+            lines.append(f"Note to record: {opts['note']}")
         if key:
             lines.append(f"Signing key: {key}    Signer: {who['signer']}" + (f"  (required: {need})" if need else ""))
+        # The code covers what was shown and everything that will be recorded with it.
+        code = code_of(str(crate.resolve()), *basis, who["approver"], opts.get("note", ""), key or "",
+                       who["signer"] if key else "")
         if "code" not in opts:
             return done(lines + ["", "Nothing is recorded yet. Read the above (expand the command output; do not "
                                  "rely on the agent's summary). To record it, run the same command again with "
@@ -921,8 +1153,10 @@ def cmd_tui(argv: list[str]) -> int:
         if opts["code"] != code:
             raise Refuse(f"code {opts['code']} does not match what is there now ({code}); something changed since "
                          "the preview. Read the preview again before recording.")
-        return done(lines + [""] + apply(), "RECORDED")
+        return done(lines + [""] + apply(code), "RECORDED")
     except Refuse as exc:
+        return done([f"Refused: {exc}"], "NOTHING RECORDED")
+    except (ConfigError, OSError, ValueError) as exc:
         return done([f"Refused: {exc}"], "NOTHING RECORDED")
 
 
@@ -931,7 +1165,9 @@ def cmd_tui(argv: list[str]) -> int:
 def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str], list[str]]:
     data = load(crate)
     lines, errors = [], []
-    sims = sorted({r.get("review") for r in data.get("approvals", []) if r.get("simulated")})
+    # Only simulated records still in force count: a real approval of the same
+    # files supersedes a simulated one.
+    sims = sorted({r["review"] for r in locked_files(data).values() if r["simulated"]})
     if sims and not allow_simulated:
         errors.append(f"simulated approvals ({', '.join(sims)}) are not evidence; a person must review and "
                       "approve (or pass --allow-simulated for a demo)")
@@ -1039,6 +1275,14 @@ def cmd_verify(args) -> int:
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "tui":
         return cmd_tui(sys.argv[2:])
+    try:
+        return main_cli()
+    except ConfigError as exc:
+        print(f"Configuration error: {exc}", file=sys.stderr)
+        return 2
+
+
+def main_cli() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("approve")

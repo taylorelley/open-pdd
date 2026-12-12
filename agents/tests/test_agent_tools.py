@@ -88,7 +88,10 @@ def run(cmd, cwd, stdin=None, env=None):
     e = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "OPENCODE", "AI_AGENT",
                                                           "OPENCODE_BIN_PATH", "CLAUDE_PROJECT_DIR")}
     # No signing keys, names or emails from the machine's own git config.
-    e.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "PDD_SIGNING_KEY": ""})
+    for k in [k for k in e if k.startswith("GIT_CONFIG_KEY_") or k.startswith("GIT_CONFIG_VALUE_")]:
+        del e[k]
+    e.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "0",
+              "GIT_CONFIG_PARAMETERS": "", "PDD_SIGNING_KEY": ""})
     e.update(env or {})
     return subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True, text=True, env=e)
 
@@ -683,7 +686,11 @@ class TuiTests(Base):
         self.assertEqual((rec["review"], rec["via"], rec["code"]), ("R1", "tui:claude-code", code))
         self.assertEqual(rec["approver_email"], "rae@example.org")
         again = self.tui("R1", f"author={AUTHOR}", env=env)
-        self.assertIn("nothing to approve", again.stdout)
+        self.assertIn("add the word again", again.stdout)
+        # A repeat review of unchanged files is recorded only when asked for.
+        code = self.code(self.tui("R1", "again", f"author={AUTHOR}", env=env))
+        self.assertIn("RESULT: RECORDED", self.tui("R1", "again", f"author={AUTHOR}", f"code={code}", env=env).stdout)
+        self.assertTrue(json.loads((self.crate / "approvals.json").read_text())["approvals"][-1]["repeat"])
         v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
         self.assertEqual(v.returncode, 0, v.stdout)
 
@@ -783,7 +790,7 @@ class TuiTests(Base):
         self.assertNotIn("| | | | |", cr)
         v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
         self.assertEqual(v.returncode, 0, v.stdout)
-        self.assertIn("already decided", self.tui("CR-001", "reject").stdout)
+        self.assertIn("is not open (Status: accepted)", self.tui("CR-001", "reject").stdout)
         self.assertEqual(self.propose(f"intent.md={draft}").returncode, 2)
 
     def test_stale_or_tampered_proposals_are_not_applied(self):
@@ -810,7 +817,10 @@ class TuiTests(Base):
         draft = self.write_cr()
         self.propose(f"intent.md={draft}")
         before = (self.crate / "intent.md").read_text()
-        r = self.tui("CR-001", "reject", f"code={self.code(self.tui('CR-001', 'reject'))}", "note=keep 100")
+        # The note is part of what the code confirms.
+        code = self.code(self.tui("CR-001", "reject", "note=keep 100"))
+        self.assertIn("does not match", self.tui("CR-001", "reject", f"code={code}", "note=other").stdout)
+        r = self.tui("CR-001", "reject", f"code={code}", "note=keep 100")
         self.assertIn("RESULT: RECORDED", r.stdout, r.stdout)
         self.assertEqual((self.crate / "intent.md").read_text(), before)
         cr = (self.crate / "change-requests" / "CR-001.md").read_text()
@@ -837,6 +847,110 @@ class TuiTests(Base):
         draft = self.write_cr()
         self.propose(f"intent.md={draft}", author="Rae <rae@example.org>")
         self.assertIn("same person", self.tui("CR-001", "accept").stdout)
+
+
+class ReviewHardeningTests(Base):
+    """Second review round: CodeRabbit findings on PR 20."""
+
+    write_cr = TuiTests.write_cr
+    propose = TuiTests.propose
+
+    def test_bad_agent_config_is_reported_not_a_traceback(self):
+        (self.root / "pdd-agent.json").write_text("[]")
+        r = self.tui("R1", f"author={AUTHOR}")
+        self.assertIn("pdd-agent.json must hold a JSON object", r.stdout)
+        self.assertIn("RESULT: NOTHING RECORDED", r.stdout)
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 2)
+        self.assertIn("Configuration error", v.stderr)
+
+    def test_code_covers_the_lock_state(self):
+        self.approve("R1")
+        (self.crate / "intent.md").write_text(INTENT + "\nrevised\n")
+        code = self.code(self.tui("R1", f"author={AUTHOR}"))
+        (self.crate / "pdd.lock").write_text("# lock\n")
+        self.assertIn("does not match", self.tui("R1", f"author={AUTHOR}", f"code={code}").stdout)
+
+    def test_relock_refused_when_other_locked_files_drifted(self):
+        self.approve("R1")
+        (self.crate / "pdd.lock").write_text(
+            f"{'0' * 64}  open-pdd.toml\n"
+            f"{hashlib.sha256((self.crate / 'intent.md').read_bytes()).hexdigest()}  intent.md\n")
+        (self.crate / "intent.md").write_text(INTENT + "\nrevised\n")
+        r = self.tui("R1", f"author={AUTHOR}")
+        self.assertIn("open-pdd.toml no longer match pdd.lock", r.stdout)
+
+    def test_real_review_supersedes_a_simulated_one(self):
+        run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", "R1", "--simulated",
+             "--approver", "Stand-in", "--author", "Driver"], self.root)
+        prev = self.tui("R1", f"author={AUTHOR}")
+        self.assertIn("SIMULATED", prev.stdout)
+        self.tui("R1", f"author={AUTHOR}", f"code={self.code(prev)}")
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 0, v.stdout)
+
+    def test_signing_a_locked_register_records_a_new_r3(self):
+        (self.crate / "trusted.md").write_text(TRUSTED)
+        self.approve("R1"), self.approve("R2"), self.approve("R3")
+        prev = self.tui("TCB-02")
+        self.assertIn("also records a new R3 approval", prev.stdout)
+        r = self.tui("TCB-02", f"code={self.code(prev)}")
+        self.assertIn("RESULT: RECORDED", r.stdout, r.stdout)
+        data = json.loads((self.crate / "approvals.json").read_text())
+        self.assertEqual((data["approvals"][-1]["review"], data["approvals"][-1]["signoff"]), ("R3", "TCB-02"))
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 0, v.stdout)
+
+    def test_proposal_author_cannot_be_replaced_at_decision(self):
+        self.approve("R1")
+        draft = self.write_cr()
+        self.propose(f"intent.md={draft}")
+        r = self.tui("CR-001", "accept", "author=Somebody Else <se@example.org>")
+        self.assertIn("cannot be replaced", r.stdout)
+
+    def test_proposed_intent_must_have_no_open_questions(self):
+        self.approve("R1")
+        self.write_cr()
+        draft = self.root / "q.md"
+        draft.write_text(INTENT.replace("## 5. Sign-off", "## 4. Open questions\n\n1. Which units apply?\n\n## 5. Sign-off"))
+        r = self.propose(f"intent.md={draft}")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("open question", r.stderr)
+
+    def test_proposal_paths_and_records_are_checked(self):
+        self.approve("R1")
+        draft = self.write_cr()
+        bad_id = run([sys.executable, str(CHANGE), "propose", "examples/demo", "../../ESCAPE", f"intent.md={draft}",
+                      "--author", AUTHOR], self.root)
+        self.assertEqual(bad_id.returncode, 2)
+        self.assertIn("not a change-request number", bad_id.stderr)
+        r = self.propose(f"change-requests/CR-001.md={draft}")
+        self.assertIn("change-request records are not proposed", r.stderr)
+        r = self.propose(f"out={draft}", f"out/report.md={draft}")
+        self.assertIn("one path cannot be a file and a directory", r.stderr)
+        # An artefact path planted as a link is replaced, never written through.
+        (self.crate / "change-requests" / "CR-001.proposal.json").symlink_to(self.crate / "intent.md")
+        before = (self.crate / "intent.md").read_text()
+        r = self.propose(f"intent.md={draft}")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("symbolic link", r.stderr)
+        self.assertEqual((self.crate / "intent.md").read_text(), before)
+
+    def test_change_request_needs_an_explicit_open_status(self):
+        draft = self.write_cr()
+        md = self.crate / "change-requests" / "CR-001.md"
+        md.write_text(CR_MD.replace("- **Status:** open\n", ""))
+        self.assertIn("is not open", self.propose(f"intent.md={draft}").stderr)
+        self.assertIn("is not open", self.tui("CR-001", "reject").stdout)
+
+    def test_proposal_that_turns_on_do278a_must_be_signed(self):
+        self.approve("R1"), self.approve("R2")
+        self.write_cr()
+        draft = self.root / "toml"
+        draft.write_text(CONFIG.replace('package = "demo"', 'package = "demo"\nprofile = "do-278a"'))
+        self.assertEqual(self.propose(f"open-pdd.toml={draft}").returncode, 0)
+        r = self.tui("CR-001", "accept")
+        self.assertIn("needs signed approvals", r.stdout)
 
 
 @unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen not installed")
@@ -908,10 +1022,10 @@ class SignatureTests(Base):
         other = self.root / "other"
         run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(other)], self.root)
         code = self.code(self.tui("R1", f"author={AUTHOR}", f"sign={other}"))
-        self.tui("R1", f"author={AUTHOR}", f"sign={other}", f"code={code}")
-        v = self.verify()
-        self.assertEqual(v.returncode, 1)
-        self.assertIn("does not verify", v.stdout)
+        r = self.tui("R1", f"author={AUTHOR}", f"sign={other}", f"code={code}")
+        # Checked before anything is saved: an unusable signature records nothing.
+        self.assertIn("would not pass the approvals check", r.stdout)
+        self.assertFalse((self.crate / "approvals.json").exists())
 
 
 class TuiGuardAndAdapterTests(Base):

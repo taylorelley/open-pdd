@@ -67,13 +67,16 @@ People record their decisions without leaving Claude Code or OpenCode by typing:
 
 ```text
 /pdd-approve <crate> R1|R2|R3 author="Name <email>"          a review
-/pdd-approve <crate> TCB-nn                                   sign off a trusted-register entry (before R3)
+/pdd-approve <crate> R2 again author="Name <email>"           a repeat review of unchanged files
+/pdd-approve <crate> TCB-nn                                   sign off a trusted-register entry
 /pdd-approve <crate> CR-nnn accept|reject [note="..."]        decide a change request
 ```
 
 Each works in two steps. Typed as above, it records nothing: it prints exactly what would be recorded (files and their SHA-256, the register entry's text, or the change request's diff) and a confirmation code, a hash of that content and of the names. Typed again with `code=<code>`, it records. If anything changed in between, for example the agent edited a file or the proposal, the code no longer matches and nothing is recorded. The approver comes from `git config user.name` and `user.email` unless `approver="Name <email>"` is given. Quote any value with a space or `<`, because the TUI passes the arguments to a shell. Read the output itself (expand the command's output in the TUI, or open the files and `CR-nnn.diff`), not the agent's summary of it.
 
-Recorded in the TUI, R3 (and any review once `pdd.lock` exists) also runs `open-pdd lock`, so the approver's lock step happens in the same act. Every record carries `via` (`tui:claude-code`, `tui:opencode` or `shell`) and the confirmation code.
+Recorded in the TUI, R3 (and any review once `pdd.lock` exists) also runs `open-pdd lock`, so the approver's lock step happens in the same act. It refuses to re-lock when a locked file outside the decision no longer matches `pdd.lock`, because re-locking would approve that file silently. A review of files that are already approved is refused unless the word `again` is given (for example R2 after an accepted change to `intent.md` that left the spec unchanged); a file approved only by a simulated record counts as unapproved. Signing off an entry of a register that is already locked records a new R3 approval of `trusted.md` in the same act (only the sign-off line changes) and re-locks. Every record carries `via` (`tui:claude-code`, `tui:opencode` or `shell`) and the confirmation code, which also covers the note, the signing key and whether the crate has a `pdd.lock`. Records are appended under a lock on the crate directory, and every file a decision changes is written in place of the old one (never through a link) and put back if a later write fails.
+
+Paths in `/pdd-approve` are relative to the project root, where both TUIs run command shell blocks as far as their documentation says. If the TUI's shell has moved to another directory, the block may not find the tool and nothing is recorded.
 
 **How it works.** Both agents let a command contain a shell block that the TUI runs itself, when a person types the command, before the model sees the text: `` !`python3 .../pdd_approve.py tui $ARGUMENTS` ``. The output takes the block's place, and the model is told only to repeat it.
 

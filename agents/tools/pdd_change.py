@@ -39,6 +39,7 @@ import datetime
 import hashlib
 import json
 import pathlib
+import re
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -58,12 +59,18 @@ def cmd_propose(args) -> int:
     if not crate.is_dir():
         return fail(f"{crate} is not a directory: name the crate directory.")
     cr = args.cr.upper()
-    md = crate / "change-requests" / f"{cr}.md"
-    if not md.exists():
+    if not re.fullmatch(r"CR-\d+", cr):
+        return fail(f"{args.cr} is not a change-request number (CR-001, CR-002, ...).")
+    crs = crate / "change-requests"
+    if crs.is_symlink() or not crs.is_dir():
+        return fail(f"{crs} must be a directory in the crate (not a link).")
+    md = crs / f"{cr}.md"
+    if not md.is_file():
         return fail(f"write the change request {md} first (/pdd-change-request), then propose its change.")
     status = A.cr_status(md.read_text())
-    if status.lower().split(" ")[0] not in ("open", ""):
-        return fail(f"{cr} is already decided (Status: {status}); raise a new change request.")
+    if not status.lower().startswith("open"):
+        return fail(f"{cr} is not open (Status: {status or 'missing'}); it needs a `- **Status:** open` line, and a "
+                    "decided change request takes a new one.")
     name, email = A.parse_person(args.author or "")
     if not email:
         return fail("give --author \"Name <email>\": the person who directed you. Ask them; do not guess.")
@@ -107,9 +114,15 @@ def cmd_propose(args) -> int:
     prop = {"change_request": cr, "author": A.show((name, email)),
             "date": datetime.date.today().isoformat(), "files": files,
             "note": "Proposal drafted by a coding agent. Not applied. A person decides with /pdd-approve."}
-    out = crate / "change-requests" / f"{cr}.proposal.json"
-    out.write_text(json.dumps(prop, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    (crate / "change-requests" / f"{cr}.diff").write_text(A.proposal_diff(crate, prop))
+    problem = A.proposal_problem(crate, prop)
+    if problem:
+        return fail(problem)
+    out = crs / f"{cr}.proposal.json"
+    try:
+        A.write_safely(out, json.dumps(prop, indent=2, ensure_ascii=False) + "\n")
+        A.write_safely(crs / f"{cr}.diff", A.proposal_diff(crate, prop))
+    except OSError as exc:
+        return fail(str(exc))
     for n in notes:
         print(f"Note: {n}")
     print(f"Proposed {len(files)} file change(s) for {cr}: {', '.join(files)}.")
