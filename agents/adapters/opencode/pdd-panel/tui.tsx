@@ -76,27 +76,33 @@ async function py(
       cwd: root, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe", stdin: "ignore",
     })
     // A backstop so the panel is never busy for ever: the tools stop their own children first.
-    let killed = false
-    let treeKill: Promise<number> | undefined
-    const timer = setTimeout(() => {
-      killed = true
-      if (process.platform === "win32") {
-        // Windows has no SIGTERM for pdd_panel.py to catch: stop the whole tree here.
-        treeKill = Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)], { stdout: "ignore", stderr: "ignore" })
-          .exited
-      } else {
-        proc.kill() // SIGTERM: pdd_panel.py stops the gate runner's process group, then exits
-      }
-    }, (limitS + 30) * 1000)
-    const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
-    const code = await proc.exited
+    // When it fires, its own outcome is the answer; the panel does not wait on the child's pipes.
+    type Result = { ok: boolean; out: string }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const backstop = new Promise<Result>(resolve => {
+      timer = setTimeout(async () => {
+        const stopped = `${script} did not finish within ${limitS} s and was stopped.`
+        if (process.platform === "win32") {
+          // Windows has no SIGTERM for pdd_panel.py to catch: stop the whole tree here, and wait for it.
+          const code = await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)],
+            { stdout: "ignore", stderr: "ignore" }).exited
+          resolve({ ok: false, out: code === 0 ? stopped
+            : `${stopped} taskkill could not confirm that its child processes ended (exit ${code}).` })
+        } else {
+          proc.kill() // SIGTERM: pdd_panel.py stops the gate runner's process group, then exits
+          await Promise.race([proc.exited, new Promise(r => setTimeout(r, 10000))])
+          resolve({ ok: false, out: stopped })
+        }
+      }, (limitS + 30) * 1000)
+    })
+    const finished = (async (): Promise<Result> => {
+      const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+      const code = await proc.exited
+      return { ok: code === 0, out: out + (err ? `\n${err}` : "") }
+    })()
+    const result = await Promise.race([finished, backstop])
     clearTimeout(timer)
-    // The tree is gone before the panel reports the run stopped (and stops being busy).
-    if (treeKill && (await treeKill) !== 0) {
-      return { ok: false, out: `${script} was stopped, but taskkill could not confirm its child processes ended.` }
-    }
-    if (killed) return { ok: false, out: `${script} did not finish within ${limitS} s and was stopped.\n${out}${err}` }
-    return { ok: code === 0, out: out + (err ? `\n${err}` : "") }
+    return result
   } catch (e) {
     return { ok: false, out: `Could not run ${script}: ${String(e)}` }
   }
