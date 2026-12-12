@@ -215,11 +215,13 @@ def reviews(crate: pathlib.Path) -> tuple[list[dict], dict]:
                 state = "changed"
             else:
                 state = "approved"
-            rows.append({"file": f, "state": state, "exists": now is not None,
+            rows.append({"file": f, "state": state, "exists": now is not None, "recorded": rec is not None,
                          **({k: rec[k] for k in ("approver", "date", "via", "simulated")} if rec else {}),
                          "signed": signed.get(f, False)})
-        present = [r for r in rows if r["exists"] or r["state"] != "missing"]
-        if any(r["state"] == "changed" for r in rows):
+        # A file that was approved and has since gone counts as changed: the review
+        # no longer holds, so it needs a change request and re-review.
+        present = [r for r in rows if r["exists"] or r["recorded"]]
+        if any(r["state"] == "changed" or (r["state"] == "missing" and r["recorded"]) for r in rows):
             state = "changed"
         elif present and all(r["state"] == "approved" for r in present):
             state = "simulated" if any(r.get("simulated") for r in present) else "approved"
@@ -578,8 +580,11 @@ def main(argv: list[str]) -> int:
     root = root or project_root(pathlib.Path.cwd())
 
     def crate_arg(s: str) -> pathlib.Path:
+        # Paths in the status output are relative to the project root; accept those
+        # as well as paths relative to where the panel was started.
         p = pathlib.Path(s)
-        p = p if p.is_absolute() else (pathlib.Path.cwd() / p)
+        if not p.is_absolute():
+            p = pathlib.Path.cwd() / p if (pathlib.Path.cwd() / p).is_dir() else root / p
         if not p.is_dir():
             raise SystemExit(f"{s} is not a directory: name the crate directory.")
         return p.resolve()

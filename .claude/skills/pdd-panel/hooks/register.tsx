@@ -30,19 +30,30 @@ const flowAtom = atom({ plugin: 'pdd-panel', key: 'flow' } as const, null, { sha
 
 type Dollar = EngineInterface
 
-/** Where the open-pdd tools are: as installed (pdd/agent/tools), or in the open-pdd repository (agents/tools). */
-async function toolsDir($: Dollar, cwd: string): Promise<string> {
-  for (const dir of [TOOLS, 'pdd/agent/tools', 'agents/tools']) {
-    if (!dir.includes('{{') && (await $.fs.exists(`${cwd}/${dir}/pdd_panel.py`).catch(() => false))) return dir
+const TOOL_DIRS = [TOOLS, 'pdd/agent/tools', 'agents/tools'].filter((d) => !d.includes('{{'))
+
+/**
+ * Where the project root and the open-pdd tools are: the tools as installed (pdd/agent/tools)
+ * or in the open-pdd repository (agents/tools), looked for from the session's folder upwards,
+ * so a session started in a subfolder still runs every tool from the project root.
+ */
+async function locate($: Dollar, cwd: string): Promise<{ root: string; dir: string }> {
+  let here = cwd
+  for (let i = 0; i < 64; i++) {
+    for (const dir of TOOL_DIRS) {
+      if (await $.fs.exists(`${here}/${dir}/pdd_panel.py`).catch(() => false)) return { root: here, dir }
+    }
+    const up = here.replace(/[\\/][^\\/]*$/, '')
+    if (!up || up === here) break
+    here = up
   }
-  return TOOLS.includes('{{') ? 'pdd/agent/tools' : TOOLS
+  return { root: cwd, dir: TOOL_DIRS[0] ?? 'pdd/agent/tools' }
 }
 
 async function tool($: Dollar, script: string, args: string[], timeoutMs = 120000, env?: Record<string, string>) {
-  const cwd = await $.session.cwd()
   try {
-    const dir = await toolsDir($, cwd)
-    const r = await $.process.run(['python3', `${dir}/${script}`, ...args], { cwd, timeoutMs, env })
+    const { root, dir } = await locate($, await $.session.cwd())
+    const r = await $.process.run(['python3', `${dir}/${script}`, ...args], { cwd: root, timeoutMs, env })
     return { ok: r.exitCode === 0, out: r.stdout + (r.stderr ? `\n${r.stderr}` : '') }
   } catch (err) {
     return { ok: false, out: `Could not run ${script}: ${String(err)}` }

@@ -59,6 +59,19 @@ class PanelTests(Base):
         self.assertEqual((c["stage"]["id"], c["stage"]["blocked"]), ("blocked", True))
         self.assertTrue(any("changed since its R1 approval" in p for p in c["problems"]))
 
+    def test_an_approved_file_that_is_gone_does_not_count_as_approved(self):
+        self.assertEqual(self.approve("R1").returncode, 0)
+        (self.crate / "intent.md").unlink()
+        c = self.status()
+        self.assertEqual(c["reviews"][0]["state"], "changed")
+        self.assertNotEqual(c["stage"]["id"], "2a")
+
+    def test_crate_paths_from_the_status_work_from_a_subfolder(self):
+        sub = self.root / "examples"
+        r = run([sys.executable, str(PANEL), "show", "examples/demo", "DEM-01", "--root", str(self.root)], sub)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Double the input", r.stdout)
+
     def test_change_requests_and_proposals(self):
         self.approve("R1")
         (self.crate / "change-requests").mkdir()

@@ -41,21 +41,34 @@ const [busy, setBusy] = createSignal("")
 
 // ------------------------------------------------------------------ the core (pdd_panel.py)
 
-function root(): string {
-  return process.cwd()
-}
+const TOOL_DIRS = [TOOLS, "pdd/agent/tools", "agents/tools"].filter((d) => !d.includes("{{"))
+let located: { root: string; dir: string } | undefined
 
-async function toolsDir(): Promise<string> {
-  for (const dir of [TOOLS, "pdd/agent/tools", "agents/tools"]) {
-    if (!dir.includes("{{") && (await Bun.file(`${root()}/${dir}/pdd_panel.py`).exists())) return dir
+/**
+ * Where the project root and the open-pdd tools are, looked for from the folder OpenCode
+ * started in upwards, so a session started in a subfolder still runs every tool from the
+ * project root (crate paths in the status are relative to it).
+ */
+async function locate(): Promise<{ root: string; dir: string }> {
+  if (located) return located
+  const start = process.cwd()
+  let here = start
+  for (let i = 0; i < 64; i++) {
+    for (const dir of TOOL_DIRS) {
+      if (await Bun.file(`${here}/${dir}/pdd_panel.py`).exists()) return (located = { root: here, dir })
+    }
+    const up = here.replace(/[\\/][^\\/]*$/, "")
+    if (!up || up === here) break
+    here = up
   }
-  return "pdd/agent/tools"
+  return { root: start, dir: TOOL_DIRS[0] ?? "pdd/agent/tools" }
 }
 
 async function py(script: string, args: string[], env: Record<string, string> = {}): Promise<{ ok: boolean; out: string }> {
   try {
-    const proc = Bun.spawn(["python3", `${await toolsDir()}/${script}`, ...args], {
-      cwd: root(), env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe", stdin: "ignore",
+    const { root, dir } = await locate()
+    const proc = Bun.spawn(["python3", `${dir}/${script}`, ...args], {
+      cwd: root, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe", stdin: "ignore",
     })
     const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
     const code = await proc.exited
