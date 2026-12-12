@@ -26,7 +26,7 @@ const crateAtom = atom({ plugin: 'pdd-panel', key: 'crate' } as const, '')
 const tabAtom = atom({ plugin: 'pdd-panel', key: 'tab' } as const, 'overview')
 const busyAtom = atom({ plugin: 'pdd-panel', key: 'busy' } as const, '')
 const viewAtom = atom({ plugin: 'pdd-panel', key: 'view' } as const, null, { shape: 'view-1' })
-const flowAtom = atom({ plugin: 'pdd-panel', key: 'flow' } as const, null, { shape: 'flow-1' })
+const flowAtom = atom({ plugin: 'pdd-panel', key: 'flow' } as const, null, { shape: 'flow-2' })
 
 type Dollar = EngineInterface
 
@@ -75,10 +75,15 @@ async function refresh($: Dollar): Promise<PddStatus | null> {
     const first = crates.find(c => c.stage.blocked || decisionsWaiting(c) > 0) ?? crates[0]
     if (first) await update($, crateAtom, () => first.path)
   }
-  const now = await read($, crateAtom)
-  const cur = crates.find(c => c.path === now)
-  $.ui.status(cur ? `open-pdd ${summary(cur)}` : undefined)
+  await showStatus($)
   return st
+}
+
+/** The status line entry follows the crate chosen in the pane. */
+async function showStatus($: Dollar): Promise<void> {
+  const now = await read($, crateAtom)
+  const cur = ((await read($, statusAtom))?.crates ?? []).find(c => c.path === now)
+  $.ui.status(cur ? `open-pdd ${summary(cur)}` : undefined)
 }
 
 /** Work that may outlast a press's budget: runs detached, marks the pane busy meanwhile. */
@@ -100,7 +105,8 @@ function background($: Dollar, label: string, work: () => Promise<void>): void {
 
 function runGates($: Dollar, crate: PddCrate, which: string) {
   background($, `running ${which} gates on ${crate.path}`, async () => {
-    const r = await tool($, 'pdd_panel.py', ['run', crate.path, which], 600000)
+    // The core stops the run (and everything it started) just before this call's own limit.
+    const r = await tool($, 'pdd_panel.py', ['run', crate.path, which], 600000, { PDD_PANEL_TIMEOUT: '580' })
     let text = r.out
     try {
       const res = JSON.parse(r.out) as { status?: string; error?: string }
@@ -123,7 +129,7 @@ function showItem($: Dollar, crate: PddCrate, item: string, title: string) {
 function startFlow($: Dollar, action: { id: string; label: string; tui?: string[] }) {
   if (!action.tui) return
   const flow: PddFlow = {
-    actionId: action.id, label: action.label, tui: action.tui, step: 'details',
+    actionId: action.id, label: action.label, tui: action.tui, step: 'details', token: Math.random().toString(36).slice(2),
     author: '', approver: '', note: '', sign: '', output: '', code: null,
   }
   return update($, flowAtom, () => flow)
@@ -139,7 +145,17 @@ function approveStep($: Dollar, record: boolean) {
     const r = await tool($, 'pdd_approve.py', ['tui', ...args], 120000, { PDD_APPROVE_VIA: VIA })
     const code = record ? null : previewCode(r.out)
     const step: PddFlow['step'] = record || !code ? 'done' : 'preview'
-    await update($, flowAtom, f => (f ? { ...f, output: r.out, code, step } : f))
+    // Apply the result only to the flow that asked for it, with the details it was run with:
+    // a cancelled or replaced flow, or details edited meanwhile, get nothing (the code would not match).
+    let stale = false
+    await update($, flowAtom, f => {
+      if (!f || f.token !== flow.token || approveArgs(f).join('\0') !== approveArgs(flow).join('\0')) {
+        stale = true
+        return f
+      }
+      return { ...f, output: r.out, code, step }
+    })
+    if (stale && !record) $.ui.toast('open-pdd: the details changed while the preview ran; press Preview again')
     if (record) $.ui.toast(`open-pdd: ${flow.label}: ${resultOf(r.out)}`)
   })
 }
@@ -199,7 +215,10 @@ export const register: Register = on => {
         <Box flexWrap="wrap">
           <Button key="refresh" label="Refresh" hotkey="r" onPress={() => background($, 'refreshing', async () => {})} />
           {(st?.crates ?? []).map(c => (
-            <Button key={`crate:${c.path}`} plain dimColor={c.path !== chosen} onPress={() => update($, crateAtom, () => c.path)}>
+            <Button key={`crate:${c.path}`} plain dimColor={c.path !== chosen} onPress={async () => {
+              await update($, crateAtom, () => c.path)
+              await showStatus($)
+            }}>
               {c.path === chosen ? `[${c.name}]` : c.name}
             </Button>
           ))}

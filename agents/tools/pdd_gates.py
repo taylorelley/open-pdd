@@ -40,6 +40,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -174,14 +175,17 @@ def cli_report(out: str) -> dict | None:
     return report if isinstance(report, dict) and "gates" in report else None
 
 
-def gate_output(crate: pathlib.Path, gate: str) -> str:
-    """The raw tool output the CLI keeps in the results directory for verify and test."""
+def gate_output(crate: pathlib.Path, gate: str, since: float = 0.0) -> str:
+    """The raw tool output the CLI keeps in the results directory for verify and test,
+    if this run wrote it (a file older than `since` is from an earlier run)."""
     try:
         cfg = tomllib.loads((crate / "open-pdd.toml").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         cfg = {}
     p = crate / cfg.get("results", {}).get("dir", "pdd/results") / f"{gate}-output.txt"
     try:
+        if p.stat().st_mtime < since:
+            return ""
         return p.read_text(encoding="utf-8", errors="replace")[-20000:]
     except OSError:
         return ""
@@ -200,6 +204,7 @@ def main() -> int:
     explicit = bool(args[1:]) or "--all" in flags
     py = sys.executable
     as_json = "--json" in flags
+    started = time.time() - 1  # file times can be coarse
     results = []
     details: dict[str, dict] = {}
     cli = None
@@ -215,7 +220,7 @@ def main() -> int:
             details[gate] = {"summary": g.get("summary", ""), "findings": g.get("findings", []),
                              "output": out if report is None else ""}
             if report is not None and gate in ("verify", "test"):
-                details[gate]["output"] = gate_output(crate, gate)
+                details[gate]["output"] = gate_output(crate, gate, since=started)
         else:
             print(f"===== {title} =====\n{out}\n")
 

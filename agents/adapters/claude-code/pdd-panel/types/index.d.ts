@@ -75,6 +75,8 @@ export type PddFlow = {
   actionId: string
   label: string
   tui: string[]
+  /** Which flow a preview or record belongs to (a cancelled flow's late result is dropped). */
+  token: string
   step: 'details' | 'preview' | 'done'
   author: string
   approver: string

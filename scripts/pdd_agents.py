@@ -244,9 +244,39 @@ def merge_claude_settings(path: pathlib.Path, p: dict) -> str:
 PANEL_SPEC = "./plugins/pdd-panel/tui.tsx"
 
 
+def load_jsonc(path: pathlib.Path) -> dict:
+    """Read an OpenCode config, which may be JSONC (comments and trailing commas).
+    Comments are not kept when the file is written back; settings are."""
+    if not path.exists():
+        return {}
+    text = path.read_text(encoding="utf-8")
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+        else:
+            out.append(c)
+            i += 1
+    data = json.loads(re.sub(r",(\s*[}\]])", r"\1", "".join(out)))
+    if not isinstance(data, dict):
+        raise SystemExit(f"{path}: expected a JSON object")
+    return data
+
+
 def merge_tui_json(path: pathlib.Path) -> str:
     """OpenCode 1.x TUI config: add the panel to its `plugin` list, keeping everything else."""
-    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    data = load_jsonc(path)
     data.setdefault("$schema", "https://opencode.ai/tui.json")
     plugins = data.get("plugin")
     plugins = plugins if isinstance(plugins, list) else []
@@ -257,7 +287,7 @@ def merge_tui_json(path: pathlib.Path) -> str:
 
 
 def merge_opencode(path: pathlib.Path) -> str:
-    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    data = load_jsonc(path)
     data.setdefault("$schema", "https://opencode.ai/config.json")
     perm = data.setdefault("permission", {})
     if isinstance(perm, str):  # "permission": "ask" is shorthand for {"*": "ask"}

@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 from test_agent_tools import AGENTS, APPROVE, AUTHOR, CHANGE, CR_MD, INTENT, REVIEWER, Base, run
 
@@ -71,6 +72,31 @@ class PanelTests(Base):
         r = run([sys.executable, str(PANEL), "show", "examples/demo", "DEM-01", "--root", str(self.root)], sub)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Double the input", r.stdout)
+
+    def test_stage_from_gate_results(self):
+        sys.path.insert(0, str(AGENTS / "tools"))
+        import pdd_panel
+        revs = [{"review": r, "state": "approved", "files": []} for r in ("R1", "R2", "R3")]
+        lock = {"present": True, "files": []}
+        for f in ("intent.md", "src/spec.rs", "spec-review.md", "trusted.md", "src/verified.rs", "mutants.json"):
+            (self.crate / f).parent.mkdir(parents=True, exist_ok=True)
+            (self.crate / f).write_text("x\n")
+        cfg = {}
+
+        def stage(gates, receipt="current"):
+            with mock.patch.object(pdd_panel.approvals, "stage_reached", return_value=True):
+                return pdd_panel.stage(self.crate, cfg, revs, [], lock, {"gates": gates},
+                                       {"present": True, "state": receipt})["id"]
+        ok = [{"gate": g, "status": "passed"} for g in ("verify", "test", "mutate", "approvals")]
+        self.assertEqual(stage(ok), "done")
+        # An unchecked receipt is not reported as current.
+        self.assertEqual(stage(ok, "unchecked"), "done*")
+        # A failing gate the table has no row for still stops completion.
+        self.assertEqual(stage(ok[:3] + [{"gate": "approvals", "status": "FAILED"}]), "gates")
+        # A mutant caught only by a private check waits for a person.
+        flagged = dict(ok[2], findings=[{"severity": "warning", "location": "mutants.json",
+                                         "message": "M01 rejected, but ... A private invariant, assertion"}])
+        self.assertEqual(stage([ok[0], ok[1], flagged, ok[3]]), "6m")
 
     def test_change_requests_and_proposals(self):
         self.approve("R1")
@@ -129,6 +155,16 @@ class PanelTests(Base):
         self.assertEqual(self.status()["gates"]["gates"][1]["gate"], "approvals")
         bad = run([sys.executable, str(PANEL), "run", "examples/demo", "nonsense"], self.root)
         self.assertEqual(bad.returncode, 1)
+
+    def test_tui_json_may_be_jsonc(self):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import pdd_agents
+        p = self.root / "tui.json"
+        p.write_text('{\n  // mine\n  "theme": "x", /* note */\n  "plugin": [["other", {"k": 1}],],\n}\n')
+        data = json.loads(pdd_agents.merge_tui_json(p))
+        self.assertEqual(data["theme"], "x")
+        self.assertEqual(data["plugin"][0], ["other", {"k": 1}])
+        self.assertIn(pdd_agents.PANEL_SPEC, data["plugin"])
 
     def test_statusline_reads_claude_codes_json(self):
         info = json.dumps({"workspace": {"current_dir": str(self.crate)}})
@@ -226,6 +262,10 @@ class PanelAdapterTests(Base):
             code: m.previewCode('x\\nrun the same command again with code=abc1234567\\n\\nRESULT: NOTHING RECORDED (preview)\\n'),
             refused: m.previewCode('Refused: no.\\n\\nRESULT: NOTHING RECORDED\\n'),
             result: m.resultOf('...\\nRESULT: RECORDED\\n'),
+            // An example code= in the text under review is not the confirmation code.
+            example: m.previewCode('Example: code=deadbeef00\\nrun the same command again with code=abc1234567\\n\\nRESULT: NOTHING RECORDED (preview)\\n'),
+            // Signing diagnostics on stderr follow the RESULT line.
+            signed: m.resultOf('...\\nRESULT: RECORDED\\n\\nSigning file approvals.json\\n'),
             fence: m.fenced('a ``` b'),
           };
           console.log(JSON.stringify(out));
@@ -240,6 +280,7 @@ class PanelAdapterTests(Base):
         self.assertEqual(out["preview"], ["c", "R1", "author=A <a@x>", "note=n"])
         self.assertEqual(out["record"], ["c", "R1", "author=A <a@x>", "note=n", "code=abc1234567"])
         self.assertEqual((out["code"], out["refused"], out["result"]), ("abc1234567", None, "RECORDED"))
+        self.assertEqual((out["example"], out["signed"]), ("abc1234567", "RECORDED"))
         self.assertTrue(out["fence"].startswith("````\n"))
 
 

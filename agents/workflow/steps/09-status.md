@@ -34,4 +34,4 @@ Arguments: `$ARGUMENTS` (the crate directory; if empty, list crates that have an
 | any approved file changed since approval | blocked | change request, re-review |
 | open change requests | blocked on decision | a person decides |
 
-3. Report the stage, the next step, any open change requests, and any approved file that has changed since approval. Keep it short. `python3 {{TOOLS}}/pdd_panel.py status <crate>` prints the same picture (the panels in the TUI use it), which you may use to check your reading of the table.
+3. Report the stage, the next step, any open change requests, and any approved file that has changed since approval. Keep it short. `python3 {{TOOLS}}/pdd_panel.py status <crate>` prints a similar picture (the panels in the TUI use it), which you may use to check your reading of the table. It is not a replacement for the table: it does not notice a `spec-review.md` older than a changed `src/spec.rs` (stage 2a), and its gate results are only as recent as the last run from a panel.

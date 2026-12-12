@@ -64,14 +64,27 @@ async function locate(): Promise<{ root: string; dir: string }> {
   return { root: start, dir: TOOL_DIRS[0] ?? "pdd/agent/tools" }
 }
 
-async function py(script: string, args: string[], env: Record<string, string> = {}): Promise<{ ok: boolean; out: string }> {
+/** A gate run's limit: pdd_panel.py stops the run and all it started at this point (PDD_PANEL_TIMEOUT). */
+const RUN_LIMIT_S = Number(process.env.PDD_PANEL_TIMEOUT) || 3600
+
+async function py(
+  script: string, args: string[], env: Record<string, string> = {}, limitS = 600,
+): Promise<{ ok: boolean; out: string }> {
   try {
     const { root, dir } = await locate()
     const proc = Bun.spawn(["python3", `${dir}/${script}`, ...args], {
       cwd: root, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe", stdin: "ignore",
     })
+    // A backstop so the panel is never busy for ever: the tools stop their own children first.
+    let killed = false
+    const timer = setTimeout(() => {
+      killed = true
+      proc.kill()
+    }, (limitS + 30) * 1000)
     const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
     const code = await proc.exited
+    clearTimeout(timer)
+    if (killed) return { ok: false, out: `${script} did not finish within ${limitS} s and was stopped.\n${out}${err}` }
     return { ok: code === 0, out: out + (err ? `\n${err}` : "") }
   } catch (e) {
     return { ok: false, out: `Could not run ${script}: ${String(e)}` }
@@ -188,7 +201,7 @@ async function crateMenu(host: Host, path: string) {
   if (pick.startsWith("run:")) {
     const which = pick.slice(4)
     void work(host, `running ${which} gates on ${c.path}`, async () => {
-      const r = await py("pdd_panel.py", ["run", c.path, which])
+      const r = await py("pdd_panel.py", ["run", c.path, which], { PDD_PANEL_TIMEOUT: String(RUN_LIMIT_S) }, RUN_LIMIT_S)
       let msg = r.out.split("\n")[0] ?? ""
       try {
         const res = JSON.parse(r.out)

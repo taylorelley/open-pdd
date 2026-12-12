@@ -68,7 +68,9 @@ DEFAULT_CONFIG = {
     ],
     "signoff_files": ["**/intent.md", "**/trusted.md", "**/change-requests/*.md"],
 }
-ALWAYS_PROTECTED = ["**/approvals.json", "**/pdd.lock", "pdd-agent.json", "pdd/approvers"]
+ALWAYS_PROTECTED = ["**/approvals.json", "**/pdd.lock", "pdd-agent.json", "pdd/approvers",
+                    # The TUI plugin list: older pdd-agent.json files predate it.
+                    ".opencode/tui.json"]
 # Ways to record through pdd_approve.py other than `approve` (checked above):
 # the TUI entry that /pdd-approve runs, and importing it. Only a person
 # records (by typing /pdd-approve). A text check: see the module docstring.

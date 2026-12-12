@@ -22,17 +22,22 @@ export function approveArgs(flow: FlowInput, code?: string): string[] {
   return args
 }
 
-/** The confirmation code a preview printed ("... again with code=abc1234567"), if it was a preview. */
+/**
+ * The confirmation code a preview printed, if it was a preview. Taken from the instruction
+ * that ends the preview ("... again with code=abc1234567", then the RESULT line), so a
+ * `code=` inside the text being approved is never picked up.
+ */
 export function previewCode(output: string): string | null {
-  if (!/RESULT: NOTHING RECORDED \(preview\)/.test(output)) return null
-  const m = output.match(/code=([0-9a-f]{6,64})\s*$/m)
-  return m && m[1] ? m[1] : null
+  const found = [...output.matchAll(/ again with code=([0-9a-f]{6,64})\s*\n+RESULT: NOTHING RECORDED \(preview\)/g)]
+  const last = found[found.length - 1]
+  return last && last[1] ? last[1] : null
 }
 
-/** The RESULT line pdd_approve.py tui ends with. */
+/** The RESULT line pdd_approve.py tui ends its output with (stderr may follow it). */
 export function resultOf(output: string): string {
-  const m = output.match(/RESULT: (.*)\s*$/)
-  return m && m[1] ? m[1].trim() : 'no RESULT line (the tool did not finish)'
+  const found = [...output.matchAll(/^RESULT: (.*)$/gm)]
+  const last = found[found.length - 1]
+  return last && last[1] ? last[1].trim() : 'no RESULT line (the tool did not finish)'
 }
 
 /** How many items wait on a person (accept and reject of one CR count once). */

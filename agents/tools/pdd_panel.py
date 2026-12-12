@@ -42,12 +42,14 @@ acts under "actions" with the exact `pdd_approve.py tui` arguments, so the
 views do not build them.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import tomllib
@@ -279,13 +281,24 @@ def gate_status(cache: dict | None, gate: str) -> str | None:
     return None
 
 
+def flagged_mutants(cache: dict | None) -> int:
+    """Mutants the mutate gate caught only through a private check (contract_failure: false):
+    the CLI reports them as warnings, and a person reviews them before stage 6 is done."""
+    for g in (cache or {}).get("gates", []):
+        if g.get("gate") == "mutate":
+            return sum(1 for f in g.get("findings", [])
+                       if f.get("severity") == "warning" and "private invariant" in f.get("message", ""))
+    return 0
+
+
 def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], lock: dict,
           cache: dict | None, receipt: dict) -> dict:
     """The /pdd-status table (agents/workflow/steps/09-status.md), in code."""
     have = gates.stage_files(crate)
     rv = {r["review"]: r for r in revs}
     name = crate.name
-    changed = [f["file"] for r in revs for f in r["files"] if f["state"] == "changed"]
+    changed = [f["file"] for r in revs for f in r["files"]
+               if f["state"] == "changed" or (f["state"] == "missing" and f.get("recorded"))]
     changed += [f["file"] for f in lock["files"] if f["state"] != "match" and f["file"] not in changed]
     open_crs = [c["id"] for c in crs if c["open"]]
 
@@ -337,11 +350,21 @@ def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], loc
     if gate_status(cache, "mutate") != "passed":
         return st("6m", "Stage 6: mutation not run", "run the mutate gate; a person reviews flagged mutants",
                   who="anyone")
+    if flagged_mutants(cache):
+        return st("6m", f"Stage 6: {flagged_mutants(cache)} mutant(s) caught only by a private check",
+                  "a person reviews the flagged mutants", who="person")
+    failed = [g.get("gate") for g in cache.get("gates", []) if g.get("status") == "FAILED"]
+    if failed:
+        return st("gates", f"Failing: {', '.join(failed)}", "open the failing gate's findings and fix the cause",
+                  who="anyone", blocked=True)
     if receipt["state"] in ("missing", "stale"):
         return st("8", f"Stage 8: receipt {receipt['state']}", "/pdd-receipt")
     pending = [g.get("gate") for g in cache.get("gates", []) if g.get("status") == "skipped"]
     if pending:
         return st("done*", f"Gates pass; not run here: {', '.join(pending)}", "run them where the tools are",
+                  who="anyone")
+    if receipt["state"] != "current":
+        return st("done*", "Gates pass; receipt not checked here", "open the panel to check the receipt",
                   who="anyone")
     return st("done", "All gates pass and the receipt is current", "nothing; a person reviews the receipt",
               who="person")
@@ -382,8 +405,11 @@ def crate_status(crate: pathlib.Path, root: pathlib.Path, with_receipt: bool = T
     crs = change_requests(crate)
     lock = lock_state(crate, cfg)
     cache = gate_cache(crate, cfg)
-    receipt = receipt_state(crate, root, cfg) if with_receipt else {"present": (crate / "receipt.md").exists(),
-                                                                       "state": "unknown"}
+    if with_receipt:
+        receipt = receipt_state(crate, root, cfg)
+    else:
+        there = (crate / "receipt.md").exists()
+        receipt = {"present": there, "state": "unchecked" if there else "missing"}
     problems = []
     if (crate / "approvals.json").exists() or (crate / "src" / "spec.rs").exists():
         _, problems = approvals.check(crate, allow_simulated=True)
@@ -465,7 +491,17 @@ def run_gates(crate: pathlib.Path, root: pathlib.Path, which: list[str]) -> dict
         if n not in gates.ORDER:
             return {"error": f"unknown gate {n}; choose from fast, all, {', '.join(gates.ORDER)}"}
     cmd = [sys.executable, str(HERE / "pdd_gates.py"), os.path.relpath(crate, root), *names, "--json"]
-    proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+    limit = float(os.environ.get("PDD_PANEL_TIMEOUT", "3600"))
+    proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=(os.name == "posix"))
+    try:
+        out, err = proc.communicate(timeout=limit)
+    except subprocess.TimeoutExpired:
+        stop(proc)
+        out, err = proc.communicate()
+        return {"error": f"the gates did not finish within {limit:g} s and were stopped "
+                         "(set PDD_PANEL_TIMEOUT to allow longer)", "output": (out + err)[-4000:]}
+    proc = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
     try:
         res = json.loads(proc.stdout)
     except ValueError:
@@ -474,6 +510,13 @@ def run_gates(crate: pathlib.Path, root: pathlib.Path, which: list[str]) -> dict
     res["ran"] = which
     # Keep earlier results for gates this run did not cover (say mutate after a fast run).
     cfg = config(crate)
+    d = results_dir(crate, cfg)
+    d.mkdir(parents=True, exist_ok=True)
+    with cache_lock(d):
+        return merge_cache(crate, cfg, d, res)
+
+
+def merge_cache(crate: pathlib.Path, cfg: dict, d: pathlib.Path, res: dict) -> dict:
     prev = gate_cache(crate, cfg) or {}
     ran = {g["gate"] for g in res.get("gates", [])}
     kept = [dict(g, earlier=g.get("earlier") or prev.get("ran_at")) for g in prev.get("gates", [])
@@ -481,10 +524,33 @@ def run_gates(crate: pathlib.Path, root: pathlib.Path, which: list[str]) -> dict
     merged = dict(res, gates=sorted(res.get("gates", []) + kept, key=lambda g: gates.ORDER.index(g["gate"])
                                     if g["gate"] in gates.ORDER else 99))
     merged["status"] = "fail" if any(g.get("status") == "FAILED" for g in merged["gates"]) else "pass"
-    d = results_dir(crate, cfg)
-    d.mkdir(parents=True, exist_ok=True)
-    (d / CACHE).write_text(json.dumps(merged, indent=2) + "\n")
+    tmp = d / f".{CACHE}.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(merged, indent=2) + "\n")
+    os.replace(tmp, d / CACHE)  # readers never see half a file
     return merged
+
+
+@contextlib.contextmanager
+def cache_lock(d: pathlib.Path):
+    """Serialise read-merge-write of the gate cache across panels and processes."""
+    with open(d / f"{CACHE}.lock", "a") as fh:
+        try:
+            import fcntl
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        except ImportError:  # no fcntl (Windows): best effort, the write is still atomic
+            pass
+        yield
+
+
+def stop(proc: subprocess.Popen) -> None:
+    """Stop a gate run and everything it started (verifiers, cargo, tests)."""
+    try:
+        if os.name == "posix":
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except OSError:
+        pass
 
 
 def show(crate: pathlib.Path, root: pathlib.Path, item: str) -> str:
