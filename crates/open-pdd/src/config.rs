@@ -71,6 +71,12 @@ pub struct Coverage {
     /// `[sources] src` directory. Spec files are never measured.
     #[serde(default)]
     pub paths: Vec<String>,
+    /// A register entry recording that a person checked the measured code
+    /// has no decision with two or more conditions, so an MC/DC count of zero
+    /// is accepted. Without it, a required MC/DC metric with no conditions
+    /// in the report fails (uninstrumented builds look the same).
+    #[serde(default)]
+    pub mcdc_none_entry: Option<String>,
     /// Files left out of the figures. Each names the trusted-register entry
     /// that says why.
     #[serde(default)]

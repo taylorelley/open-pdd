@@ -81,13 +81,13 @@ tool qualification level is not claimed **[verify]**.
 |---|---|---|
 | TOR-COV-01 | Coverage of the files in scope below any threshold in force fails the gate; at or above passes. Spec files and files outside the crate are not counted. | KAT-COV-01, -02; CI on both ring-buffer examples |
 | TOR-COV-02 | An exclusion without a register entry fails; an exclusion with one leaves the file out of the figures and is listed in the receipt. | KAT-COV-03, -04 |
-| TOR-COV-03 | A profile level's coverage criterion is enforced: the metric must be measured and meet the floor, which wins over a lower configured threshold; missing `[coverage]` fails. | KAT-COV-05, -06, -07 |
+| TOR-COV-03 | A profile level's coverage criterion is enforced: the metric must be measured and meet the floor, which wins over a lower configured threshold; missing `[coverage]` fails. A required MC/DC metric with no conditions in the report fails unless a register entry named in `mcdc_none_entry` records that none exist. | KAT-COV-05, -06, -07, -08, -09 |
 
 ## mutate and mutate-tested
 
 | ID | Requirement | Shown by |
 |---|---|---|
-| TOR-MUT-01 | `mutate-tested` fails when the tests catch a smaller share of mutants of tested code than the threshold in force. | KAT-MUT-01, -02; CI on both ring-buffer examples |
+| TOR-MUT-01 | `mutate-tested` fails when the tests catch a smaller share of mutants of tested code than the threshold in force. A mutant counts as caught only when the tests ran and reported a failure, never when it broke the build. | KAT-MUT-01, -02, -03; CI on both ring-buffer examples |
 | TOR-MUT-02 | `mutate` fails when any planted implementation mutant verifies, when a spec mutant is not rejected by its named lemmas, or when the unmutated code does not verify. | `tests/gates.rs`, `tests/kani.rs`, `tests/c.rs`; CI `verify`, `kani`, `c-gates` jobs |
 
 ## receipt

@@ -611,6 +611,56 @@ command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
 min_line = 80.0
 '''
 
+[[case]]
+id = "KAT-COV-08"
+tor = "TOR-COV-03"
+gate = "coverage"
+expect = "fail"
+finding = "MC/DC coverage is required"
+description = "A level that needs MC/DC fails when the report has no MC/DC conditions and nothing records why."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', "profile = \"do-178c\"\nassurance_level = \"DAL-A\""]]
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 2, "covered": 2}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[register]
+require_signoff = true
+
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+'''
+
+[[case]]
+id = "KAT-COV-09"
+tor = "TOR-COV-03"
+gate = "coverage"
+expect = "pass"
+description = "No MC/DC conditions is accepted only when a register entry, named in mcdc_none_entry, records that a person checked it."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', "profile = \"do-178c\"\nassurance_level = \"DAL-A\""]]
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 2, "covered": 2}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[register]
+require_signoff = true
+
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+mcdc_none_entry = "TCB-01"
+'''
+
 # ---- mutate-tested (planted mutants against a stand-in test command) -------------
 
 [[case]]
@@ -626,7 +676,7 @@ description = "Tests that catch every planted mutant of tested code pass."
 ]}
 '''
 [case.edit]
-"open-pdd.toml" = [["echo 'test result: ok. 2 passed; 0 failed'", "grep -q '^    s$' src/shell.rs"]]
+"open-pdd.toml" = [["echo 'test result: ok. 2 passed; 0 failed'", "if grep -q '^    s$' src/shell.rs; then echo 'test result: ok. 1 passed; 0 failed'; else echo 'test result: FAILED. 0 passed; 1 failed'; exit 1; fi"]]
 [case.append]
 "open-pdd.toml" = '''
 [mutate]
@@ -650,6 +700,31 @@ description = "Tests that miss a planted mutant of tested code fail below the th
  {"id": "M1", "req": "KAT-02", "what": "returns an empty string", "from": "    s\n", "to": "    \"\"\n"}
 ]}
 '''
+[case.append]
+"open-pdd.toml" = '''
+[mutate]
+file = "mutants.json"
+
+[mutate.tested]
+tool = "planted"
+min_caught = 1.0
+'''
+
+[[case]]
+id = "KAT-MUT-03"
+tor = "TOR-MUT-01"
+gate = "mutate-tested"
+expect = "fail"
+finding = "no viable mutants"
+description = "A mutant that breaks the build, so no test reports a failure, is unviable and never counts as caught."
+[case.files]
+"mutants.json" = '''
+{"file": "src/shell.rs", "mutants": [
+ {"id": "M1", "req": "KAT-02", "what": "does not compile", "from": "    s\n", "to": "    s s\n"}
+]}
+'''
+[case.edit]
+"open-pdd.toml" = [["echo 'test result: ok. 2 passed; 0 failed'", "if grep -q '^    s$' src/shell.rs; then echo 'test result: ok. 1 passed; 0 failed'; else echo 'error: build failed'; exit 101; fi"]]
 [case.append]
 "open-pdd.toml" = '''
 [mutate]

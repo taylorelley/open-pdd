@@ -246,6 +246,7 @@ min_branch = 90.0
 min_mcdc = 90.0
 paths = ["src"]       # measured files or directories; default [sources] src
 exclude = [{ path = "src/shell.rs", entry = "TCB-01" }]  # entry: a register id
+mcdc_none_entry = "TCB-02"   # optional, see below
 
 [mutate.tested]
 tool = "cargo-mutants"   # or "planted"
@@ -263,9 +264,9 @@ producer = "example-diff-tool"
 ```
 
 - Spec files are never measured. Files outside the crate directory (dependencies, the standard library) are ignored.
-- LLVM counts MC/DC only for decisions with two or more conditions. A report with none cannot show whether the build was instrumented for it (`clang -fcoverage-mcdc`), so the gate warns and a person checks the build. Rust: branch coverage needs nightly (`cargo llvm-cov --branch`); rustc's MC/DC instrumentation status should be checked before relying on it **[verify]**.
+- LLVM counts MC/DC only for decisions with two or more conditions. A report with none cannot show whether the build was instrumented for it (`clang -fcoverage-mcdc`), so where MC/DC is required the gate fails unless `[coverage] mcdc_none_entry` names a register entry recording that a person checked no such decision exists. Rust: branch coverage needs nightly (`cargo llvm-cov --branch`); rustc's MC/DC instrumentation status should be checked before relying on it **[verify]**.
 - cargo-mutants: a timeout counts as caught and is reported separately; unviable mutants (that do not build) are left out of the share.
-- `planted` uses the implementation mutants in the mutants file whose requirement is labelled tested, so the same planted bugs that the prover must reject are also checked against the tests.
+- `planted` uses the implementation mutants in the mutants file whose requirement is labelled tested, so the same planted bugs that the prover must reject are also checked against the tests. A mutant counts as caught only if the test command fails and its output reports a failed test (`test result: ... N failed` with N above 0, as cargo test and the C examples print); a failure with no such line (a build or harness error) is unviable, left out of the share and warned about.
 
 ### Kani backend
 

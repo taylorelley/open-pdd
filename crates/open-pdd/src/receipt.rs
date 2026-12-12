@@ -305,9 +305,10 @@ fn objectives(p: &Project, run: Option<&RunInfo>) -> Vec<ObjectiveRow> {
             let bad: Vec<String> = o
                 .gates
                 .iter()
-                .filter_map(|g| {
-                    let line = run.gates.iter().find(|l| &l.gate == g)?;
-                    (line.status != "pass").then(|| format!("`{g}` {}", line.status))
+                .filter_map(|g| match run.gates.iter().find(|l| &l.gate == g) {
+                    // A gate with no result did not run: the objective stays open.
+                    None => Some(format!("`{g}` not run")),
+                    Some(line) => (line.status != "pass").then(|| format!("`{g}` {}", line.status)),
                 })
                 .collect();
             if bad.is_empty() {

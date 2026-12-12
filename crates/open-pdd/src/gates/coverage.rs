@@ -410,11 +410,34 @@ pub fn evaluate(
                 "mcdc" => {
                     // LLVM counts MC/DC only for decisions with two or more
                     // conditions; none can mean none exist, or that the build
-                    // was not instrumented for it. The gate cannot tell.
-                    f.warn(
-                        c.report.as_str(),
-                        "the report has no MC/DC conditions: either no decision has two or more conditions, or the build was not instrumented (clang -fcoverage-mcdc). Check the build before relying on this",
-                    );
+                    // was not instrumented for it. The gate cannot tell, so
+                    // it fails unless a register entry records that a person
+                    // checked there are no such decisions.
+                    match c.mcdc_none_entry.as_deref() {
+                        Some(e) if p.register_ids().contains(e) => f.warn(
+                            c.report.as_str(),
+                            format!("the report has no MC/DC conditions; accepted on register entry {e}, which says no decision has two or more conditions"),
+                        ),
+                        Some(e) => {
+                            f.error(
+                                l.config_rel(),
+                                format!("coverage.mcdc_none_entry names {e}, which {} does not define", cfg.register.file),
+                            );
+                            checks.push(json!({"metric": t.metric, "min": t.min, "source": t.source, "measured": null}));
+                            continue;
+                        }
+                        None => {
+                            f.error(
+                                c.report.as_str(),
+                                format!(
+                                    "MC/DC coverage is required ({}) but the report has no MC/DC conditions: either the build was not instrumented (clang -fcoverage-mcdc) or no decision has two or more conditions. The gate cannot tell which; if a person has checked the second, record it in a register entry and name it in [coverage] mcdc_none_entry",
+                                    t.source
+                                ),
+                            );
+                            checks.push(json!({"metric": t.metric, "min": t.min, "source": t.source, "measured": null}));
+                            continue;
+                        }
+                    }
                 }
                 _ => {}
             }

@@ -387,14 +387,29 @@ fn planted(p: &Project, f: &mut Findings) -> Outcome {
             std::fs::write(&target, original.replacen(&m.from, &m.to, 1))
                 .map_err(|e| e.to_string())?;
             let r = run_command(&cmd, &work)?;
+            // Caught only if the tests ran and reported a failure. A run
+            // that fails without a failing-test count (the mutant broke the
+            // build or the harness) is unviable: it shows nothing about the
+            // tests, so it is left out of the share.
             let status = if r.ok {
                 c.missed += 1;
                 missed.push(format!("{} [{}] {}", m.id, m.req, m.what));
                 "survived"
-            } else {
+            } else if failed_tests(&r.output) > 0 {
                 c.caught += 1;
                 save(l, &format!("mutate-tested-{}-output.txt", m.id), &r.output);
                 "caught"
+            } else {
+                c.unviable += 1;
+                save(l, &format!("mutate-tested-{}-output.txt", m.id), &r.output);
+                f.warn(
+                    mfile,
+                    format!(
+                        "{} [{}] {}: the test command failed without reporting a failed test (build or harness error), so it does not count as caught; see {}/mutate-tested-{}-output.txt",
+                        m.id, m.req, m.what, l.cfg.results.dir, m.id
+                    ),
+                );
+                "unviable"
             };
             results.push(json!({"id": m.id, "req": m.req, "what": m.what, "status": status}));
             std::fs::write(&target, &original).map_err(|e| e.to_string())?;
@@ -414,4 +429,15 @@ fn planted(p: &Project, f: &mut Findings) -> Outcome {
         f.error("", e);
     }
     Some((c, missed, cmd))
+}
+
+/// Failed tests reported in a test run's output, from lines of the form
+/// `test result: <word>. N passed; M failed` (cargo test, and the C
+/// examples' runners print the same line). Zero when there is no such line.
+pub fn failed_tests(output: &str) -> u64 {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"test result: \w+\. \d+ passed; (\d+) failed").unwrap())
+        .captures_iter(output)
+        .map(|c| c[1].parse::<u64>().unwrap_or(0))
+        .sum()
 }
