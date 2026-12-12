@@ -79,7 +79,12 @@ async function py(
     let killed = false
     const timer = setTimeout(() => {
       killed = true
-      proc.kill()
+      if (process.platform === "win32") {
+        // Windows has no SIGTERM for pdd_panel.py to catch: stop the whole tree here.
+        Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)], { stdout: "ignore", stderr: "ignore" })
+      } else {
+        proc.kill() // SIGTERM: pdd_panel.py stops the gate runner's process group, then exits
+      }
     }, (limitS + 30) * 1000)
     const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
     const code = await proc.exited
