@@ -494,6 +494,15 @@ def run_gates(crate: pathlib.Path, root: pathlib.Path, which: list[str]) -> dict
     limit = float(os.environ.get("PDD_PANEL_TIMEOUT", "3600"))
     proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             start_new_session=(os.name == "posix"))
+
+    def stopped(signum, _frame):
+        # A panel that gives up on this run (or is closed) stops us: stop the gates first,
+        # since they run in their own process group.
+        stop(proc)
+        sys.exit(128 + signum)
+    for sig in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+        if sig is not None:
+            signal.signal(sig, stopped)
     try:
         out, err = proc.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
@@ -533,13 +542,25 @@ def merge_cache(crate: pathlib.Path, cfg: dict, d: pathlib.Path, res: dict) -> d
 @contextlib.contextmanager
 def cache_lock(d: pathlib.Path):
     """Serialise read-merge-write of the gate cache across panels and processes."""
-    with open(d / f"{CACHE}.lock", "a") as fh:
-        try:
+    with open(d / f"{CACHE}.lock", "a+b") as fh:
+        if os.name == "posix":
             import fcntl
             fcntl.flock(fh, fcntl.LOCK_EX)
-        except ImportError:  # no fcntl (Windows): best effort, the write is still atomic
-            pass
-        yield
+            yield
+            return
+        import msvcrt  # Windows: lock the lock file's first byte, waiting for it
+        fh.seek(0)
+        while True:
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+                break
+            except OSError:  # LK_LOCK gives up after about 10 s; keep waiting
+                continue
+        try:
+            yield
+        finally:
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def stop(proc: subprocess.Popen) -> None:
@@ -547,8 +568,8 @@ def stop(proc: subprocess.Popen) -> None:
     try:
         if os.name == "posix":
             os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.kill()
+        else:  # Windows: taskkill /T stops the whole tree
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
     except OSError:
         pass
 
