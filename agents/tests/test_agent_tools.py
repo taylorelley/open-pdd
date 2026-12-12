@@ -990,6 +990,62 @@ class ReviewHardeningTests(Base):
 
 
 @unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen not installed")
+class LedgerTests(unittest.TestCase):
+    """The ledger writes decision files and approvals.json as one unit, and
+    re-checks what was confirmed while it holds the crate lock."""
+
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("pdd_approve_under_test", APPROVE)
+        self.A = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.A)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.crate = pathlib.Path(self.tmp.name)
+        (self.crate / "intent.md").write_text("old\n")
+        (self.crate / "approvals.json").write_text('{"approvals": []}\n')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_failed_ledger_save_puts_the_decision_files_back(self):
+        real = self.A.write_safely
+
+        def failing(path, text):
+            if pathlib.Path(path).name == "approvals.json":
+                raise OSError("disk full")
+            real(path, text)
+        self.A.write_safely = failing
+        with self.assertRaises(OSError):
+            with self.A.ledger(self.crate, {"intent.md": "new\n", "change-requests-note.md": "x\n"}) as d:
+                d["approvals"].append({"review": "R1"})
+        self.assertEqual((self.crate / "intent.md").read_text(), "old\n")
+        self.assertFalse((self.crate / "change-requests-note.md").exists())
+        self.assertEqual(json.loads((self.crate / "approvals.json").read_text()), {"approvals": []})
+
+    def test_check_runs_under_the_lock_and_refusal_writes_nothing(self):
+        import fcntl
+        seen = []
+
+        def check():
+            fd = os.open(self.crate, os.O_RDONLY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen.append("locked")
+            finally:
+                os.close(fd)
+            raise self.A.Refuse("intent.md changed after the code was confirmed")
+        with self.assertRaises(self.A.Refuse):
+            with self.A.ledger(self.crate, {"intent.md": "new\n"}, check) as d:
+                d["approvals"].append({"review": "R1"})
+        self.assertEqual(seen, ["locked"])
+        self.assertEqual((self.crate / "intent.md").read_text(), "old\n")
+        # The lock was released.
+        fd = os.open(self.crate, os.O_RDONLY)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.close(fd)
+
+
 class SignatureTests(Base):
     def setUp(self):
         super().setUp()

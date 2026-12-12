@@ -130,30 +130,36 @@ def write_safely(path: pathlib.Path, text: str) -> None:
         raise
 
 
-def save(crate: pathlib.Path, data: dict) -> None:
-    write_safely(crate / LOCK_NAME, json.dumps(data, indent=2) + "\n")
-
-
 class ledger:
-    """`with ledger(crate) as data:` reads approvals.json under an exclusive
-    lock on the crate directory and saves it on success, so two approvals
-    recorded at once never lose one another's records."""
+    """`with ledger(crate, writes, check) as data:` takes an exclusive lock on
+    the crate directory, runs `check()` (which raises if anything confirmed
+    has changed since), reads approvals.json and, on success, writes `writes`
+    (crate-relative path to content) and the updated approvals.json as one
+    unit: if any of those writes fails, every file is put back. Two decisions
+    recorded at once therefore never lose one another's records."""
 
-    def __init__(self, crate: pathlib.Path):
-        self.crate = crate
+    def __init__(self, crate: pathlib.Path, writes: dict[str, str] | None = None, check=None):
+        self.crate, self.writes, self.check = crate, dict(writes or {}), check
 
     def __enter__(self) -> dict:
         import fcntl
         self.fd = os.open(self.crate, os.O_RDONLY)
         fcntl.flock(self.fd, fcntl.LOCK_EX)
-        self.data = load(self.crate)
+        try:
+            if self.check:
+                self.check()
+            self.data = load(self.crate)
+        except BaseException:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+            os.close(self.fd)
+            raise
         return self.data
 
     def __exit__(self, exc_type, exc, tb):
         import fcntl
         try:
             if exc_type is None:
-                save(self.crate, self.data)
+                apply_files(self.crate, {**self.writes, LOCK_NAME: json.dumps(self.data, indent=2) + "\n"})
         finally:
             fcntl.flock(self.fd, fcntl.LOCK_UN)
             os.close(self.fd)
@@ -490,8 +496,17 @@ def cmd_approve(args) -> int:
         if why:
             print(f"Refusing: the signature would not pass the approvals check ({why}).", file=sys.stderr)
             return 2
-    with ledger(crate) as data:
-        data["approvals"].append(record)
+    def unchanged() -> None:
+        for f, h in record["files"].items():
+            if sha256(crate / f) != h:
+                raise Refuse(f"{f} changed while the approval was being recorded; nothing recorded.")
+
+    try:
+        with ledger(crate, check=unchanged) as data:
+            data["approvals"].append(record)
+    except Refuse as exc:
+        print(f"Refusing: {exc}", file=sys.stderr)
+        return 2
     kind = "SIMULATED approval" if args.simulated else ("signed approval" if key else "approval")
     print(f"Recorded {args.review} {kind} by {record['approver']}; locked: {', '.join(files)}")
     if args.lock:
@@ -799,14 +814,17 @@ def tui_review(crate: pathlib.Path, review: str, opts: dict, who: dict):
               f"Then: {'re-lock with open-pdd lock' if relock else 'no lock yet (open-pdd lock follows R3)'}"]
     basis = [review, json.dumps(hashes, sort_keys=True), show(author), relock]
 
-    def apply(code: str) -> list[str]:
+    def unchanged() -> None:
         for f, h in hashes.items():
             if sha256(crate / f) != h:
                 raise Refuse(f"{f} changed after the code was confirmed; nothing recorded.")
+
+    def apply(code: str) -> list[str]:
+        unchanged()
         rec = new_record(review, who["person"], author, hashes, via=who["via"], code=code,
                          note=opts.get("note"), repeat=True if not changed else None)
         sign_or_refuse(crate, rec, who)
-        with ledger(crate) as d:
+        with ledger(crate, check=unchanged) as d:
             d["approvals"].append(rec)
         out = [f"Recorded {review} approval by {who['approver']}{' (signed)' if 'signature' in rec else ''}; "
                f"locked: {', '.join(hashes)}"]
@@ -866,9 +884,12 @@ def tui_signoff(crate: pathlib.Path, entry: str, opts: dict, who: dict):
                    f"sign-off line changes; author {show(author)}) and re-locks if the crate has a pdd.lock.")
     basis = [entry, hashlib.sha256(text.encode()).hexdigest(), locked, show(author) if author else ""]
 
-    def apply(code: str) -> list[str]:
+    def unchanged() -> None:
         if reg.read_text() != text:
             raise Refuse("trusted.md changed after the code was confirmed; nothing recorded.")
+
+    def apply(code: str) -> list[str]:
+        unchanged()
         today = datetime.date.today().isoformat()
         new_text = fill_signoff(text, entry, f"{who['person'][0] or who['approver']}, {today} ({who['via']}, code {code})")
         rec = {"entry": entry, "file": "trusted.md", **person_fields("approver", who["person"]), "date": today,
@@ -882,8 +903,7 @@ def tui_signoff(crate: pathlib.Path, entry: str, opts: dict, who: dict):
                             {"trusted.md": hashlib.sha256(new_text.encode()).hexdigest()},
                             via=who["via"], code=code, signoff=entry)
             sign_or_refuse(crate, r3, who)
-        with ledger(crate) as d:
-            write_safely(reg, new_text)
+        with ledger(crate, {"trusted.md": new_text}, unchanged) as d:
             d.setdefault("signoffs", []).append(rec)
             if r3:
                 d["approvals"].append(r3)
@@ -999,13 +1019,16 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
     basis = [cr, decision, raw, json.dumps(base_hashes, sort_keys=True), show(author),
              hashlib.sha256(text.encode()).hexdigest(), has_lock, ",".join(unsigned), opts.get("signoff", "")]
 
-    def apply(code: str) -> list[str]:
+    def unchanged() -> None:
         if md.read_text() != text or load_proposal(crate, cr)[1] != raw:
             raise Refuse(f"{cr} or its proposal changed after the code was confirmed; nothing recorded.")
         for f, h in base_hashes.items():
             p = crate / f
             if (sha256(p) if p.is_file() else None) != h:
                 raise Refuse(f"{f} changed after the code was confirmed; nothing recorded.")
+
+    def apply(code: str) -> list[str]:
+        unchanged()
         today = datetime.date.today().isoformat()
         decided = "Accepted" if decision == "accept" else "Rejected"
         rec = {"change_request": cr, "decision": decided.lower(), **person_fields("approver", who["person"]),
@@ -1042,8 +1065,7 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
                 approvals.append(a)
         notes = (f"{who['via']}, code {code}" + (f"; {opts['note']}" if opts.get("note") else "")).replace("|", "/")
         writes_md = fill_decision(text, decided, who["person"][0] or who["approver"], today, notes)
-        with ledger(crate) as d:
-            apply_files(crate, {**writes, f"change-requests/{cr}.md": writes_md})
+        with ledger(crate, {**writes, f"change-requests/{cr}.md": writes_md}, unchanged) as d:
             d.setdefault("decisions", []).append(rec)
             if signoffs:
                 d.setdefault("signoffs", []).extend(signoffs)
