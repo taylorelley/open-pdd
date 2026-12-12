@@ -1110,7 +1110,7 @@ def proposal_problem(crate: pathlib.Path, prop: dict) -> str | None:
         added = signoffs_added(old, e["content"])
         if added:
             return f"the proposal fills in a sign-off or decision in {f}; only people do that: {sorted(added)[0]}"
-        ids = re.findall(r"^#+\s*(TCB-\d+)\b", e["content"], re.M)
+        ids = re.findall(r"^#+\s*(TCB-\d+)\b", e["content"], re.M) if f == "trusted.md" else []
         dup = sorted({i for i in ids if ids.count(i) > 1})
         if dup:
             return (f"the proposed {f} has more than one entry headed {', '.join(dup)}; each register entry "
