@@ -776,6 +776,12 @@ class TuiTests(Base):
         pj.write_text(json.dumps({"change_request": "CR-001", "author": AUTHOR, "files": {"trusted.md": {
             "base_sha256": hashlib.sha256(signed.encode()).hexdigest(), "content": draft.read_text()}}}))
         self.assertIn("more than one entry headed TCB-01", self.tui("CR-001", "accept").stdout)
+        # An indented copy is a duplicate too.
+        draft.write_text(signed.rstrip("\n") + "\n\n" + copy.replace("### TCB-01", " ### TCB-01"))
+        r = run([sys.executable, str(CHANGE), "propose", "examples/demo", "CR-001", f"trusted.md={draft}",
+                 "--author", AUTHOR], self.root, env={"CLAUDECODE": "1"})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("more than one entry headed TCB-01", r.stderr)
 
     def test_sign_off_refused_once_register_is_locked(self):
         (self.crate / "trusted.md").write_text(TRUSTED)

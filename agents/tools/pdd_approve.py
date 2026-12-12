@@ -711,7 +711,7 @@ def entry_hash(body: str) -> str:
 def unsigned_changed_entries(old: str, new: str) -> list[str]:
     """Register entries that are new or changed in `new` and are not signed off there."""
     out = []
-    for entry in sorted(set(re.findall(r"^#+\s*(TCB-\d+)\b", new, re.M))):
+    for entry in sorted(set(re.findall(r"^\s*#+\s*(TCB-\d+)\b", new, re.M))):
         a, b = entry_body(old, entry), entry_body(new, entry)
         if b is None or b[1].replace("_pending_", "").strip():
             continue
@@ -735,7 +735,7 @@ def signed_entries_changed(old: str, new: str) -> list[str]:
     them as they now stand: the entry's text changed, or it was renamed or
     added with a sign-off copied from elsewhere."""
     out = []
-    for entry in sorted(set(re.findall(r"^#+\s*(TCB-\d+)\b", new, re.M))):
+    for entry in sorted(set(re.findall(r"^\s*#+\s*(TCB-\d+)\b", new, re.M))):
         a, b = entry_body(old, entry), entry_body(new, entry)
         # A filled-in sign-off belongs to the entry it was given for: it stays
         # only on that entry, under the same heading, with the same text.
@@ -1110,7 +1110,7 @@ def proposal_problem(crate: pathlib.Path, prop: dict) -> str | None:
         added = signoffs_added(old, e["content"])
         if added:
             return f"the proposal fills in a sign-off or decision in {f}; only people do that: {sorted(added)[0]}"
-        ids = re.findall(r"^#+\s*(TCB-\d+)\b", e["content"], re.M) if f == "trusted.md" else []
+        ids = re.findall(r"^\s*#+\s*(TCB-\d+)\b", e["content"], re.M) if f == "trusted.md" else []
         dup = sorted({i for i in ids if ids.count(i) > 1})
         if dup:
             return (f"the proposed {f} has more than one entry headed {', '.join(dup)}; each register entry "
