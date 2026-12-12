@@ -1,7 +1,7 @@
 ---
 name: pdd-approve
 description: "open-pdd, for people only: record a review approval (R1, R2, R3), sign off a trusted-register entry (TCB-nn), or accept or reject a change request (CR-nnn), from inside the agent's TUI. Agents never run it."
-argument-hint: "<crate-dir> R1|R2|R3|TCB-nn|CR-nnn [accept|reject] author=\"Name <email>\" [code=...] [note=\"...\"] [sign=<ssh key>]"
+argument-hint: "<crate-dir> R1|R2|R3|TCB-nn|CR-nnn [accept|reject] author=\"Name <email>\" [signoff=TCB-nn] [code=...] [note=\"...\"] [sign=<ssh key>]"
 model-invocable: false
 human-only: true
 shell: "python3 {{TOOLS}}/pdd_approve.py tui $ARGUMENTS"

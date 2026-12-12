@@ -901,6 +901,42 @@ class ReviewHardeningTests(Base):
         v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
         self.assertEqual(v.returncode, 0, v.stdout)
 
+    def test_changed_entry_is_signed_off_before_its_r3_on_accept(self):
+        import re
+        (self.crate / "trusted.md").write_text(TRUSTED)
+        self.tui("TCB-01", f"code={self.code(self.tui('TCB-01'))}")
+        self.approve("R1"), self.approve("R2"), self.approve("R3")
+        signed = (self.crate / "trusted.md").read_text()
+        (self.crate / "change-requests").mkdir()
+        (self.crate / "change-requests" / "CR-001.md").write_text(CR_MD)
+        draft = self.root / "trusted-draft.md"
+        draft.write_text(re.sub(r"- \*\*Sign-off:\*\* Rae Reviewer.*", "- **Sign-off:** _pending_",
+                                signed.replace("`src/shell.rs`.", "`src/shell.rs` and `src/io.rs`.")))
+        r = self.propose(f"trusted.md={draft}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # Without signoff= the change cannot be accepted: R3 would come before the sign-off.
+        prev = self.tui("CR-001", "accept")
+        self.assertIn("CANNOT ACCEPT AS IT STANDS", prev.stdout)
+        no = self.tui("CR-001", "accept", f"code={self.code(prev)}")
+        self.assertIn("NOTHING RECORDED", no.stdout)
+        self.assertEqual((self.crate / "trusted.md").read_text(), signed)
+        self.assertIn("only for entries", self.tui("CR-001", "accept", "signoff=TCB-02").stdout)
+        # With signoff= the entry is signed off first, then R3 approves the signed register.
+        prev = self.tui("CR-001", "accept", "signoff=TCB-01")
+        self.assertIn("On accept: sign off TCB-01", prev.stdout)
+        ok = self.tui("CR-001", "accept", "signoff=TCB-01", f"code={self.code(prev)}")
+        self.assertIn("RESULT: RECORDED", ok.stdout, ok.stdout)
+        reg = (self.crate / "trusted.md").read_text()
+        self.assertIn("`src/io.rs`", reg)
+        self.assertNotRegex(reg.split("TCB-01", 1)[1].split("TCB-02", 1)[0], r"Sign-off:\*\* _pending_")
+        data = json.loads((self.crate / "approvals.json").read_text())
+        self.assertEqual((data["signoffs"][-1]["entry"], data["signoffs"][-1]["change_request"]), ("TCB-01", "CR-001"))
+        r3 = data["approvals"][-1]
+        self.assertEqual((r3["review"], r3["files"]["trusted.md"]),
+                         ("R3", hashlib.sha256(reg.encode()).hexdigest()))
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 0, v.stdout)
+
     def test_proposal_author_cannot_be_replaced_at_decision(self):
         self.approve("R1")
         draft = self.write_cr()

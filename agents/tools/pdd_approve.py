@@ -693,6 +693,28 @@ def entry_hash(body: str) -> str:
     return hashlib.sha256(re.sub(r"\s+", " ", body).strip().encode()).hexdigest()
 
 
+def unsigned_changed_entries(old: str, new: str) -> list[str]:
+    """Register entries that are new or changed in `new` and are not signed off there."""
+    out = []
+    for entry in sorted(set(re.findall(r"^#+\s*(TCB-\d+)\b", new, re.M))):
+        a, b = entry_body(old, entry), entry_body(new, entry)
+        if b is None or b[1].replace("_pending_", "").strip():
+            continue
+        if a is None or entry_hash(a[0]) != entry_hash(b[0]) or a[1].replace("_pending_", "").strip():
+            out.append(entry)
+    return out
+
+
+def fill_signoff(text: str, entry: str, value: str) -> str:
+    """`text` with `entry`'s sign-off line set to `value`."""
+    start, end = section(text, entry)
+    lines = text.splitlines()
+    idx = next(i for i in range(start, end) if SIGNOFF_LINE.match(lines[i]))
+    indent = lines[idx][:len(lines[idx]) - len(lines[idx].lstrip())]
+    lines[idx] = f"{indent}- **Sign-off:** {value}"
+    return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+
+
 def signed_entries_changed(old: str, new: str) -> list[str]:
     """Register entries whose text changes while their sign-off stays filled in."""
     out = []
@@ -848,10 +870,7 @@ def tui_signoff(crate: pathlib.Path, entry: str, opts: dict, who: dict):
         if reg.read_text() != text:
             raise Refuse("trusted.md changed after the code was confirmed; nothing recorded.")
         today = datetime.date.today().isoformat()
-        new_lines = list(lines_all)
-        indent = new_lines[idx][:len(new_lines[idx]) - len(new_lines[idx].lstrip())]
-        new_lines[idx] = f"{indent}- **Sign-off:** {who['person'][0] or who['approver']}, {today} ({who['via']}, code {code})"
-        new_text = "\n".join(new_lines) + ("\n" if text.endswith("\n") else "")
+        new_text = fill_signoff(text, entry, f"{who['person'][0] or who['approver']}, {today} ({who['via']}, code {code})")
         rec = {"entry": entry, "file": "trusted.md", **person_fields("approver", who["person"]), "date": today,
                "entry_sha256": entry_hash(entry_body(text, entry)[0]), "via": who["via"], "code": code}
         if opts.get("note"):
@@ -904,7 +923,7 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
     title = next((l for l in text.splitlines() if l.startswith("# ")), f"# {cr}")[2:]
     out = [f"Change request {cr}: {title}", f"Status: {status}    Decision: {decision.upper()}",
            f"Decided by: {who['approver']}" + (f"    Author: {show(author)}" if author[0] or author[1] else ""), ""]
-    stale, base_hashes, by_review, relock_only = [], {}, {}, []
+    stale, base_hashes, by_review, relock_only, unsigned, cannot = [], {}, {}, [], [], None
     latest = locked_files(load(crate))
     cli = cli_locked(crate)
     has_lock = (crate / "pdd.lock").exists()
@@ -946,6 +965,25 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
                 problem = drift_problem(crate, set(prop["files"]))
                 if problem:
                     raise Refuse(problem)
+            if "trusted.md" in prop["files"]:
+                reg = crate / "trusted.md"
+                unsigned = unsigned_changed_entries(reg.read_text() if reg.is_file() else "",
+                                                    prop["files"]["trusted.md"]["content"])
+            given_signoff = sorted({e.strip().upper() for e in opts.get("signoff", "").split(",") if e.strip()})
+            unsigned = needs = unsigned if "trusted.md" in by_review.get("R3", []) else []
+            if set(given_signoff) - set(needs):
+                raise Refuse("signoff= is only for entries that this proposal adds or changes in trusted.md without "
+                             f"a sign-off{' (' + ', '.join(needs) + ')' if needs else ''}.")
+            if needs:
+                # The boundary step signs an entry off before R3 approves the register,
+                # so a changed entry is signed off in this same act, before its R3.
+                if given_signoff != unsigned:
+                    cannot = (f"the proposal leaves {', '.join(unsigned)} new or changed without a sign-off, and "
+                              "trusted.md cannot be approved at R3 before that. Read the entries above; to sign "
+                              f"them off as you accept, add signoff={','.join(unsigned)}. Otherwise reject.")
+                    out.append(f"CANNOT ACCEPT AS IT STANDS: {cannot}")
+                else:
+                    out.append(f"On accept: sign off {', '.join(unsigned)} as {who['approver']} first.")
             for review, fs in sorted(by_review.items()):
                 out.append(f"On accept: record a new {review} approval for {', '.join(fs)}.")
             if relock_only:
@@ -959,7 +997,7 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
         out.append(f"No proposal ({cr}.proposal.json) is attached: this records the decision only. If the change "
                    "is not drafted yet, ask the agent to propose it before accepting.")
     basis = [cr, decision, raw, json.dumps(base_hashes, sort_keys=True), show(author),
-             hashlib.sha256(text.encode()).hexdigest(), has_lock]
+             hashlib.sha256(text.encode()).hexdigest(), has_lock, ",".join(unsigned), opts.get("signoff", "")]
 
     def apply(code: str) -> list[str]:
         if md.read_text() != text or load_proposal(crate, cr)[1] != raw:
@@ -978,24 +1016,40 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
             rec["proposal_sha256"] = hashlib.sha256(raw).hexdigest()
         if opts.get("note"):
             rec["note"] = opts["note"]
+        if cannot:
+            raise Refuse(cannot)
         sign_or_refuse(crate, rec, who)
-        approvals = []
+        approvals, signoffs = [], []
         writes = {}
         if decision == "accept" and prop:
+            writes = {f: e["content"] for f, e in prop["files"].items()}
+            if unsigned:
+                reg = writes["trusted.md"]
+                for entry in unsigned:
+                    so = {"entry": entry, "file": "trusted.md", **person_fields("approver", who["person"]),
+                          "date": today, "entry_sha256": entry_hash(entry_body(reg, entry)[0]),
+                          "via": who["via"], "code": code, "change_request": cr}
+                    sign_or_refuse(crate, so, who)
+                    signoffs.append(so)
+                    reg = fill_signoff(reg, entry, f"{who['person'][0] or who['approver']}, {today} "
+                                                   f"({who['via']}, code {code})")
+                writes["trusted.md"] = reg
             for review, fs in sorted(by_review.items()):
-                hashes = {f: hashlib.sha256(prop["files"][f]["content"].encode()).hexdigest() for f in fs}
+                hashes = {f: hashlib.sha256(writes[f].encode()).hexdigest() for f in fs}
                 a = new_record(review, who["person"], author, hashes, via=who["via"], code=code,
                                change_request=cr, note=opts.get("note"))
                 sign_or_refuse(crate, a, who)
                 approvals.append(a)
-            writes = {f: e["content"] for f, e in prop["files"].items()}
         notes = (f"{who['via']}, code {code}" + (f"; {opts['note']}" if opts.get("note") else "")).replace("|", "/")
         writes_md = fill_decision(text, decided, who["person"][0] or who["approver"], today, notes)
         with ledger(crate) as d:
             apply_files(crate, {**writes, f"change-requests/{cr}.md": writes_md})
             d.setdefault("decisions", []).append(rec)
+            if signoffs:
+                d.setdefault("signoffs", []).extend(signoffs)
             d["approvals"].extend(approvals)
         res = [f"{cr} {decided.lower()} by {who['approver']}{' (signed)' if 'signature' in rec else ''}."]
+        res += [f"Signed off {so['entry']} as {who['approver']}." for so in signoffs]
         if approvals:
             res += [f"Applied the proposal; recorded {a['review']} approval for {', '.join(a['files'])}."
                     for a in approvals]
@@ -1083,7 +1137,7 @@ def sign_or_refuse(crate: pathlib.Path, rec: dict, who: dict) -> None:
             raise Refuse(f"the signature would not pass the approvals check ({why}); nothing recorded.")
 
 
-TUI_KEYS = ("code", "author", "approver", "note", "sign", "signer")
+TUI_KEYS = ("code", "author", "approver", "note", "sign", "signer", "signoff")
 
 
 def cmd_tui(argv: list[str]) -> int:
@@ -1103,7 +1157,7 @@ def cmd_tui(argv: list[str]) -> int:
             pos.append(a)
     if len(pos) < 2:
         return done(["Usage: /pdd-approve <crate> R1|R2|R3 [again]|TCB-nn|CR-nnn accept|reject "
-                     "author=\"Name <email>\" [code=...] [note=\"...\"] [sign=<ssh key>]"], "NOTHING RECORDED")
+                     "author=\"Name <email>\" [signoff=TCB-nn] [code=...] [note=\"...\"] [sign=<ssh key>]"], "NOTHING RECORDED")
     crate, target = pathlib.Path(pos[0]), pos[1].upper()
     extra = [p.lower() for p in pos[2:]]
     try:
