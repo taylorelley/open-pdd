@@ -6,6 +6,9 @@
 [project]
 name = "Flight plan field validator"
 package = "flight-plan-validator"
+# Standards profile (docs/cli.md section 3). Illustrative example, no
+# safety assessment done, no domain standard claimed.
+profile = "generic"
 workspace = "../.."
 assurance_level = "AL4 (illustrative example, no safety assessment done)"
 

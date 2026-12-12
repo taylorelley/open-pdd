@@ -9,7 +9,9 @@ industry standard.
 Capacity. A ring buffer stores at most its capacity bytes; the stored count
 never exceeds capacity, and a fresh buffer is empty.
 
-Evidence: proved
+Evidence: tested
+
+Not proved: The proof harnesses start from an empty buffer and run fixed write sequences with no reads, so no proof covers the count over every reachable buffer state, and no proof checks that a fresh buffer is empty (`proof_new` asserts only `count <= CAP`).
 
 ### RB-002
 Write. Appending a byte to a non-full buffer stores it and increases the
