@@ -758,6 +758,25 @@ class TuiTests(Base):
         self.assertIn("TCB-03", r.stderr)
         self.assertIn("keeps its sign-off", r.stderr)
 
+    def test_duplicate_register_entry_is_refused_at_propose_and_accept(self):
+        signed = TRUSTED.replace("- **Sign-off:** _pending_", "- **Sign-off:** Rae Reviewer, 2026-12-12", 1)
+        (self.crate / "trusted.md").write_text(signed)
+        (self.crate / "change-requests").mkdir()
+        (self.crate / "change-requests" / "CR-001.md").write_text(CR_MD)
+        start = signed.index("### TCB-01")
+        end = signed.index("### TCB-02")
+        copy = signed[start:end].replace("`src/shell.rs`.", "`src/other.rs`.")
+        draft = self.root / "trusted-draft.md"
+        draft.write_text(signed.rstrip("\n") + "\n\n" + copy)
+        r = run([sys.executable, str(CHANGE), "propose", "examples/demo", "CR-001", f"trusted.md={draft}",
+                 "--author", AUTHOR], self.root, env={"CLAUDECODE": "1"})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("more than one entry headed TCB-01", r.stderr)
+        pj = self.crate / "change-requests" / "CR-001.proposal.json"
+        pj.write_text(json.dumps({"change_request": "CR-001", "author": AUTHOR, "files": {"trusted.md": {
+            "base_sha256": hashlib.sha256(signed.encode()).hexdigest(), "content": draft.read_text()}}}))
+        self.assertIn("more than one entry headed TCB-01", self.tui("CR-001", "accept").stdout)
+
     def test_sign_off_refused_once_register_is_locked(self):
         (self.crate / "trusted.md").write_text(TRUSTED)
         self.approve("R1"), self.approve("R2"), self.approve("R3")
