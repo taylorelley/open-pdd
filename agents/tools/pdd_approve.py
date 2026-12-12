@@ -273,6 +273,12 @@ def sign(rec: dict, key: str, principal: str) -> None:
         rec["signature"] = pathlib.Path(msg + ".sig").read_text()
 
 
+def signer_matches(signer: str | None, rec: dict) -> bool:
+    """A signed record's signer principal is its approver's email."""
+    email = rec.get("approver_email")
+    return bool(signer and email and signer.strip().lower() == email.strip().lower())
+
+
 def verify_signature(rec: dict, allowed: pathlib.Path) -> str | None:
     """None if the record's signature verifies, else why not."""
     if not shutil.which("ssh-keygen"):
@@ -409,8 +415,12 @@ def cmd_approve(args) -> int:
         print(f"Refusing: approvals for this crate must be signed ({need}); pass --sign KEY.", file=sys.stderr)
         return 2
     if key:
+        if not signer_matches(args.signer or approver[1], record):
+            print("Refusing: the signer must be the approver: sign with your own key, as the approver named.",
+                  file=sys.stderr)
+            return 2
         try:
-            sign(record, key, args.signer or approver[1] or approver[0])
+            sign(record, key, args.signer or approver[1])
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
             print(f"Refusing: {exc}", file=sys.stderr)
             return 2
@@ -431,7 +441,8 @@ class Refuse(Exception):
     pass
 
 
-ANSWERED = re.compile(r"\b(answered|resolved|withdrawn)\b\s*:?", re.I)
+# An explicit marker: `Answered:` (or **Answered:**, Resolved:, Withdrawn:), not the word alone.
+ANSWERED = re.compile(r"\b(answered|resolved|withdrawn)(\*\*)?\s*:", re.I)
 
 
 def open_questions(crate: pathlib.Path) -> list[str]:
@@ -646,6 +657,35 @@ def tui_review(crate: pathlib.Path, review: str, opts: dict, who: dict) -> tuple
     return lines, code, apply
 
 
+SIGNOFF_LINE = re.compile(r"^\s*[-*]\s*\*\*Sign-?off:?\*\*", re.I)
+
+
+def entry_body(text: str, entry: str) -> tuple[str, str] | None:
+    """(the entry's text without its sign-off line, the sign-off value) or None."""
+    rng = section(text, entry)
+    if rng is None:
+        return None
+    lines = text.splitlines()[rng[0]:rng[1]]
+    signoff = next((l for l in lines if SIGNOFF_LINE.match(l)), "")
+    value = re.sub(r"^\s*[-*]\s*\*\*Sign-?off:?\*\*:?", "", signoff, flags=re.I).strip()
+    body = "\n".join(l for l in lines if not SIGNOFF_LINE.match(l)).strip()
+    return body, value
+
+
+def entry_hash(body: str) -> str:
+    return hashlib.sha256(re.sub(r"\s+", " ", body).strip().encode()).hexdigest()
+
+
+def signed_entries_changed(old: str, new: str) -> list[str]:
+    """Register entries whose text changes while their sign-off stays filled in."""
+    out = []
+    for entry in sorted(set(re.findall(r"^#+\s*(TCB-\d+)\b", new, re.M))):
+        a, b = entry_body(old, entry), entry_body(new, entry)
+        if a and b and b[1].replace("_pending_", "").strip() and entry_hash(a[0]) != entry_hash(b[0]):
+            out.append(entry)
+    return out
+
+
 def tui_signoff(crate: pathlib.Path, entry: str, opts: dict, who: dict) -> tuple[list[str], str, callable]:
     reg = crate / "trusted.md"
     if not reg.exists():
@@ -677,7 +717,7 @@ def tui_signoff(crate: pathlib.Path, entry: str, opts: dict, who: dict) -> tuple
         indent = lines_all[idx][:len(lines_all[idx]) - len(lines_all[idx].lstrip())]
         lines_all[idx] = f"{indent}- **Sign-off:** {who['person'][0] or who['approver']}, {today} ({who['via']}, code {code})"
         rec = {"entry": entry, "file": "trusted.md", **person_fields("approver", who["person"]), "date": today,
-               "entry_sha256": hashlib.sha256(body.encode()).hexdigest(), "via": who["via"], "code": code}
+               "entry_sha256": entry_hash(entry_body(text, entry)[0]), "via": who["via"], "code": code}
         if opts.get("note"):
             rec["note"] = opts["note"]
         sign_or_refuse(crate, rec, who)
@@ -740,10 +780,15 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict,
         if decision == "accept":
             for f, e in prop["files"].items():
                 p = crate / f
-                added = signoffs_added(p.read_text() if p.exists() else "", e["content"])
+                old = p.read_text() if p.exists() else ""
+                added = signoffs_added(old, e["content"])
                 if added:
                     raise Refuse(f"the proposal fills in a sign-off or decision in {f}; only people do that, "
                                  f"after the change: {sorted(added)[0]}")
+                changed = signed_entries_changed(old, e["content"])
+                if changed:
+                    raise Refuse(f"the proposal changes {', '.join(changed)} in {f} but keeps its sign-off; a "
+                                 "changed entry needs a fresh sign-off, so the proposal must reset it to _pending_.")
             for review, fs in sorted(by_review.items()):
                 out.append(f"On accept: record a new {review} approval for {', '.join(fs)}.")
             if relock_only:
@@ -809,6 +854,9 @@ def lock_line(crate: pathlib.Path) -> str:
 
 def sign_or_refuse(crate: pathlib.Path, rec: dict, who: dict) -> None:
     if who["key"]:
+        if not signer_matches(who["signer"], rec):
+            raise Refuse(f"the signer ({who['signer']}) must be the approver ({rec.get('approver_email') or '?'}): "
+                         "a record is signed by the person it names as approver.")
         try:
             sign(rec, who["key"], who["signer"])
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
@@ -852,6 +900,9 @@ def cmd_tui(argv: list[str]) -> int:
                          "or set PDD_SIGNING_KEY.")
         who = {"approver": approver, "person": person, "via": via_label(), "key": key,
                "signer": opts.get("signer") or person[1] or person[0]}
+        if key and not signer_matches(who["signer"], {"approver_email": person[1]}):
+            raise Refuse(f"the signer ({who['signer']}) must be the approver ({person[1] or 'no email'}): a record "
+                         "is signed by the person it names as approver.")
         if target in DEFAULT_FILES:
             lines, code, apply = tui_review(crate, target, opts, who)
         elif re.fullmatch(r"TCB-\d+", target):
@@ -894,10 +945,21 @@ def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str]
     for label, rec in evidence_records(data):
         if "signature" in rec:
             why = verify_signature(rec, allowed)
+            if not why and not signer_matches(rec.get("signer"), rec):
+                why = (f"signed by {rec.get('signer')}, but the record names {rec.get('approver_email') or 'no email'} "
+                       "as approver")
             if why:
                 errors.append(f"{label}: {why}")
         elif need and not rec.get("simulated"):
             errors.append(f"{label}: not signed, but signed approvals are required ({need})")
+    reg = crate / "trusted.md"
+    reg_text = reg.read_text() if reg.is_file() else ""
+    latest_signoff = {r.get("entry"): r for r in data.get("signoffs", [])}
+    for entry, rec in sorted(latest_signoff.items()):
+        cur = entry_body(reg_text, entry) if entry else None
+        if cur and cur[1].replace("_pending_", "").strip() and rec.get("entry_sha256") != entry_hash(cur[0]):
+            errors.append(f"{entry}: its text changed after it was signed off by {rec.get('approver')} on "
+                          f"{rec.get('date')}; reset the sign-off to _pending_ and sign it off again")
     for f, rec in sorted(locked_files(data).items()):
         p = crate / f
         if not p.is_file():

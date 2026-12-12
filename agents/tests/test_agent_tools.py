@@ -624,6 +624,26 @@ class IdentityAndR1Tests(Base):
         (self.crate / "intent.md").write_text(open_q.replace("Recommended: no.", "Recommended: no.\n   Answered: no."))
         self.assertEqual(self.approve("R1").returncode, 0)
 
+    def test_word_answered_is_not_a_marker(self):
+        (self.crate / "intent.md").write_text(INTENT.replace("## 5. Sign-off", textwrap.dedent("""\
+            ## 4. Open questions
+
+            1. What can be resolved later? Recommended: nothing.
+            2. Is this answered elsewhere?
+
+            ## 5. Sign-off""")))
+        r = self.approve("R1")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("2 open question", r.stderr)
+        (self.crate / "intent.md").write_text(INTENT.replace("## 5. Sign-off", textwrap.dedent("""\
+            ## 4. Open questions
+
+            1. What can be resolved later? **Answered:** nothing.
+            2. Is this answered elsewhere? Withdrawn: duplicate of 1.
+
+            ## 5. Sign-off""")))
+        self.assertEqual(self.approve("R1").returncode, 0)
+
     def test_r1_allowed_when_section_says_none(self):
         (self.crate / "intent.md").write_text(INTENT.replace(
             "## 5. Sign-off", "## 4. Open questions\n\nNone. <!-- - a commented-out item -->\n\n## 5. Sign-off"))
@@ -688,6 +708,35 @@ class TuiTests(Base):
         self.assertEqual((so["entry"], so["via"]), ("TCB-01", "tui:opencode"))
         self.assertIn("already signed off", self.tui("TCB-01").stdout)
         self.assertIn("no entry headed TCB-07", self.tui("TCB-07").stdout)
+
+    def test_changing_a_signed_entry_invalidates_its_sign_off(self):
+        (self.crate / "trusted.md").write_text(TRUSTED)
+        self.tui("TCB-01", f"code={self.code(self.tui('TCB-01'))}")
+        v = run([sys.executable, str(APPROVE), "status", "examples/demo"], self.root)
+        self.assertNotIn("TCB-01: its text changed", v.stdout)
+        reg = self.crate / "trusted.md"
+        reg.write_text(reg.read_text().replace("`src/shell.rs`.", "`src/shell.rs` and `src/io.rs`."))
+        v = run([sys.executable, str(APPROVE), "status", "examples/demo"], self.root)
+        self.assertIn("TCB-01: its text changed after it was signed off", v.stdout)
+        # Resetting the sign-off to pending clears it (the entry awaits a fresh sign-off).
+        text = reg.read_text()
+        import re
+        reg.write_text(re.sub(r"- \*\*Sign-off:\*\* Rae Reviewer.*", "- **Sign-off:** _pending_", text))
+        v = run([sys.executable, str(APPROVE), "status", "examples/demo"], self.root)
+        self.assertNotIn("TCB-01: its text changed", v.stdout)
+
+    def test_proposal_may_not_change_a_signed_entry_and_keep_its_sign_off(self):
+        signed = TRUSTED.replace("- **Sign-off:** _pending_", "- **Sign-off:** Rae Reviewer, 2026-12-12", 1)
+        (self.crate / "trusted.md").write_text(signed)
+        (self.crate / "change-requests").mkdir()
+        (self.crate / "change-requests" / "CR-001.md").write_text(CR_MD)
+        draft = self.root / "trusted-draft.md"
+        draft.write_text(signed.replace("`src/shell.rs`.", "`src/shell.rs` and more."))
+        pj = self.crate / "change-requests" / "CR-001.proposal.json"
+        pj.write_text(json.dumps({"change_request": "CR-001", "author": AUTHOR, "files": {"trusted.md": {
+            "base_sha256": hashlib.sha256(signed.encode()).hexdigest(), "content": draft.read_text()}}}))
+        r = self.tui("CR-001", "accept")
+        self.assertIn("keeps its sign-off", r.stdout)
 
     def test_sign_off_refused_once_register_is_locked(self):
         (self.crate / "trusted.md").write_text(TRUSTED)
@@ -821,6 +870,30 @@ class SignatureTests(Base):
         v = self.verify()
         self.assertEqual(v.returncode, 1)
         self.assertIn("does not verify", v.stdout)
+
+    def test_signer_must_be_the_named_approver(self):
+        # The author holds a listed key and tries to sign a record naming someone else as approver.
+        pub = (self.root / "key.pub").read_text().split()
+        with open(self.root / "pdd" / "approvers", "a") as fh:
+            fh.write(f'ari@example.org namespaces="open-pdd-approval" {pub[0]} {pub[1]}\n')
+        r = self.tui("R1", f"author={AUTHOR}", f"sign={self.key}", "signer=ari@example.org")
+        self.assertIn("must be the approver", r.stdout)
+        # A record re-signed by hand under another principal fails verify.
+        code = self.code(self.tui("R1", f"author={AUTHOR}", f"sign={self.key}"))
+        self.tui("R1", f"author={AUTHOR}", f"sign={self.key}", f"code={code}")
+        data = json.loads((self.crate / "approvals.json").read_text())
+        rec = data["approvals"][0]
+        rec["signer"] = "ari@example.org"
+        sys.path.insert(0, str(AGENTS / "tools"))
+        import pdd_approve
+        msg = self.root / "rec"
+        msg.write_bytes(pdd_approve.payload(rec))
+        run(["ssh-keygen", "-Y", "sign", "-q", "-f", str(self.key), "-n", "open-pdd-approval", str(msg)], self.root)
+        rec["signature"] = (self.root / "rec.sig").read_text()
+        (self.crate / "approvals.json").write_text(json.dumps(data))
+        v = self.verify()
+        self.assertEqual(v.returncode, 1)
+        self.assertIn("signed by ari@example.org, but the record names rae@example.org", v.stdout)
 
     def test_unsigned_record_fails_verify_under_do278a(self):
         data = {"approvals": [{"review": "R1", "approver": "Rae", "approver_email": "rae@example.org",
