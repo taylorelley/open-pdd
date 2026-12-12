@@ -6,7 +6,7 @@ its agent's tool call into this script's input.
 
   pdd_guard.py --claude     reads a Claude Code PreToolUse event on stdin
   pdd_guard.py              reads {"tool": ..., "args": {...}, "cwd": ...}
-                            (tool is edit, write, patch, multiedit or bash;
+                            (tool is edit, write, patch, multiedit, bash or skill;
                             args use filePath/oldString/newString/replaceAll/
                             content/edits/command/workdir/patchText;
                             cwd is the agent's project directory)
@@ -21,11 +21,14 @@ What it refuses:
     (defaults below), which always includes approvals.json and the config;
   * changing a filled-in sign-off or decision line in a sign-off file, or
     filling one in (agents may add new `_pending_` lines);
-  * shell commands that run `pdd_approve.py approve` or `open-pdd lock`
-    (simulated approvals excepted: they are never evidence), skip git hooks, force
+  * shell commands that run `pdd_approve.py approve` (simulated approvals
+    excepted: they are never evidence) or `pdd_approve.py tui` (the entry
+    the human-only /pdd-approve command runs), import pdd_approve, or run
+    `open-pdd lock`; that skip git hooks, force
     push, write to a locked, protected or sign-off path with a common write
     command or a `>` redirection, or delete, move or restore a directory that
-    holds locked files.
+    holds locked files;
+  * the model invoking a human-only command (/pdd-approve) as a tool.
 
 This is an early warning, not the enforcement. The CI gates (approvals,
 binding, evidence) are what stop an unapproved change; a determined agent can
@@ -46,6 +49,7 @@ DEFAULT_CONFIG = {
         "**/approvals.json",
         "**/pdd.lock",
         "pdd-agent.json",
+        "pdd/approvers",
         "AGENTS.md",
         "CLAUDE.md",
         "toolchain/**",
@@ -64,7 +68,15 @@ DEFAULT_CONFIG = {
     ],
     "signoff_files": ["**/intent.md", "**/trusted.md", "**/change-requests/*.md"],
 }
-ALWAYS_PROTECTED = ["**/approvals.json", "**/pdd.lock", "pdd-agent.json"]
+ALWAYS_PROTECTED = ["**/approvals.json", "**/pdd.lock", "pdd-agent.json", "pdd/approvers"]
+# Ways to record through pdd_approve.py other than `approve` (checked above):
+# the TUI entry that /pdd-approve runs, and importing it. Only a person
+# records (by typing /pdd-approve). A text check: see the module docstring.
+RECORDING = re.compile(r"pdd_approve(\.py)?['\"]?\s+tui\b|\b(import|from)\s+pdd_approve\b|"
+                       r"__import__\(\s*['\"]pdd_approve|run_(path|module)\([^)]*pdd_approve")
+# The human-only TUI command. Its shell block is run by the TUI itself when a
+# person types it; the model must not invoke it (Claude Code's Skill tool).
+HUMAN_ONLY_COMMANDS = ("pdd-approve",)
 TABLE_RULE = re.compile(r"\|[\s:|-]*\|?")
 SIGNOFF_HEADING = re.compile(r"^#+\s.*\b(sign-?off|decision|approval)", re.I)
 WRITE_CMD = re.compile(
@@ -267,6 +279,10 @@ def check_write(tool: str, args: dict, path: str, cwd: pathlib.Path, root: pathl
 def check_bash(command: str, cwd: pathlib.Path, root: pathlib.Path, cfg: dict) -> None:
     if re.search(r"pdd_approve\.py\b[^|;&]*\bapprove\b", command) and "--simulated" not in command:
         deny("recording an approval is for people, not agents.")
+    if RECORDING.search(command):
+        deny("only people record approvals, sign-offs and change-request decisions: they type /pdd-approve "
+             "in the TUI. Agents may run `pdd_approve.py status` or `verify`, and propose changes to locked "
+             "files with pdd_change.py.")
     if re.search(r"\bopen-pdd\b[^|;&]*\slock\b", command):
         deny("writing the lock file (open-pdd lock) is the approver's action, not an agent's.")
     if re.search(r"\bgit\b[^|;&]*\s--no-verify\b", command):
@@ -319,6 +335,8 @@ def normalise_claude(event: dict) -> tuple[str, dict, str]:
         return "patch", {"filePath": ti.get("notebook_path")}, cwd
     if name == "Bash":
         return "bash", {"command": ti.get("command", "")}, cwd
+    if name in ("Skill", "SlashCommand"):
+        return "skill", {"name": ti.get("skill") or ti.get("command") or ti.get("name") or ""}, cwd
     return "other", {}, cwd
 
 
@@ -342,6 +360,14 @@ def main() -> int:
             paths += re.findall(r"^\*\*\* Move to:\s*(.+)$", args.get("patchText", ""), re.M)
             for p in paths:
                 check_write("patch", args, p.strip(), cwdp, root, cfg)
+        elif tool in ("skill", "command"):
+            # The model invoking a command (Claude Code's Skill tool; OpenCode's
+            # skill tool through the plugin). A person typing it is not a tool call.
+            name = str(args.get("name", "")).strip().lstrip("/").split()[0:1]
+            name = name[0].split(":")[-1] if name else ""
+            if name in HUMAN_ONLY_COMMANDS:
+                deny(f"/{name} is for people only: the person types it in the TUI. Tell them what is ready "
+                     "for their decision instead.")
         elif tool == "bash":
             # OpenCode's bash tool can run the command in another directory
             # (`workdir`). Relative paths in the command are relative to it,

@@ -15,7 +15,7 @@ Arguments: `$ARGUMENTS` (the crate directory).
 
 ## Steps
 
-1. **Draw the line.** Decide which code is the verified core (inside `verus!`, in `src/verified.rs`) and which is the trusted shell (plain Rust, in `src/shell.rs`). The core is synchronous and side-effect free. Text parsing with Unicode, floating point, I/O, time, network, database and crypto go in the shell. Keep the shell as small as possible: every line of it needs line-by-line review (R7) and tests.
+1. **Draw the line.** Decide which code is the verified core (inside `verus! { ... }`, in `src/verified.rs`) and which is the trusted shell (plain Rust, in `src/shell.rs`). The core is synchronous and side-effect free. Text parsing with Unicode, floating point, I/O, time, network, database and crypto go in the shell. Keep the shell as small as possible: every line of it needs line-by-line review (R7) and tests.
 2. **Write `trusted.md`** following `{{WORKFLOW}}/templates/trusted.md`. One `### TCB-nn` entry for each of:
    - each shell file, and `src/lib.rs` if it holds more than module declarations;
    - each assumed contract the core relies on (`external_body`, `assume_specification`), stated in Verus syntax and in English;
@@ -27,10 +27,6 @@ Arguments: `$ARGUMENTS` (the crate directory).
 
 ## Finish
 
-Tell the person the register is drafted and list each entry with its risk. The next step is **review R3**: a person other than the author confirms each assumption is reasonable and its covering check is adequate (sign-off is not itself verification). They fill in the sign-off lines themselves and run
-`python3 {{TOOLS}}/pdd_approve.py approve <crate> --review R3 --approver "<name>" --author "<who directed the agent>"`
-which locks `trusted.md`, and then writes the CLI lock file with
-`open-pdd --config <crate> lock`
-so the `spec-lock` gate protects the approved set. Then run `/pdd-prove <crate>`.
+Tell the person the register is drafted and list each entry with its risk. The next step is **review R3**: a person other than the author confirms each assumption is reasonable and its covering check is adequate (sign-off is not itself verification). They sign off each entry with `/pdd-approve <crate> TCB-nn` typed in the TUI (or fill in the sign-off lines by hand), then record R3 in the TUI by typing `/pdd-approve <crate> R3 author="<Name> <email>"` (it first shows what would be recorded and a confirmation code; typing it again with `code=<code>` records it, locks `trusted.md` and runs `open-pdd lock`), or from their own shell with `python3 {{TOOLS}}/pdd_approve.py approve <crate> --review R3 --approver "<Name> <email>" --author "<Name> <email>" --lock`, so the `spec-lock` gate protects the approved set. Then run `/pdd-prove <crate>`.
 
 You must not fill in sign-offs, run the approve command or run `open-pdd lock` yourself.

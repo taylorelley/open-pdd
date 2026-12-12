@@ -4,7 +4,7 @@ An open source toolkit for proof-driven development. Coding agents write the cod
 
 - **Languages and provers.** Rust with [Verus](https://github.com/verus-lang/verus) (the primary back end) or [Kani](https://github.com/model-checking/kani), and C with [Frama-C/WP](https://frama-c.com/) or [CBMC](https://www.cprover.org/cbmc/). Aeneas + Lean is a possible later back end for small high-assurance cores ([docs/verifier-choice.md](docs/verifier-choice.md)).
 - **Standards profiles.** Each project chooses its profile once, at start (`open-pdd init --profile`): `generic` by default, or `do-278a` for CNS/ATM ground software. The gates are the same under every profile; a profile adds configuration rules and is named in the receipt.
-- **Agents.** Nine `/pdd-*` commands for Claude Code and OpenCode take an agent from a request to a receipt, with a guard hook and CI gates that stop it changing approved files or signing anything off.
+- **Agents.** Nine `/pdd-*` commands for Claude Code and OpenCode take an agent from a request to a receipt, with a guard hook and CI gates that stop it changing approved files or signing anything off. A tenth, `/pdd-approve`, is for people: it records reviews, sign-offs and change-request decisions from inside the agent's TUI, and applies the changes to locked files that an agent has proposed.
 
 Status: early, draft. Every output, including a passing receipt, is a draft until a competent person reviews and approves it under the applicant's own processes. Statements about DO-278A, DO-330 and DO-333 are our reading of secondary sources and are marked **[verify]** where they matter.
 

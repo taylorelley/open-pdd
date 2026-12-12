@@ -8,7 +8,12 @@
     "bash": {
       "*pdd_approve.py approve*": "deny",
       "*pdd_approve.py approve*--simulated*": "ask",
+      "*pdd_approve.py tui*": "deny",
+      "*import pdd_approve*": "deny",
       "*--no-verify*": "deny"
+    },
+    "skill": {
+      "pdd-approve": "deny"
     }
   }
 }

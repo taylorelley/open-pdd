@@ -13,7 +13,7 @@ Arguments: `$ARGUMENTS`. The first word is the crate directory (for example `exa
 
 ## What to produce
 
-`<crate>/intent.md`, following `agents/workflow/templates/intent.md`. If the crate does not exist yet, create the directory, a `Cargo.toml` following `agents/workflow/templates/Cargo.toml`, a `src/lib.rs` holding only a one-line `//!` doc comment (so the workspace still builds) and an empty `tests/`, and add the crate to the workspace `members` in the root `Cargo.toml`. Do not change any other line of the root `Cargo.toml`. Then run `cargo update --workspace` so `Cargo.lock` gains the new package (CI builds with `--locked`, which fails if the lock file is missing a member), and commit `Cargo.lock` with the crate.
+`<crate>/intent.md`, following `agents/workflow/templates/intent.md`. If the crate does not exist yet, create the directory, a `Cargo.toml` following `agents/workflow/templates/Cargo.toml`, a `src/lib.rs` holding only a one-line inner doc comment (`//! ...`) (so the workspace still builds) and an empty `tests/`, and add the crate to the workspace `members` in the root `Cargo.toml`. Do not change any other line of the root `Cargo.toml`. Then run `cargo update --workspace` so `Cargo.lock` gains the new package (CI builds with `--locked`, which fails if the lock file is missing a member), and commit `Cargo.lock` with the crate.
 
 The crate template inherits its edition, licence, `vstd` dependency and lints from the workspace. If the root `Cargo.toml` has no `[workspace]` table, or lacks `[workspace.package]` `edition` and `license`, `[workspace.dependencies]` `vstd` or `[workspace.lints]`, stop before creating the crate: setting up the workspace is a one-off step for a person (`agents/workflow/templates/workspace-Cargo.toml` has the block to add), not something to do inside this stage.
 
@@ -34,7 +34,7 @@ If the person is not available, put the profile question in section 4 "Open ques
 ## Steps
 
 1. **Record the request verbatim** as intent item `INT-01` (and `INT-02` onwards for later answers). Do not tidy the wording. This is what the requirements trace back to.
-2. **Ask clarifying questions before drafting**, in one batch: the standards profile if it is not set yet (see "Standards profile" above), and otherwise only questions where the answer changes a requirement: limits, units, rounding, what to do with bad input, what counts as valid. For each question, give your recommended answer so the person can reply "yes" or correct it. Record each answer verbatim as a new `INT-nn` item. If the person is not available, write the questions into section 4 "Open questions" and stop.
+2. **Ask clarifying questions before drafting**, in one batch: the standards profile if it is not set yet (see "Standards profile" above), and otherwise only questions where the answer changes a requirement: limits, units, rounding, what to do with bad input, what counts as valid. For each question, give your recommended answer so the person can reply "yes" or correct it. Record each answer verbatim as a new `INT-nn` item. When the person is here, ask every question now and fold the answers into the requirements before showing anything for R1; do not leave questions in section 4 for after R1. Only if the person is not available, write the questions into section 4 "Open questions" and stop. R1 cannot be recorded while section 4 holds a question without an `Answered:` line (`pdd_approve.py` refuses it).
 3. **Draft high-level requirements** with a short crate prefix (for example `TLC-01`), one `### ID` heading each, in structured English: trigger or input, condition, response, and abnormal cases. Each one must be:
    - testable, with numbers and units stated;
    - traced to the intent items it comes from (`Traces to: INT-01, INT-03`);
@@ -54,8 +54,7 @@ Tell the person:
 - the standards profile recorded in `open-pdd.toml` (and the assurance level, if any), or that the profile question is still open;
 - the requirement IDs, with derived ones called out;
 - any open questions still unanswered;
-- that the next step is **review R1**: a person checks the requirements against the request (accurate, consistent, verifiable, traceable, abnormal cases covered). When they are happy they record it with
-  `python3 agents/tools/pdd_approve.py approve <crate> --review R1 --approver "<name>" --author "<who directed the agent>"`
-  which locks `intent.md`. After that, run `/pdd-spec <crate>`.
+- that the next step is **review R1**: a person checks the requirements against the request (accurate, consistent, verifiable, traceable, abnormal cases covered). When they are happy they record it in the TUI by typing `/pdd-approve <crate> R1 author="<Name> <email>"` (it first shows what would be recorded and a confirmation code; typing it again with `code=<code>` records it), or from their own shell with `python3 agents/tools/pdd_approve.py approve <crate> --review R1 --approver "<Name> <email>" --author "<Name> <email>"`,
+  which locks `intent.md`. The approver must be someone other than the author (the person who directed you); both are identified by email. The tool refuses R1 while section 4 has an unanswered question. After that, run `/pdd-spec <crate>`.
 
-You must not run the approve command yourself.
+You must not run the approve command or `/pdd-approve` yourself, and you never suggest the approver or author names or emails: the person supplies them.

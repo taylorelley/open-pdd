@@ -182,6 +182,7 @@ fn run(a: Args) -> Result<bool, String> {
                     .unwrap_or_else(|| open_pdd::config::DEFAULT_PROFILE.into()),
                 assurance_level: a.assurance_level.clone(),
                 prover: a.prover.clone().unwrap_or_else(|| "verus".into()),
+                workspace: None,
             };
             for w in open_pdd::init::init(&dir, &o)? {
                 println!("open-pdd init: wrote {w}");

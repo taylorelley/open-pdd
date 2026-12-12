@@ -24,8 +24,6 @@ A proof only shows that code meets a spec. Nothing in the proof shows the spec i
 
 ## Finish
 
-Tell the person the pack is ready and list the flags. The next step is **review R2**, done by a person who did not direct the drafting where independence is required **[verify by assurance level]**. The reviewer approves each formal clause (not the paraphrase) against its requirement. If changes are needed, they edit `spec.rs` or ask you to, then re-run this step. When satisfied they run
-`python3 {{TOOLS}}/pdd_approve.py approve <crate> --review R2 --approver "<name>" --author "<who directed the agent>"`
-which locks `src/spec.rs` and `open-pdd.toml`. The next step is then `/pdd-boundary <crate>`.
+Tell the person the pack is ready and list the flags. The next step is **review R2**, done by a person who did not direct the drafting where independence is required **[verify by assurance level]**. The reviewer approves each formal clause (not the paraphrase) against its requirement. If changes are needed, they edit `spec.rs` or ask you to, then re-run this step. When satisfied they record it in the TUI by typing `/pdd-approve <crate> R2 author="<Name> <email>"` (it first shows what would be recorded and a confirmation code; typing it again with `code=<code>` records it), or from their own shell with `python3 {{TOOLS}}/pdd_approve.py approve <crate> --review R2 --approver "<Name> <email>" --author "<Name> <email>"`. That locks `src/spec.rs` and `open-pdd.toml`. The next step is then `/pdd-boundary <crate>`.
 
-You must not run the approve command yourself.
+You must not run the approve command or `/pdd-approve` yourself, or suggest the approver or author.

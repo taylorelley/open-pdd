@@ -10,7 +10,8 @@ one file per step, templates, subagents), with the tools in agents/tools/
 and the guard hook in agents/hooks/. This script renders thin adapters from
 it for each supported agent:
 
-  Claude Code  .claude/skills/pdd-*/SKILL.md      slash commands /pdd-*
+  Claude Code  .claude/skills/pdd-*/SKILL.md      slash commands /pdd-* (human-only
+                                                  ones run their shell block)
                .claude/agents/pdd-*.md            subagents
                .claude/settings.json              PreToolUse hook -> pdd_guard.py
                CLAUDE.md                          imports AGENTS.md
@@ -95,10 +96,17 @@ def render(target: pathlib.Path) -> dict[str, str]:
         fm = [f"name: {meta['name']}", f"description: {yaml_str(meta['description'])}"]
         if meta.get("argument-hint"):
             fm.append(f"argument-hint: {yaml_str(meta['argument-hint'])}")
-        if meta.get("model-invocable") is False:
+        if meta.get("model-invocable") is False or meta.get("human-only"):
             fm.append("disable-model-invocation: true")
+        if meta.get("human-only"):
+            # The shell block runs as the skill renders, only when a person
+            # types the command. Outside auto mode Claude Code aborts a block
+            # that is not allowed, so allow exactly this command; the guard
+            # still refuses it to the model's own Bash tool.
+            fm.append(f"allowed-tools: {yaml_str('Bash(' + shell_prefix(meta, p) + '*)')}")
         files[f".claude/skills/{meta['name']}/SKILL.md"] = (
-            "---\n" + "\n".join(fm) + "\n---\n\n" + GENERATED.format(src=src) + "\n\n" + fill(body, p))
+            "---\n" + "\n".join(fm) + "\n---\n\n" + GENERATED.format(src=src) + "\n\n"
+            + fill_shell(body, meta, p))
     for f, meta, body in subagents:
         src = f"agents/workflow/subagents/{f.name}"
         files[f".claude/agents/{meta['name']}.md"] = (
@@ -110,7 +118,7 @@ def render(target: pathlib.Path) -> dict[str, str]:
         src = f"agents/workflow/steps/{f.name}"
         files[f".opencode/commands/{meta['name']}.md"] = (
             f"---\ndescription: {yaml_str(meta['description'])}\n---\n\n"
-            + GENERATED.format(src=src) + "\n\n" + fill(body, p))
+            + GENERATED.format(src=src) + "\n\n" + fill_shell(body, meta, p))
     for f, meta, body in subagents:
         src = f"agents/workflow/subagents/{f.name}"
         files[f".opencode/agents/{meta['name']}.md"] = (
@@ -136,6 +144,26 @@ def render(target: pathlib.Path) -> dict[str, str]:
             cfg["open_pdd_root"] = str(SRC.parent)
         files["pdd-agent.json"] = json.dumps(cfg, indent=2) + "\n"
     return files
+
+
+def shell_prefix(meta: dict, p: dict) -> str:
+    """The fixed part of a human-only step's shell command (before $ARGUMENTS)."""
+    return fill(meta["shell"], p).split("$ARGUMENTS")[0].rstrip()
+
+
+def fill_shell(body: str, meta: dict, p: dict) -> str:
+    """Put a human-only step's shell block in place of {{SHELL}}.
+
+    Both Claude Code skills and OpenCode commands run `!`cmd`` when a person
+    invokes the command, before the model sees the text, and put the output
+    in its place. It must start a line to be recognised.
+    """
+    text = fill(body, p)
+    if meta.get("human-only"):
+        if "{{SHELL}}" not in text or not meta.get("shell"):
+            raise ValueError(f"human-only step {meta['name']} needs a shell: line and a {{{{SHELL}}}} marker")
+        text = text.replace("{{SHELL}}", "!`" + fill(meta["shell"], p) + "`")
+    return text
 
 
 def merge_block(path: pathlib.Path, rules: str) -> str:
@@ -173,7 +201,7 @@ def merge_claude_settings(path: pathlib.Path, p: dict) -> str:
         if kept:
             pre.append({**group, "hooks": kept})
     pre.append({
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|Skill",
         "hooks": [{"type": "command",
                    "command": f'python3 "$CLAUDE_PROJECT_DIR/{p["HOOKS"]}/pdd_guard.py" --claude'}],
     })
@@ -189,9 +217,14 @@ def merge_opencode(path: pathlib.Path) -> str:
         perm = data["permission"] = {"*": perm}
     for key, rules in (("edit", {"*approvals.json": "deny", "*pdd-agent.json": "deny"}),
                        # Real approvals are denied here; a --simulated one (demos and
-                       # workflow tests) is left to the guard, which allows it.
+                       # workflow tests) is left to the guard, which allows it. The TUI
+                       # entry is denied to the model outright: a person's /pdd-approve
+                       # runs it as a command shell block, outside the permission flow.
                        ("bash", {"*pdd_approve.py approve*": "deny", "*pdd_approve.py approve*--simulated*": "ask",
-                                 "*--no-verify*": "deny"})):
+                                 "*pdd_approve.py tui*": "deny", "*import pdd_approve*": "deny",
+                                 "*--no-verify*": "deny"}),
+                       # OpenCode also loads .claude/skills; the model may not load this one.
+                       ("skill", {"pdd-approve": "deny"})):
         cur = perm.get(key, {})
         if isinstance(cur, str):
             cur = {"*": cur}
