@@ -7,7 +7,7 @@ open-pdd drives a coding agent through the proof-driven workflow in [workflow.md
 | Layer | Where | What it is |
 |---|---|---|
 | Workflow content (agent-neutral) | `agents/workflow/` | The rules every agent follows (`rules.md`), one file per step (`steps/`), templates, and the back-translator subagent. Written once. |
-| Tools and guard (agent-neutral) | `agents/tools/`, `agents/hooks/` | `pdd_gates.py` runs the gates, `pdd_spec.py` builds the R2 review views, `pdd_approve.py` records reviews, `pdd_guard.py` refuses agent edits to locked files and sign-offs. Plain Python 3.11+, no dependencies. |
+| Tools and guard (agent-neutral) | `agents/tools/`, `agents/hooks/` | `pdd_gates.py` runs the gates, `pdd_spec.py` builds the R2 review views, `pdd_approve.py` records reviews, `pdd_panel.py` reads a crate's whole state for the TUI panels (section 3.4), `pdd_guard.py` refuses agent edits to locked files and sign-offs. Plain Python 3.11+, no dependencies. |
 | Adapters (per agent, generated) | `.claude/`, `.opencode/`, `AGENTS.md`, `CLAUDE.md`, `opencode.json` | Thin wrappers rendered by `scripts/pdd_agents.py` from the two layers above. Never edited by hand; CI fails if they drift. |
 
 Adding another agent means adding one render function to `scripts/pdd_agents.py`. Any agent that reads `AGENTS.md` (many do) already gets the rules.
@@ -110,6 +110,35 @@ A record made through `/pdd-approve` shows that the approval tool ran in respons
 **Signed approvals.** For stronger evidence, a record can carry an SSH signature (`ssh-keygen -Y sign`, namespace `open-pdd-approval`) over the whole record: give `sign=<key>` to `/pdd-approve` (or `--sign` to `approve`, or set `PDD_SIGNING_KEY`). `pdd_approve.py verify` checks each signature against the allowed-signers file `pdd/approvers` at the repository root (one `email namespaces="open-pdd-approval" <public key>` line per approver), which the guard protects and which belongs under code owners. A changed or unlisted signature fails the check.
 
 Signatures are **required** for crates with `profile = "do-278a"`, and for every crate when `pdd-agent.json` sets `"require_signed_approvals": true`: `verify` then fails on any unsigned approval, sign-off or decision (where signing is required and no key is given, git's SSH signing key is used if git is set up for one). Use a key an agent cannot use on its own, ideally a FIDO2 security key (`ed25519-sk`), which needs a physical touch for every signature; a key in an unlocked ssh-agent or a file without a passphrase is usable by any process the person runs, agents included, and adds little. Under DO-278A these records still do not replace the applicant's own records system, independence arrangements or configuration management **[verify against the applicant's plans]**; keep `approvals.json` and `pdd.lock` behind code owners and branch protection, and keep the approval evidence in the applicant's records system as well.
+
+### 3.4 Control panels in the TUI
+
+Both agents also get a control panel: everything a person does with open-pdd, visible and usable without leaving the TUI. The slash commands stay; the panels add to them.
+
+**The core.** `agents/tools/pdd_panel.py` is agent-neutral. `status --json` gives, for every crate in the project: the stage and next step (the `/pdd-status` table in code), R1 to R3 with who approved, when, how (`via`), signed or simulated, locked files that changed, the lock file, requirements and their evidence labels, the trusted register and its sign-offs, change requests and agent proposals (stale or not), the receipt, problems the approvals check found, the last gate run, and the acts a person can take. `run` runs the gates (`pdd_gates.py --json`) and keeps the result in the crate's results directory (`pdd/results/panel-gates.json`, not tracked); `show` gives the text of one item; `receipt` regenerates `receipt.md`; `statusline` prints one line. It records nothing and writes no locked file.
+
+| Control | Claude Code (a mod: `.claude/skills/pdd-panel/`) | OpenCode 2.x | OpenCode 1.x |
+|---|---|---|---|
+| Open the panel | `/pdd-panel` (the mod's own command, not a skill), or Open on the band | `/pdd-panel` or the command palette: a menu of every item and action; "Open the status panel" in a session | `/pdd-panel` or the command palette: the same menu |
+| At a glance | band above the prompt (only while something waits on a person or a gate fails) and a status line entry | sidebar summary per crate | sidebar summary per crate |
+| Stage, next step, problems | pane Overview tab | menu, overview dialog, session panel | menu, overview dialog |
+| Gates: results and findings; run fast set, mutation, all | pane Gates tab, buttons, toast when done | menu, toast when done | menu, toast when done |
+| R1 to R3, lock file | pane Reviews tab; read each review's files | menu and overview | menu and overview |
+| Requirements, trusted register | pane Register tab | menu, one dialog per item | menu, one dialog per item |
+| Change requests and agent proposals, with the proposal diff | pane Changes tab | menu, one dialog per item | menu, one dialog per item |
+| Receipt: state, view, generate | pane Receipt tab | menu | menu |
+| Approve R1 to R3, sign off TCB-nn, accept or reject CR-nnn (people only) | Buttons: details form, full preview, then Record | details prompts, full preview, then the person types the code | the same |
+
+The Claude Code panel needs a Claude Code with mods (2.1.3xx); a pane needs a surface that places panes (the terminal, the desktop app, VS Code). `pdd_agents.py install` writes it to `.claude/skills/pdd-panel/`, a folder Claude Code loads plugins from; if your Claude Code does not pick it up, start it with `claude --plugin-dir .claude/skills/pdd-panel` or name that folder in `CLAUDE_CODE_PLUGIN_DIRS`. The OpenCode panel is one file serving both lines: 2.x discovers `.opencode/plugins/pdd-panel/tui.tsx`, 1.x loads it from the `plugin` list the installer adds to `.opencode/tui.json`. It runs the tools with Bun's process API, which OpenCode's TUI plugin docs do not describe; it works in OpenCode 1.19.6 and 2.5.1.
+
+**Approval stays a person's act.** Every approval, sign-off and decision in a panel goes through `pdd_approve.py tui`, exactly as `/pdd-approve` does: first without a code (the preview, shown in full), then with the code that preview printed. So the record is bound to the content the person saw, and nothing new is trusted by CI. Records made from a panel say `via: panel:claude-code` or `panel:opencode`. On top of that:
+
+- The Claude Code mod registers no tool, skill or agent, so the model cannot reach it. The recording run starts only from a press on its Record button, which appears only after a preview printed a code.
+- In OpenCode the person must type the preview's code into a prompt. OpenCode's server can start TUI commands over HTTP, which a model with a shell could call; a typed answer is the barrier, and opening the menu alone records nothing. That the HTTP API cannot type into a plugin's dialog is our reading of OpenCode's design, not something we have tested.
+- The panel files are locked against agent edits by the default `protected` list (`.claude/skills/pdd-*/**`, `.opencode/plugins/**`, `.opencode/tui.json`): a mod reloads when its files change, so an agent that could edit one could make it record.
+- Everything in section 3.3 still applies: the tools run as the same user as the agent, and only signed approvals tie a record to a key the agent cannot use.
+
+**Not covered yet.** A panel does not stream a long gate run; it shows that one is running and the result when it ends. In Claude Code a run from the panel stops after ten minutes, so long mutation runs belong in a shell or CI. Signing with a key that asks for a passphrase does not work from a panel (use ssh-agent or a security key). The Claude Code mod's UI is tested headlessly (`claude plugin test .claude/skills/pdd-panel`); its look in a live terminal, and project-folder loading on a normal install, need a check on a person's machine.
 
 ## 4. Mapping to DO-278A (draft)
 

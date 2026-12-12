@@ -1,0 +1,234 @@
+"""Tests for the TUI panels' agent-neutral core (pdd_panel.py) and the panel adapters.
+
+Run: python3 -m unittest discover -s agents/tests
+
+The Claude Code mod has its own UI tests (hooks/panel.test.tsx), run with
+`claude plugin test .claude/skills/pdd-panel` where Claude Code is installed.
+The OpenCode plugin was checked by hand in OpenCode 1.19.6 and 2.5.1
+(docs/agents.md section 3.4); here its source is checked for the rules that
+keep approval a person's act.
+"""
+
+import json
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import unittest
+
+from test_agent_tools import AGENTS, APPROVE, AUTHOR, CHANGE, CR_MD, INTENT, REVIEWER, Base, run
+
+PANEL = AGENTS / "tools" / "pdd_panel.py"
+ROOT = AGENTS.parent
+
+
+class PanelTests(Base):
+    def status(self, *args):
+        r = run([sys.executable, str(PANEL), "status", "examples/demo", "--json", *args], self.root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)["crates"][0]
+
+    def test_stage_follows_the_workflow(self):
+        c = self.status()
+        self.assertEqual(c["stage"]["id"], "R1")
+        self.assertEqual(c["stage"]["who"], "person")
+        self.assertEqual([r["state"] for r in c["reviews"]], ["pending", "pending", "not started"])
+        self.assertEqual(c["requirements"], [{"id": "DEM-01", "title": "Double the input if it is at most 100, "
+                                              "otherwise reject it.", "evidence": "missing"}])
+        ids = [a["id"] for a in c["actions"]]
+        self.assertIn("approve:R1", ids)
+        approve = next(a for a in c["actions"] if a["id"] == "approve:R1")
+        self.assertEqual((approve["human_only"], approve["tui"]), (True, ["examples/demo", "R1"]))
+
+        (self.crate / "intent.md").write_text(INTENT + "\n## 4. Open questions\n\n1. How big?\n")
+        self.assertEqual(self.status()["stage"]["id"], "1")
+        (self.crate / "intent.md").write_text(INTENT)
+
+        self.assertEqual(self.approve("R1").returncode, 0)
+        c = self.status()
+        self.assertEqual(c["reviews"][0]["state"], "approved")
+        self.assertEqual(c["reviews"][0]["files"][0]["approver"], "Rae Reviewer")
+        self.assertEqual(c["stage"]["id"], "2a")
+        (self.crate / "spec-review.md").write_text("# review\n")
+        self.assertEqual(self.status()["stage"]["id"], "R2")
+
+        # An approved file that changes blocks the crate.
+        (self.crate / "intent.md").write_text(INTENT + "\nlate edit\n")
+        c = self.status()
+        self.assertEqual((c["stage"]["id"], c["stage"]["blocked"]), ("blocked", True))
+        self.assertTrue(any("changed since its R1 approval" in p for p in c["problems"]))
+
+    def test_change_requests_and_proposals(self):
+        self.approve("R1")
+        (self.crate / "change-requests").mkdir()
+        (self.crate / "change-requests" / "CR-001.md").write_text(CR_MD)
+        draft = self.root / "draft-intent.md"
+        draft.write_text(INTENT.replace("at most 100", "at most 200"))
+        r = run([sys.executable, str(CHANGE), "propose", "examples/demo", "CR-001", f"intent.md={draft}",
+                 "--author", AUTHOR], self.root, env={"CLAUDECODE": "1"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        c = self.status()
+        self.assertEqual(c["stage"]["id"], "decision")
+        cr = c["change_requests"][0]
+        self.assertEqual((cr["id"], cr["open"], cr["proposal"], cr["files"], cr["stale"]),
+                         ("CR-001", True, True, ["intent.md"], []))
+        ids = [a["id"] for a in c["actions"]]
+        self.assertIn("accept:CR-001", ids)
+        self.assertIn("reject:CR-001", ids)
+        shown = run([sys.executable, str(PANEL), "show", "examples/demo", "CR-001"], self.root).stdout
+        self.assertIn("raise the limit", shown)
+        self.assertIn("+Double the input if it is at most 200", shown)
+        # A proposal drafted against an older file cannot be accepted, only rejected.
+        (self.crate / "intent.md").write_text(INTENT + "\nother\n")
+        c = self.status()
+        self.assertEqual(c["change_requests"][0]["stale"], ["intent.md"])
+        ids = [a["id"] for a in c["actions"]]
+        self.assertNotIn("accept:CR-001", ids)
+        self.assertIn("reject:CR-001", ids)
+
+    def test_register_and_show(self):
+        (self.crate / "trusted.md").write_text(
+            "# Register\n\n### TCB-01\n- **What:** the shell.\n- **Covers requirement:** DEM-01\n"
+            "- **Sign-off:** _pending_\n\n### TCB-02\n- **What:** the verifier.\n- **Sign-off:** Pat, 2026-12-01\n")
+        c = self.status()
+        self.assertEqual([(e["id"], e["pending"]) for e in c["register"]], [("TCB-01", True), ("TCB-02", False)])
+        self.assertIn("signoff:TCB-01", [a["id"] for a in c["actions"]])
+        self.assertNotIn("signoff:TCB-02", [a["id"] for a in c["actions"]])
+        shown = run([sys.executable, str(PANEL), "show", "examples/demo", "TCB-01"], self.root).stdout
+        self.assertIn("the shell", shown)
+        self.assertNotIn("the verifier", shown)
+        self.assertIn("Double the input", run([sys.executable, str(PANEL), "show", "examples/demo", "DEM-01"],
+                                              self.root).stdout)
+
+    def test_run_keeps_results_out_of_the_crate_and_merges_them(self):
+        res_dir = self.crate / "pdd" / "results"
+        # A runner that stands in for pdd_gates.py would need the CLI; the spec and
+        # approvals gates are ours and need nothing else.
+        r = run([sys.executable, str(PANEL), "run", "examples/demo", "spec"], self.root)
+        self.assertIn('"gate": "spec"', r.stdout, r.stderr)
+        cache = json.loads((res_dir / "panel-gates.json").read_text())
+        self.assertEqual([g["gate"] for g in cache["gates"]], ["spec"])
+        run([sys.executable, str(PANEL), "run", "examples/demo", "approvals"], self.root)
+        cache = json.loads((res_dir / "panel-gates.json").read_text())
+        self.assertEqual([g["gate"] for g in cache["gates"]], ["spec", "approvals"])
+        self.assertIn("earlier", cache["gates"][0])
+        self.assertEqual(self.status()["gates"]["gates"][1]["gate"], "approvals")
+        bad = run([sys.executable, str(PANEL), "run", "examples/demo", "nonsense"], self.root)
+        self.assertEqual(bad.returncode, 1)
+
+    def test_statusline_reads_claude_codes_json(self):
+        info = json.dumps({"workspace": {"current_dir": str(self.crate)}})
+        r = run([sys.executable, str(PANEL), "statusline"], self.root, stdin=info)
+        self.assertTrue(r.stdout.startswith("open-pdd examples/demo: Waiting on review R1"), r.stdout)
+
+    def test_the_core_records_nothing(self):
+        before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if ".git" not in p.parts)
+        for args in (["status", "--json"], ["show", "examples/demo", "R1"], ["crates"]):
+            run([sys.executable, str(PANEL), *args], self.root)
+        after = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if ".git" not in p.parts)
+        self.assertEqual(before, after)
+        src = PANEL.read_text()
+        # Only read-only helpers of pdd_approve are used; nothing that records.
+        used = set(re.findall(r"approvals\.(\w+)", src))
+        self.assertFalse(used & {"cmd_tui", "cmd_approve", "save", "new_record", "sign", "tui_review",
+                                  "tui_signoff", "tui_change_request", "run_lock"}, used)
+        self.assertNotRegex(src, r"[\x27\"]code=")
+
+    def test_panel_via_is_recorded_only_for_the_known_panels(self):
+        prev = self.tui("R1", f"author={AUTHOR}", env={"PDD_APPROVE_VIA": "panel:claude-code"})
+        ok = self.tui("R1", f"author={AUTHOR}", f"code={self.code(prev)}", env={"PDD_APPROVE_VIA": "panel:claude-code"})
+        self.assertIn("RESULT: RECORDED", ok.stdout, ok.stdout)
+        rec = json.loads((self.crate / "approvals.json").read_text())["approvals"][0]
+        self.assertEqual(rec["via"], "panel:claude-code")
+        # Anything else falls back to the usual detection.
+        r = subprocess.run([sys.executable, "-c", "import os, pdd_approve; print(pdd_approve.via_label())"],
+                           cwd=AGENTS / "tools", capture_output=True, text=True,
+                           env={"PATH": "/usr/bin:/bin", "PDD_APPROVE_VIA": "tui:something-else"})
+        self.assertEqual(r.stdout.strip(), "shell")
+
+
+class PanelAdapterTests(Base):
+    def render(self, target):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import pdd_agents
+        return pdd_agents, pdd_agents.render(target)
+
+    def test_installer_renders_both_panels(self):
+        pdd_agents, files = self.render(ROOT)
+        for f in (".claude/skills/pdd-panel/.claude-plugin/plugin.json", ".claude/skills/pdd-panel/hooks/hooks.json",
+                  ".claude/skills/pdd-panel/hooks/register.tsx", ".claude/skills/pdd-panel/hooks/logic.ts",
+                  ".claude/skills/pdd-panel/types/index.d.ts", ".opencode/plugins/pdd-panel/tui.tsx",
+                  ".opencode/plugins/pdd-panel/logic.ts", ".opencode/tui.json"):
+            self.assertIn(f, files)
+        self.assertEqual(files[".claude/skills/pdd-panel/hooks/logic.ts"], files[".opencode/plugins/pdd-panel/logic.ts"])
+        self.assertIn("const TOOLS = 'agents/tools'", files[".claude/skills/pdd-panel/hooks/register.tsx"])
+        _, other = self.render(self.root)
+        self.assertIn("const TOOLS = 'pdd/agent/tools'", other[".claude/skills/pdd-panel/hooks/register.tsx"])
+        self.assertIn('const TOOLS = "pdd/agent/tools"', other[".opencode/plugins/pdd-panel/tui.tsx"])
+        # OpenCode 1.x: the panel joins any plugins already listed in tui.json.
+        tj = self.root / ".opencode" / "tui.json"
+        tj.parent.mkdir()
+        tj.write_text(json.dumps({"theme": "x", "plugin": ["./mine.tsx"]}))
+        merged = json.loads(pdd_agents.merge_tui_json(tj))
+        self.assertEqual((merged["theme"], merged["plugin"]), ("x", ["./mine.tsx", "./plugins/pdd-panel/tui.tsx"]))
+        tj.write_text(json.dumps(merged))
+        self.assertEqual(json.loads(pdd_agents.merge_tui_json(tj))["plugin"], merged["plugin"])
+
+    def test_installed_panels_are_protected_from_agent_edits(self):
+        pdd_agents, files = self.render(self.root)
+        cfg = json.loads(files["pdd-agent.json"])
+        (self.root / "pdd-agent.json").write_text(json.dumps(cfg))
+        for path in (".claude/skills/pdd-panel/hooks/register.tsx", ".opencode/plugins/pdd-panel/tui.tsx",
+                     ".opencode/plugins/pdd-panel/logic.ts", ".opencode/tui.json"):
+            r = self.guard("edit", {"filePath": str(self.root / path), "oldString": "a", "newString": "b"})
+            self.assertEqual(r.returncode, 2, f"{path}: {r.stdout} {r.stderr}")
+
+    def test_panels_offer_the_model_no_way_to_record(self):
+        mod = (AGENTS / "adapters" / "claude-code" / "pdd-panel" / "hooks" / "register.tsx").read_text()
+        # No tool, agent, skill or prompt the model could reach.
+        for call in ("$.tool.register", "$.agent", "$.prompt.submit", "$.command.run", "consent"):
+            self.assertNotIn(call, mod)
+        # The recording run uses the code its own preview printed, from a Button press.
+        self.assertIn("approveArgs(flow, record ? flow.code", mod)
+        self.assertRegex(mod, r"key=\"record\"[^\n]*onPress=\{\(\) => approveStep\(\$, true\)\}")
+        oc = (AGENTS / "adapters" / "opencode" / "pdd-panel" / "tui.tsx").read_text()
+        # OpenCode records only after the person types the preview's code.
+        self.assertIn('if (typed === undefined || typed.trim() !== code) return', oc)
+        self.assertEqual(oc.count('["tui", ...approveArgs(flow, code)]'), 1)
+        # No server-side plugin part (tools the model could call), only the TUI.
+        self.assertNotIn("tool:", oc)
+        self.assertNotIn("server", re.sub(r"//.*", "", oc).split("export default")[1])
+
+    def test_shared_logic(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        script = """
+          const m = await import(process.argv[1]);
+          const flow = { tui: ['c', 'R1'], author: ' A <a@x> ', approver: '', note: 'n', sign: '' };
+          const out = {
+            preview: m.approveArgs(flow),
+            record: m.approveArgs(flow, 'abc1234567'),
+            code: m.previewCode('x\\nrun the same command again with code=abc1234567\\n\\nRESULT: NOTHING RECORDED (preview)\\n'),
+            refused: m.previewCode('Refused: no.\\n\\nRESULT: NOTHING RECORDED\\n'),
+            result: m.resultOf('...\\nRESULT: RECORDED\\n'),
+            fence: m.fenced('a ``` b'),
+          };
+          console.log(JSON.stringify(out));
+        """
+        logic = AGENTS / "adapters" / "panel-logic.ts"
+        r = subprocess.run([node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script,
+                            str(logic)], capture_output=True, text=True)
+        if r.returncode != 0 and "strip-types" in r.stderr:
+            self.skipTest("this node cannot strip TypeScript types")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["preview"], ["c", "R1", "author=A <a@x>", "note=n"])
+        self.assertEqual(out["record"], ["c", "R1", "author=A <a@x>", "note=n", "code=abc1234567"])
+        self.assertEqual((out["code"], out["refused"], out["result"]), ("abc1234567", None, "RECORDED"))
+        self.assertTrue(out["fence"].startswith("````\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

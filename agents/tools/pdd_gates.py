@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the open-pdd gates for one crate and print what each one said.
 
-Usage: pdd_gates.py <crate> [gate ...] [--all]
+Usage: pdd_gates.py <crate> [gate ...] [--all] [--json]
 
 Gates, in order:
   spec          pdd_spec.py check             spec well formed before R2: English and IDs,
@@ -24,7 +24,15 @@ when the CLI's interface grows.
 The CLI is found as `open-pdd` on PATH, then target/release or target/debug
 in the workspace, then built with `cargo build -q -p open-pdd` if this is the
 open-pdd repository. Set OPEN_PDD to override.
+
+With --json, prints one JSON object instead of text: {"crate", "status"
+("pass" or "fail"), "gates": [{"gate", "status" ("passed", "FAILED" or
+"skipped"), "why", "summary", "findings", "output"}]}, where summary and
+findings come from the CLI's own JSON report (docs/cli.md section 5) and
+output is what the tool printed. The panels (pdd_panel.py) use it.
 """
+
+import json
 
 import os
 import pathlib
@@ -154,6 +162,31 @@ def run(cmd: list[str], cwd: pathlib.Path) -> tuple[int, str]:
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
+def cli_report(out: str) -> dict | None:
+    """The CLI's JSON report (docs/cli.md section 5) from what `check --json` printed, if it is one."""
+    start = out.find("{")
+    if start < 0:
+        return None
+    try:
+        report = json.loads(out[start:])
+    except ValueError:
+        return None
+    return report if isinstance(report, dict) and "gates" in report else None
+
+
+def gate_output(crate: pathlib.Path, gate: str) -> str:
+    """The raw tool output the CLI keeps in the results directory for verify and test."""
+    try:
+        cfg = tomllib.loads((crate / "open-pdd.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cfg = {}
+    p = crate / cfg.get("results", {}).get("dir", "pdd/results") / f"{gate}-output.txt"
+    try:
+        return p.read_text(encoding="utf-8", errors="replace")[-20000:]
+    except OSError:
+        return ""
+
+
 def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     flags = {a for a in sys.argv[1:] if a.startswith("--")}
@@ -166,11 +199,25 @@ def main() -> int:
     wanted = args[1:] or ORDER
     explicit = bool(args[1:]) or "--all" in flags
     py = sys.executable
+    as_json = "--json" in flags
     results = []
+    details: dict[str, dict] = {}
     cli = None
 
     def skip(gate, why):
         results.append((gate, "skipped", why))
+
+    def show(gate: str, title: str, out: str) -> None:
+        """Print a gate's output, or keep it for the JSON report."""
+        if as_json:
+            report = cli_report(out) if gate in CLI else None
+            g = next(iter((report or {}).get("gates", [])), {})
+            details[gate] = {"summary": g.get("summary", ""), "findings": g.get("findings", []),
+                             "output": out if report is None else ""}
+            if report is not None and gate in ("verify", "test"):
+                details[gate]["output"] = gate_output(crate, gate)
+        else:
+            print(f"===== {title} =====\n{out}\n")
 
     have = stage_files(crate)
 
@@ -223,7 +270,7 @@ def main() -> int:
                 code, out = run(cmd, cwd)
                 if gate == "verify" and code == 0 and not re.search(r"\b0 errors\b", out):
                     code = 1
-                print(f"===== {gate} (direct, before stage 4) =====\n{out}\n")
+                show(gate, f"{gate} (direct, before stage 4)", out)
                 results.append((gate, "passed" if code == 0 else "FAILED", f"exit {code}"))
                 continue
             if cli is None:
@@ -231,11 +278,17 @@ def main() -> int:
             if cli is None:
                 skip(gate, "open-pdd CLI not found (docs/cli.md section 1)")
                 continue
-            cmd = cli + ["--config", rel, "check", "--gate", gate]
+            cmd = cli + ["--config", rel, "check", "--gate", gate] + (["--json"] if as_json else [])
         code, out = run(cmd, root)
-        print(f"===== {gate} =====\n{out}\n")
+        show(gate, gate, out)
         results.append((gate, "passed" if code == 0 else "FAILED", f"exit {code}"))
 
+    failed = any(state == "FAILED" for _, state, _ in results)
+    if as_json:
+        print(json.dumps({"crate": rel, "status": "fail" if failed else "pass",
+                          "gates": [{"gate": g, "status": st, "why": why, **details.get(g, {})}
+                                    for g, st, why in results]}, indent=2))
+        return 1 if failed else 0
     print("===== summary =====")
     for gate, state, why in results:
         print(f"{gate:13} {state:8} {why}")

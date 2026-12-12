@@ -34,4 +34,4 @@ Arguments: `$ARGUMENTS` (the crate directory; if empty, list crates that have an
 | any approved file changed since approval | blocked | change request, re-review |
 | open change requests | blocked on decision | a person decides |
 
-3. Report the stage, the next step, any open change requests, and any approved file that has changed since approval. Keep it short.
+3. Report the stage, the next step, any open change requests, and any approved file that has changed since approval. Keep it short. `python3 {{TOOLS}}/pdd_panel.py status <crate>` prints the same picture (the panels in the TUI use it), which you may use to check your reading of the table.
