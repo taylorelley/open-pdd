@@ -10,7 +10,7 @@ import unittest
 REPO = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "setup-verus.sh"
 # What the script needs besides the tools it checks for.
-BASE_TOOLS = ("bash", "uname", "dirname", "cat", "df", "awk", "grep", "mkdir", "env")
+BASE_TOOLS = ("bash", "uname", "dirname", "cat", "df", "awk", "grep", "mkdir", "mktemp", "env")
 
 
 @unittest.skipUnless(os.uname().sysname == "Linux" and os.uname().machine == "x86_64",
@@ -53,9 +53,18 @@ class SetupVerusPreflight(unittest.TestCase):
         self.fake("rustup", "curl", "unzip", "sha256sum")
         out = self.run_script(SETUP_VERUS_MIN_FREE_MB=str(10 ** 12))
         self.assertEqual(out.returncode, 1, out.stderr)
-        self.assertIn("MB free for Verus", out.stderr)
-        self.assertIn("MB free for the Rust toolchain", out.stderr)
+        self.assertIn("for Verus and the Rust toolchain", out.stderr)
         self.assertNotIn("downloading", out.stdout)
+        self.assertFalse(self.install.exists())
+
+    def test_needs_on_one_filesystem_add_up(self):
+        # Each need alone fits in the free space; together they do not.
+        self.fake("rustup", "curl", "unzip", "sha256sum")
+        free = int(subprocess.run(["df", "-Pm", str(self.tmp)], capture_output=True, text=True,
+                                  check=True).stdout.splitlines()[1].split()[3])
+        out = self.run_script(SETUP_VERUS_MIN_FREE_MB=str(free * 6 // 10))
+        self.assertEqual(out.returncode, 1, out.stderr)
+        self.assertIn(f"about {2 * (free * 6 // 10)} MB is needed there", out.stderr)
         self.assertFalse(self.install.exists())
 
 
