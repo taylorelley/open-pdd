@@ -745,6 +745,19 @@ class TuiTests(Base):
         r = self.tui("CR-001", "accept")
         self.assertIn("keeps its sign-off", r.stdout)
 
+    def test_proposal_may_not_rename_a_signed_entry_and_keep_its_sign_off(self):
+        signed = TRUSTED.replace("- **Sign-off:** _pending_", "- **Sign-off:** Rae Reviewer, 2026-12-12", 1)
+        (self.crate / "trusted.md").write_text(signed)
+        (self.crate / "change-requests").mkdir()
+        (self.crate / "change-requests" / "CR-001.md").write_text(CR_MD)
+        draft = self.root / "trusted-draft.md"
+        draft.write_text(signed.replace("### TCB-01", "### TCB-03").replace("`src/shell.rs`.", "`src/shell.rs` and more."))
+        r = run([sys.executable, str(CHANGE), "propose", "examples/demo", "CR-001", f"trusted.md={draft}",
+                 "--author", AUTHOR], self.root, env={"CLAUDECODE": "1"})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("TCB-03", r.stderr)
+        self.assertIn("keeps its sign-off", r.stderr)
+
     def test_sign_off_refused_once_register_is_locked(self):
         (self.crate / "trusted.md").write_text(TRUSTED)
         self.approve("R1"), self.approve("R2"), self.approve("R3")
@@ -1020,6 +1033,23 @@ class LedgerTests(unittest.TestCase):
                 d["approvals"].append({"review": "R1"})
         self.assertEqual((self.crate / "intent.md").read_text(), "old\n")
         self.assertFalse((self.crate / "change-requests-note.md").exists())
+        self.assertEqual(json.loads((self.crate / "approvals.json").read_text()), {"approvals": []})
+
+    def test_a_rollback_that_also_fails_names_the_files_left_changed(self):
+        real = self.A.write_safely
+        calls = []
+
+        def failing(path, text):
+            calls.append(pathlib.Path(path).name)
+            if len(calls) > 1:  # the disk stays full: every write after the first fails
+                raise OSError("disk full")
+            real(path, text)
+        self.A.write_safely = failing
+        with self.assertRaises(OSError) as cm:
+            with self.A.ledger(self.crate, {"intent.md": "new\n"}) as d:
+                d["approvals"].append({"review": "R1"})
+        self.assertIn("could not be put back", str(cm.exception))
+        self.assertIn("intent.md", str(cm.exception))
         self.assertEqual(json.loads((self.crate / "approvals.json").read_text()), {"approvals": []})
 
     def test_check_runs_under_the_lock_and_refusal_writes_nothing(self):

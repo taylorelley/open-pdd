@@ -731,11 +731,16 @@ def fill_signoff(text: str, entry: str, value: str) -> str:
 
 
 def signed_entries_changed(old: str, new: str) -> list[str]:
-    """Register entries whose text changes while their sign-off stays filled in."""
+    """Register entries that carry a filled-in sign-off which was not given for
+    them as they now stand: the entry's text changed, or it was renamed or
+    added with a sign-off copied from elsewhere."""
     out = []
     for entry in sorted(set(re.findall(r"^#+\s*(TCB-\d+)\b", new, re.M))):
         a, b = entry_body(old, entry), entry_body(new, entry)
-        if a and b and b[1].replace("_pending_", "").strip() and entry_hash(a[0]) != entry_hash(b[0]):
+        # A filled-in sign-off belongs to the entry it was given for: it stays
+        # only on that entry, under the same heading, with the same text.
+        if b and b[1].replace("_pending_", "").strip() and (
+                a is None or entry_hash(a[0]) != entry_hash(b[0]) or a[1] != b[1]):
             out.append(entry)
     return out
 
@@ -1125,16 +1130,23 @@ def apply_files(crate: pathlib.Path, writes: dict[str, str]) -> None:
             backups[p] = p.read_text() if p.is_file() else None
             p.parent.mkdir(parents=True, exist_ok=True)
             write_safely(p, content)
-    except BaseException:
+    except BaseException as exc:
+        stuck = []
         for p, old in backups.items():
             try:
                 if old is None:
                     if p.is_file():
                         p.unlink()
-                else:
+                elif not p.is_file() or p.read_text() != old:
                     write_safely(p, old)
             except OSError:
-                pass
+                stuck.append(str(p))
+        if stuck:
+            # Say plainly which files could not be put back, so the person can
+            # restore them (for example with git) before anything relies on them.
+            raise OSError(f"writing failed ({exc}) and these files could not be put back: {', '.join(stuck)}. "
+                          "Restore them (for example with git checkout) before going on; nothing was "
+                          "recorded in approvals.json.") from exc
         raise
 
 
