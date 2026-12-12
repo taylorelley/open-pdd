@@ -84,6 +84,20 @@ pub fn run(p: &Project) -> GateResult {
         *counts
             .entry(LABELS.iter().find(|l| **l == label).unwrap())
             .or_default() += 1;
+        if let Some(level) = cfg.level() {
+            if !level.labels.is_empty() && !level.labels.iter().any(|l| l == label) {
+                f.error(
+                    loc.clone(),
+                    format!(
+                        "{}: profile {} at {} allows only {} evidence, not {label}",
+                        r.id,
+                        cfg.profile().id(),
+                        level.id,
+                        level.labels.join(", ")
+                    ),
+                );
+            }
+        }
         match label {
             "proved" if !verified_cites.contains(&r.id) && !bound.contains(r.id.as_str()) => {
                 f.error(loc, format!("{} is labelled proved but no verified file cites [{}] and no contract is bound to it", r.id, r.id))

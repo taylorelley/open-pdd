@@ -35,6 +35,7 @@ files = [
     "mutants.json",
     "verify.sh",
     "tests/harness.c",
+    "tests/coverage.sh",
 ]
 
 [results]
@@ -51,6 +52,22 @@ command = ["bash", "tests/run.sh"]
 
 [mutate]
 file = "mutants.json"
+
+# Mutation testing of the code under test: each planted mutant in
+# mutants.json whose requirement is labelled tested (RB-002, RB-003) is run
+# against the [test] command, and the tests must catch it.
+[mutate.tested]
+tool = "planted"
+min_caught = 1.0
+
+# Structural coverage of the code under test (the `coverage` gate), measured
+# with clang's source-based coverage by tests/coverage.sh. These are a
+# programme floor; a standards profile level can raise them, never lower
+# them. src/rb.h is a spec file and is not measured.
+[coverage]
+command = ["bash", "tests/coverage.sh"]
+min_line = 90.0
+min_branch = 90.0
 
 # Contract bindings: the ACSL clauses above each public definition in
 # src/rb.c, exactly as written (compared after whitespace normalisation).

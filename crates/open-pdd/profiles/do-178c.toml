@@ -1,0 +1,164 @@
+# Standards profile: DO-178C (airborne software). See docs/profiles.md.
+#
+# Licensing: this file holds objective identifiers, open-pdd's own one-line
+# summaries and the rules open-pdd applies. It does not reproduce the
+# standard. Every statement about what DO-178C requires is our reading,
+# marked [verify] until a competent person checks it against the purchased
+# text. Objective numbers follow DO-178C's Annex A tables [verify]. Formal
+# methods credit (DO-333) and object-oriented technology (DO-332) are
+# supplements: the profile names them, it does not yet model their extra
+# objectives.
+
+[profile]
+id = "do-178c"
+version = 1
+title = "DO-178C (airborne software), with the DO-332 and DO-333 supplements named"
+summary = "Requires assurance_level DAL-A to DAL-E. DAL-A to DAL-C also require register.require_signoff = true and set a structural coverage floor. Signed approvals are required. Statements about the standard are marked [verify]."
+standard = "RTCA DO-178C, Software Considerations in Airborne Systems and Equipment Certification (supplements DO-332, DO-333)"
+edition = "2011"
+status = "draft: our reading, not yet checked against the purchased text [verify]"
+level_name = "software level"
+level_required = true
+signed_approvals = true
+tool_qualification = "do-330"
+links = ["https://www.rtca.org/"]
+
+# Levels, most stringent first. Coverage criteria per level are our reading
+# of DO-178C Table A-7 [verify].
+
+[[level]]
+id = "DAL-A"
+summary = "Failure condition catastrophic [verify]"
+require_signoff = true
+coverage = "mcdc"
+independent_reviews = ["R1", "R2", "R3"]
+
+[[level]]
+id = "DAL-B"
+summary = "Failure condition hazardous [verify]"
+require_signoff = true
+coverage = "decision"
+independent_reviews = ["R1", "R2", "R3"]
+
+[[level]]
+id = "DAL-C"
+summary = "Failure condition major [verify]"
+require_signoff = true
+coverage = "statement"
+independent_reviews = ["R2", "R3"]
+
+[[level]]
+id = "DAL-D"
+summary = "Failure condition minor [verify]"
+coverage = "none"
+
+[[level]]
+id = "DAL-E"
+summary = "No safety effect; no objectives apply [verify]"
+coverage = "none"
+
+# Objectives open-pdd's gates or work products address, and nearby ones it
+# does not, so the receipt shows what is left to the applicant's process.
+
+[[objective]]
+id = "A-2.1"
+summary = "High-level requirements are developed"
+levels = ["DAL-A", "DAL-B", "DAL-C", "DAL-D"]
+work_products = ["requirements"]
+
+[[objective]]
+id = "A-2.2"
+summary = "Derived high-level requirements are defined and passed to the safety assessment"
+levels = ["DAL-A", "DAL-B", "DAL-C", "DAL-D"]
+outside = "derived requirements are marked in intent.md (Derived: yes); passing them to the safety assessment is the applicant's process"
+
+[[objective]]
+id = "A-2.4"
+summary = "Low-level requirements are developed"
+levels = ["DAL-A", "DAL-B", "DAL-C"]
+work_products = ["spec"]
+
+[[objective]]
+id = "A-3.1"
+summary = "High-level requirements comply with system requirements"
+levels = ["DAL-A", "DAL-B", "DAL-C", "DAL-D"]
+outside = "review R1 by a named person (pdd_approve.py verify)"
+
+[[objective]]
+id = "A-4.1"
+summary = "Low-level requirements comply with high-level requirements"
+levels = ["DAL-A", "DAL-B", "DAL-C"]
+outside = "review R2 by a named person, with the back-translation in spec-review.md"
+
+[[objective]]
+id = "A-5.1"
+summary = "Source code complies with low-level requirements"
+levels = ["DAL-A", "DAL-B", "DAL-C"]
+gates = ["contract", "verify"]
+
+[[objective]]
+id = "A-5.5"
+summary = "Source code is traceable to low-level requirements"
+levels = ["DAL-A", "DAL-B", "DAL-C"]
+gates = ["trace"]
+
+[[objective]]
+id = "A-6.1"
+summary = "Executable object code complies with high-level requirements"
+levels = ["DAL-A", "DAL-B", "DAL-C", "DAL-D"]
+gates = ["test"]
+
+[[objective]]
+id = "A-6.3"
+summary = "Executable object code complies with low-level requirements"
+levels = ["DAL-A", "DAL-B", "DAL-C"]
+gates = ["test", "verify"]
+
+[[objective]]
+id = "A-7.3"
+summary = "Test coverage of high-level requirements is achieved"
+levels = ["DAL-A", "DAL-B", "DAL-C", "DAL-D"]
+gates = ["trace"]
+
+[[objective]]
+id = "A-7.4"
+summary = "Test coverage of low-level requirements is achieved"
+levels = ["DAL-A", "DAL-B", "DAL-C"]
+gates = ["trace"]
+
+[[objective]]
+id = "A-7.5"
+summary = "Structural coverage (modified condition/decision) is achieved"
+levels = ["DAL-A"]
+gates = ["coverage"]
+
+[[objective]]
+id = "A-7.6"
+summary = "Structural coverage (decision) is achieved"
+levels = ["DAL-A", "DAL-B"]
+gates = ["coverage"]
+
+[[objective]]
+id = "A-7.7"
+summary = "Structural coverage (statement) is achieved"
+levels = ["DAL-A", "DAL-B", "DAL-C"]
+gates = ["coverage"]
+
+[[objective]]
+id = "A-7.8"
+summary = "Structural coverage (data coupling and control coupling) is achieved"
+levels = ["DAL-A", "DAL-B", "DAL-C"]
+outside = "not measured by open-pdd; the applicant's analysis"
+
+[[objective]]
+id = "A-8.1"
+summary = "Configuration items are identified"
+levels = ["DAL-A", "DAL-B", "DAL-C", "DAL-D"]
+gates = ["spec-lock"]
+work_products = ["lock"]
+
+[[objective]]
+id = "A-9.1"
+summary = "Assurance is obtained that plans and standards are followed"
+levels = ["DAL-A", "DAL-B", "DAL-C", "DAL-D"]
+outside = "software quality assurance is the applicant's process"

@@ -41,9 +41,9 @@ open-pdd check [--gate <name>]... [--all] [--baseline <git-ref>] [--json]
 
 | Option | Meaning |
 |---|---|
-| (none) | Run the static gates: `spec-lock`, `trace`, `escape-hatch`, `contract`. These need no Verus and take well under a second. |
+| (none) | Run the static gates: `spec-lock`, `trace`, `escape-hatch`, `contract`, `evidence`. These need no Verus and take well under a second. |
 | `--gate <name>` | Run only the named gate. Repeat to run several. |
-| `--all` | Run every gate: the static gates, then `verify`, `test` and `mutate`. |
+| `--all` | Run every gate: the static gates, then `verify`, `test`, `coverage`, `mutate` and `mutate-tested`. |
 | `--baseline <git-ref>` | Also fail `spec-lock` if the lock file differs from the one at `<git-ref>` (for example the pull request's base branch), or was moved from the path the baseline's own configuration names. Use in CI to flag any change to approved files. |
 | `--json` | Print one JSON report on stdout instead of text (format in section 5). |
 
@@ -55,9 +55,12 @@ Gates:
 | `trace` | Every requirement in the intent file has an evidence label (`proved`, `tested` or `assumed`) and that evidence exists: *proved* is cited in a verified file, *tested* is cited by a test, *assumed* is covered by a register entry. No code, test or register entry cites an unknown requirement. Every contract binding names a real requirement. | No |
 | `escape-hatch` | Every Verus escape hatch (`assume`, `admit`, `external_body`, `external_fn_specification`, `assume_specification`, `#[verifier::external]`, `#[verifier::truncate]`, `unsafe`, and others) in a file containing `verus!` carries a `TRUSTED: <ID>` tag naming a register entry. Every source file outside `verus!` is named in the register. Optionally, every register entry is signed off. | No |
 | `contract` | Every `pub fn` (exec) in the core files has a contract binding in the config, and its `requires` and `ensures` clauses are exactly the bound clauses, no more and no fewer. Each bound clause must call a `spec fn` defined in a locked spec file. | No |
+| `evidence` | Every external evidence record cited in `[[evidence]]` exists inside the workspace, still has the cited SHA-256, and is cited for a requirement the intent defines. open-pdd does not read the record. See [evidence.md](evidence.md). | No |
 | `verify` | Runs the configured Verus command. Passes if it exits 0 and reports `0 errors`. Keeps Verus's output in the results directory. | Yes |
 | `test` | Runs the configured test command (default `cargo test -p <package>`). Passes if it exits 0. Records the pass count. | No (stable Rust) |
+| `coverage` | Runs the coverage command, reads its LLVM coverage JSON export, and checks line, region, branch and MC/DC figures for the files in scope against the thresholds: `[coverage]` values, raised to the profile level's floor. Every exclusion must name a register entry. Not configured: passes with a warning, unless the profile level sets a coverage criterion. | No (cargo-llvm-cov or clang) |
 | `mutate` | Applies each planted bug from the mutants file to a copy of the workspace and runs Verus. Every mutant must be rejected by a verification error. A mutant that verifies means the spec is too weak to notice it. The unmutated baseline must verify first. Also warns about proved requirements with no mutant. | Yes |
+| `mutate-tested` | Mutation testing of code whose requirements are labelled **tested**: cargo-mutants (Rust), or the planted mutants for tested requirements run against the `[test] command` (any language). Fails if the share caught is below `[mutate.tested] min_caught` (or the profile level's floor). Lists surviving mutants. Not configured: passes, warning if any requirement is labelled tested. | No |
 
 The table describes the Verus backend, which is the default. Under Kani and the C backends the same gates run with backend-specific rules (section 3): "Needs Verus" then means the project's prover.
 
@@ -73,7 +76,24 @@ open-pdd profiles
 
 `init` starts a project: it writes `open-pdd.toml` (and `intent.md` and `trusted.md` if they do not exist) in the `--config` directory, default `.`. It refuses to overwrite an existing `open-pdd.toml`. It sets `[project] workspace` to the path from the crate to the nearest directory at or above it whose `Cargo.toml` has a `[workspace]` table (`"../.."` for a crate in `crates/<name>`), or `"."` if there is none. The standards profile is chosen here, at project start, and always written into the file, so a project never follows a standard by accident. Without `--profile` it writes `profile = "generic"` and says so. `--prover` is `verus` (default), `kani`, `frama-c` or `cbmc`; the language follows from it. Agent commands that start a project do the same: for a new crate, `/pdd-intent` asks the person which profile applies and calls `init`.
 
-`profiles` lists the profiles this version implements. See section 3 for what each one does.
+`profiles` lists the profiles this version implements, with each one's source standard and edition, the profile data's version and verification status, its levels and the coverage criterion per level. See section 3 and [profiles.md](profiles.md).
+
+### `open-pdd cite`
+
+```
+open-pdd [--config <path>] cite --req <ID> --kind <diff-run|analysis-run|proof-import>
+                                --id <record id> --path <record file> --producer <tool>
+```
+
+Prints an `[[evidence]]` entry for a run record, with the record's SHA-256 computed, ready to review and add to `open-pdd.toml`. It never writes the configuration (a locked file). See [evidence.md](evidence.md).
+
+### `open-pdd qualify`
+
+```
+open-pdd qualify [--out <report.md>] [--json <report.json>]
+```
+
+Runs the known-answer suite compiled into this build (`crates/open-pdd/qualification/known-answers.toml`): each case builds a small synthetic crate in a temporary directory, runs one gate, and compares the result with the known answer. Prints (or writes) a report with the executable's and suite's SHA-256 and one row per case, naming the tool operational requirement it shows. Exit 0 only if every case gives its known answer. Draft tool qualification data: see [qualification/](qualification/README.md).
 
 ### `open-pdd lock`
 
@@ -97,7 +117,7 @@ open-pdd receipt [--check] [--with-results] [--out <path>] [--json <path>]
 | `--out <path>` | Write to this path instead of the configured one. |
 | `--json <path>` | Also write the receipt as JSON. |
 
-The receipt lists every requirement with its evidence label and where the evidence is (bound functions, verified files, tests, register entries), then every register entry with its covering evidence and sign-off status. It contains no timestamps, so the same inputs always give the same receipt.
+The receipt lists every requirement with its evidence label and where the evidence is (bound functions, verified files, tests, cited external evidence, register entries), then every register entry with its covering evidence and sign-off status, any cited external evidence and coverage exclusions, and, for a profile with objectives, a per-objective matrix: met by which gate or work product, open (with the reason), or not applicable at the project's level. Without `--with-results` an objective shown by gates reads "by gates"; the CI receipt says whether they passed. With `--with-results` it also lists the coverage tool version and tested-code mutants that survived. It contains no timestamps, so the same inputs always give the same receipt.
 
 ### Exit codes
 
@@ -180,20 +200,72 @@ A profile names the compliance standard a project is developed against.
 It is chosen once, at project start (`open-pdd init --profile`), and is
 part of the locked configuration, so changing it later is a locked-file
 change that needs review. The gates are the same under every profile; a
-profile adds configuration rules and is named in the receipt.
+profile adds configuration rules, raises floors, and is named in the
+receipt with its objective matrix. It can only make rules stricter: it
+cannot switch a gate off.
+
+Profiles are data files compiled into open-pdd
+(`crates/open-pdd/profiles/<id>.toml`); [profiles.md](profiles.md) gives
+the schema, how to add one, and the prioritised list of standards still to
+add. `open-pdd profiles` lists them.
 
 | Profile | Use | Rules |
 |---|---|---|
 | `generic` (default) | Any project with no domain standard. | None beyond the gates. `assurance_level`, if set, is informative. |
-| `do-278a` | CNS/ATM ground software developed under DO-278A. | `assurance_level` must be `AL1` to `AL6`. At `AL1` to `AL3`, `[register] require_signoff` must be `true`. |
+| `do-278a` | CNS/ATM ground software under DO-278A. | `assurance_level` must be `AL1` to `AL6`. At `AL1` to `AL3`, `[register] require_signoff` must be `true`, and the `coverage` gate needs MC/DC (AL1), decision (AL2) or statement (AL3) coverage. Signed approvals. |
+| `ed-109a` | The EUROCAE twin of DO-278A. | As `do-278a` **[verify]**. |
+| `ed-153` | ANS software safety assurance (SWAL 1 to 4). | `assurance_level` must be `SWAL1` to `SWAL4`. At SWAL1 and SWAL2, `require_signoff = true`. No coverage criterion set: choose one from the safety assessment. Signed approvals. |
+| `do-178c` | Airborne software (DAL A to E), DO-332 and DO-333 named. | `assurance_level` must be `DAL-A` to `DAL-E`. At DAL-A to DAL-C, `require_signoff = true` and MC/DC (A), decision (B) or statement (C) coverage. Signed approvals. |
+
+A level's coverage criterion means the `coverage` gate must measure that
+metric and, unless the profile sets its own floor, reach 100% of it: each
+gap is either covered or excluded with a register entry that says why. A
+`[coverage]` threshold above the profile floor wins. Every statement about
+what a standard requires is our reading, marked **[verify]** in the
+profile data, and needs checking against the purchased text by someone
+competent in software assurance.
 
 If `profile` is not set, the generic profile applies, the `trace` gate
 warns that no profile was chosen, and the receipt says the default was
-used. The DO-278A rules follow docs/architecture.md, whose statements
-about the standard are marked **[verify]** and need checking by someone
-competent in software assurance. More profiles (for example for
-automotive or airborne software) can be added in `config::PROFILES`, with
-their rules in `Config::validate` and a row here.
+used.
+
+### Coverage, tested-code mutation and external evidence
+
+```toml
+[coverage]
+# Writes an LLVM coverage JSON export to `report`. Runs in the workspace
+# root with OPEN_PDD_COVERAGE_REPORT set to the report's absolute path.
+# Default (Rust): cargo llvm-cov -p <package> --no-default-ignore-filename-regex
+#                 --json --summary-only --output-path <report> [--branch]
+command = ["bash", "tests/coverage.sh"]   # required for C
+report = "pdd/results/coverage-llvm.json" # default
+branch = false        # Rust default command: add --branch (nightly only)
+min_line = 90.0       # percentages; each optional
+min_region = 90.0
+min_branch = 90.0
+min_mcdc = 90.0
+paths = ["src"]       # measured files or directories; default [sources] src
+exclude = [{ path = "src/shell.rs", entry = "TCB-01" }]  # entry: a register id
+
+[mutate.tested]
+tool = "cargo-mutants"   # or "planted"
+files = ["src/ring.rs"]  # cargo-mutants: files to mutate; default [sources] core
+command = []             # cargo-mutants: override the command
+min_caught = 0.9         # share of viable mutants the tests must catch
+
+[[evidence]]             # one per cited record; see evidence.md
+req = "RB-002"
+kind = "diff-run"        # diff-run | analysis-run | proof-import
+id = "DIFF-0001"
+path = "evidence/DIFF-0001.json"
+sha256 = "<64 lowercase hex digits>"
+producer = "example-diff-tool"
+```
+
+- Spec files are never measured. Files outside the crate directory (dependencies, the standard library) are ignored.
+- LLVM counts MC/DC only for decisions with two or more conditions. A report with none cannot show whether the build was instrumented for it (`clang -fcoverage-mcdc`), so the gate warns and a person checks the build. Rust: branch coverage needs nightly (`cargo llvm-cov --branch`); rustc's MC/DC instrumentation status should be checked before relying on it **[verify]**.
+- cargo-mutants: a timeout counts as caught and is reported separately; unviable mutants (that do not build) are left out of the share.
+- `planted` uses the implementation mutants in the mutants file whose requirement is labelled tested, so the same planted bugs that the prover must reject are also checked against the tests.
 
 ### Kani backend
 
@@ -283,7 +355,7 @@ Rules:
 
 - `[verify] command`, `[test] command` and `[mutate] command` run with the workspace root as working directory. `[test] command` defaults to `cargo test -p <package>`; `[verify] command` defaults to `cargo verus verify -p <package>`.
 - In a `[[contract]]` entry, `requires` and `ensures` list the exact clause text (whitespace is ignored when comparing). Fixing the arguments, not only the predicate name, stops a clause being bound to the right predicate with the wrong inputs. Every clause must call a `spec fn` defined in a `spec` file.
-- `require_signoff = true` is what the `do-278a` profile requires at AL1 to AL3. The example sets no profile (so the generic default applies, with a warning) and is illustrative, so it leaves sign-offs pending and gets a warning.
+- `require_signoff = true` is what the `do-278a` profile requires at AL1 to AL3 (other profiles: [profiles.md](profiles.md)). The example sets no profile (so the generic default applies, with a warning) and is illustrative, so it leaves sign-offs pending and gets a warning.
 
 ## 4. What the crate's files must contain
 
@@ -350,7 +422,10 @@ Any other text in the entry is for people.
 ```
 
 - `status` is `pass` or `fail`, for the whole run and for each gate. Warnings do not fail a gate.
-- A gate may add a `data` object with counts (for example `verify` gives `results`, `verus_version`; `test` gives `passed`, `failed`; `mutate` gives `mutants`). Treat its fields as informative; they may grow.
+- A gate may add a `data` object with counts (for example `verify` gives `results`, `verus_version`; `test` gives `passed`, `failed`; `mutate` gives `mutants`). Treat its fields as informative; they may grow. These are stable for this version:
+  - `coverage`: `command`, `tool` (`export_version`, `cargo_llvm_cov`), `criterion` (the profile level's, or null), `totals` (`lines`, `regions`, `branches`, `mcdc`, each `count` and `covered`), `thresholds` (each `metric`, `min`, `source`, `measured` in percent or null when not measured, `covered`, `count`, `ok`), `files` (the measured files with their counts) and `excluded` (`file`, `entry`). `coverage-output.txt` keeps the command's output.
+  - `mutate-tested`: `tool`, `command`, `caught`, `missed`, `timeout`, `unviable`, `min_caught`, `min_source` and `survived` (one line per surviving mutant). The `planted` tool also writes `mutate-tested-mutants.json`.
+  - `evidence`: `cited`, one entry per citation with `req`, `kind`, `id`, `path`, `producer`, `sha256` and `status` (`ok`, `missing`, `outside`, `unreadable` or `changed`).
 - `severity` is `error` or `warning`. `location` is a path relative to the config directory, optionally with `:line`, or empty.
 - Each gate also writes its own object, in the same shape, to `<results dir>/<gate>.json`. `verify` also writes `verify-output.txt`, `test` writes `test-output.txt` and `mutate` lists one entry per mutant (`id`, `req`, `what`, `status`: `caught`, `survived`, `invalid` or, for spec mutants, `missed`) under `data.mutants` in `mutate.json`, and as a plain array in `mutate-mutants.json`. For an implementation mutant that Verus rejected, the entry also has `failed_in` (the functions of the core file its errors fall in), `errors` (each Verus error message with its function) and `contract_failure`: true only if Verus reported `postcondition not satisfied` inside a function bound by a `[[contract]]`. When it is false the mutant still counts as caught, but the gate warns: a private loop invariant, assertion or helper contract rejected it, which does not show that the public specification notices the bug, so a person must review the saved output (`mutate-<id>-output.txt`, kept for every rejected mutant). `mutate-mutants.json` is reset to `[]` at the start of every run, so if the gate stops early (for example on an invalid mutants file, when `mutate.json` has no `data` field) it holds no entries from an earlier run. If the reset itself cannot be written, the gate fails without running any mutant.
 
@@ -363,4 +438,5 @@ Agent adapters should run `open-pdd check --json`, show failing findings to the 
 - `contract` checks the clauses, not the function signature. A change to parameter types would show up as a compile or proof failure in the shell, not as a contract finding.
 - The lock protects files only if the lock file is itself protected (code owners, branch protection) and `--baseline` runs on pull requests.
 - No gate runs proofs with several solver seeds yet, and there is no `dataflow` or `lint` gate.
+- The `coverage` gate trusts the coverage tool's counts, and `evidence` checks only that a cited record exists and is unchanged, not what it says. Both are inputs to a person's review, not verdicts.
 - The Kani and C checks read source text. They close the bypasses found so far (each has a test in `crates/open-pdd/tests/kani.rs` or `tests/c.rs`), but they do not prove that a harness explores every state a requirement covers. A harness that starts from one fixed state proves the requirement only for that state: label such requirements `tested` unless the harness is symbolic over the whole state.

@@ -18,6 +18,9 @@ Usage:
   open-pdd [--config <dir>] init --name <text> --package <name> [--profile <profile>]
                                 [--assurance-level <AL>] [--prover <prover>]
   open-pdd profiles
+  open-pdd [--config <path>] cite --req <ID> --kind <diff-run|analysis-run|proof-import>
+                                --id <record id> --path <record file> --producer <tool>
+  open-pdd qualify [--out <report.md>] [--json <report.json>]
   open-pdd [--config <path>] receipt [--check] [--with-results] [--out <path>] [--json <path>]
   open-pdd --version | --help
 
@@ -25,8 +28,8 @@ Profiles: the compliance standard a project follows, chosen at init and
           written to open-pdd.toml. `open-pdd profiles` lists them; the
           default is generic (no domain standard).
 
-Gates: spec-lock, trace, escape-hatch, contract (static, the default set),
-       verify, test, mutate (run tools; included by --all).
+Gates: spec-lock, trace, escape-hatch, contract, evidence (static, the default set),
+       verify, test, coverage, mutate, mutate-tested (run tools; included by --all).
 
 Exit codes: 0 pass, 1 a gate failed or the receipt is stale, 2 usage or config error.
 See docs/cli.md for the configuration file and JSON output.";
@@ -47,6 +50,11 @@ struct Args {
     profile: Option<String>,
     assurance_level: Option<String>,
     prover: Option<String>,
+    req: Option<String>,
+    kind: Option<String>,
+    id: Option<String>,
+    path: Option<String>,
+    producer: Option<String>,
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
@@ -67,6 +75,11 @@ fn parse_args() -> Result<Option<Args>, String> {
         profile: None,
         assurance_level: None,
         prover: None,
+        req: None,
+        kind: None,
+        id: None,
+        path: None,
+        producer: None,
     };
     let value = |it: &mut dyn Iterator<Item = String>, flag: &str| {
         it.next().ok_or_else(|| format!("{flag} needs a value"))
@@ -85,7 +98,9 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--gate" => a.gates.push(value(&mut it, &arg)?),
             "--all" => a.all = true,
             "--baseline" => a.baseline = Some(value(&mut it, &arg)?),
-            "--json" if a.command == "receipt" => a.json_out = Some(value(&mut it, &arg)?),
+            "--json" if a.command == "receipt" || a.command == "qualify" => {
+                a.json_out = Some(value(&mut it, &arg)?)
+            }
             "--json" => a.json = true,
             "--check" => a.check = true,
             "--with-results" => a.with_results = true,
@@ -95,6 +110,11 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--profile" => a.profile = Some(value(&mut it, &arg)?),
             "--assurance-level" => a.assurance_level = Some(value(&mut it, &arg)?),
             "--prover" => a.prover = Some(value(&mut it, &arg)?),
+            "--req" => a.req = Some(value(&mut it, &arg)?),
+            "--kind" => a.kind = Some(value(&mut it, &arg)?),
+            "--id" => a.id = Some(value(&mut it, &arg)?),
+            "--path" => a.path = Some(value(&mut it, &arg)?),
+            "--producer" => a.producer = Some(value(&mut it, &arg)?),
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
             s if a.command.is_empty() => a.command = s.to_string(),
             s => return Err(format!("unexpected argument {s}")),
@@ -109,6 +129,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         "receipt" => &["check", "with_results", "out", "json_out"],
         "init" => &["name", "package", "profile", "assurance_level", "prover"],
         "profiles" => &[],
+        "cite" => &["req", "kind", "id", "path", "producer"],
+        "qualify" => &["out", "json_out"],
         c => return Err(format!("unknown command {c}")),
     };
     let used = [
@@ -125,6 +147,11 @@ fn parse_args() -> Result<Option<Args>, String> {
         ("profile", a.profile.is_some()),
         ("assurance_level", a.assurance_level.is_some()),
         ("prover", a.prover.is_some()),
+        ("req", a.req.is_some()),
+        ("kind", a.kind.is_some()),
+        ("id", a.id.is_some()),
+        ("path", a.path.is_some()),
+        ("producer", a.producer.is_some()),
     ];
     for (name, set) in used {
         if set && !allowed.contains(&name) {
@@ -171,6 +198,7 @@ fn run(a: Args) -> Result<bool, String> {
             print!("{}", open_pdd::init::profiles_text());
             return Ok(true);
         }
+        "qualify" => return qualify_cmd(&a),
         "init" => {
             let dir = std::path::PathBuf::from(a.config.as_deref().unwrap_or("."));
             let o = open_pdd::init::InitOptions {
@@ -207,6 +235,7 @@ fn run(a: Args) -> Result<bool, String> {
             Ok(true)
         }
         "check" => check(loaded, &a),
+        "cite" => cite_cmd(&loaded, &a),
         "receipt" => receipt_cmd(loaded, &a),
         _ => unreachable!(),
     }
@@ -232,16 +261,8 @@ fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
     let project = Project::load(loaded)?;
     let mut results: Vec<GateResult> = Vec::new();
     for g in selected {
-        let r = match g {
-            "spec-lock" => spec_lock::run(&project.loaded, a.baseline.as_deref()),
-            "trace" => gates::trace::run(&project),
-            "escape-hatch" => gates::escape::run(&project),
-            "contract" => gates::contract::run(&project),
-            "verify" => gates::tools::verify(&project),
-            "test" => gates::tools::test(&project.loaded),
-            "mutate" => gates::tools::mutate(&project),
-            _ => unreachable!(),
-        };
+        let r =
+            gates::run_one(g, &project, a.baseline.as_deref()).expect("selected gates are known");
         save_result(&project.loaded, &r);
         results.push(r);
     }
@@ -260,6 +281,83 @@ fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
         open_pdd::report::print_text(name, &results);
     }
     Ok(pass)
+}
+
+/// Print an `[[evidence]]` entry for a record, with its SHA-256 computed,
+/// for a person to review and add to open-pdd.toml (a locked file: the
+/// command never writes it).
+fn cite_cmd(loaded: &Loaded, a: &Args) -> Result<bool, String> {
+    let need = |v: &Option<String>, f: &str| {
+        v.clone()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("cite needs --{f}"))
+    };
+    let (req, kind, id, path, producer) = (
+        need(&a.req, "req")?,
+        need(&a.kind, "kind")?,
+        need(&a.id, "id")?,
+        need(&a.path, "path")?,
+        need(&a.producer, "producer")?,
+    );
+    if !open_pdd::config::EVIDENCE_KINDS.contains(&kind.as_str()) {
+        return Err(format!(
+            "--kind {kind:?} is not one of {}",
+            open_pdd::config::EVIDENCE_KINDS.join(", ")
+        ));
+    }
+    let abs = loaded.resolve(&path);
+    let sha = gates::evidence::sha256_file(&abs)?;
+    let q = |s: &str| toml_string(s);
+    println!(
+        "[[evidence]]\nreq = {}\nkind = {}\nid = {}\npath = {}\nsha256 = {}\nproducer = {}",
+        q(&req),
+        q(&kind),
+        q(&id),
+        q(&path),
+        q(&sha),
+        q(&producer)
+    );
+    Ok(true)
+}
+
+fn toml_string(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                o.push_str(&format!("\\u{:04X}", c as u32))
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn qualify_cmd(a: &Args) -> Result<bool, String> {
+    let report = open_pdd::qualify::run()?;
+    let md = open_pdd::qualify::markdown(&report);
+    if let Some(j) = &a.json_out {
+        std::fs::write(
+            j,
+            serde_json::to_string_pretty(&report).unwrap_or_default() + "\n",
+        )
+        .map_err(|e| format!("cannot write {j}: {e}"))?;
+    }
+    match &a.out {
+        Some(o) => {
+            std::fs::write(o, &md).map_err(|e| format!("cannot write {o}: {e}"))?;
+            println!("open-pdd qualify: wrote {o}");
+        }
+        None => print!("{md}"),
+    }
+    println!(
+        "open-pdd qualify: {} of {} known-answer cases gave the expected result",
+        report.passed, report.total
+    );
+    Ok(report.passed == report.total)
 }
 
 fn save_result(l: &Loaded, r: &GateResult) {

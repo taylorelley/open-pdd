@@ -12,9 +12,12 @@ Gates, in order:
   trace
   escape-hatch
   contract
+  evidence      cited external evidence records exist, hashes match
   verify        (needs Verus)
   test
+  coverage      (needs cargo-llvm-cov or clang; only with --all or by name)
   mutate        (needs Verus; slow, so only with --all or by name)
+  mutate-tested (mutation testing of tested code; slow, so only with --all or by name)
 
 With no gate names, runs every gate that applies to the crate's current stage
 and says which it skipped and why. Exit status is 1 if any gate that ran
@@ -36,7 +39,8 @@ import tomllib
 
 HERE = pathlib.Path(__file__).resolve().parent
 OURS = ["spec", "approvals"]
-CLI = ["spec-lock", "trace", "escape-hatch", "contract", "verify", "test", "mutate"]
+CLI = ["spec-lock", "trace", "escape-hatch", "contract", "evidence", "verify", "test", "coverage", "mutate",
+       "mutate-tested"]
 ORDER = OURS + CLI
 ALLOW_SIMULATED = "--allow-simulated"
 
@@ -210,8 +214,11 @@ def main() -> int:
                 skip(gate, "Verus is not installed here; pending until a CI run covering this crate and commit, "
                            "or a machine with Verus, produces the record")
                 continue
-            if gate == "mutate" and not explicit:
+            if gate in ("mutate", "coverage", "mutate-tested") and not explicit:
                 skip(gate, "slow; run with --all or name it")
+                continue
+            if gate in ("coverage", "mutate-tested") and not (have["trusted.md"] and have["src/verified.rs"]):
+                skip(gate, "needs the code under test (stage 4)")
                 continue
             if gate == "mutate" and not have["mutants.json"]:
                 skip(gate, "no mutants.json yet (stage 6)")

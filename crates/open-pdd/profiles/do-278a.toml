@@ -1,0 +1,168 @@
+# Standards profile: DO-278A (CNS/ATM ground software). See docs/profiles.md.
+#
+# Licensing: this file holds objective identifiers, open-pdd's own one-line
+# summaries and the rules open-pdd applies. It does not reproduce the
+# standard. Every statement about what DO-278A requires is our reading,
+# marked [verify] until a competent person checks it against the purchased
+# text. Objective numbers follow DO-278A's Annex A tables, which share
+# DO-178C's structure; check each number and applicability before relying
+# on it [verify].
+
+[profile]
+id = "do-278a"
+version = 1
+title = "DO-278A (CNS/ATM ground software)"
+summary = "Requires assurance_level AL1 to AL6. AL1 to AL3 also require register.require_signoff = true and set a structural coverage floor. Signed approvals are required. Statements about the standard are marked [verify]."
+standard = "RTCA DO-278A, Software Integrity Assurance Considerations for CNS/ATM Systems"
+edition = "2011"
+status = "draft: our reading, not yet checked against the purchased text [verify]"
+level_name = "assurance level"
+level_required = true
+signed_approvals = true
+tool_qualification = "do-330"
+links = ["https://www.rtca.org/"]
+
+# Levels, most stringent first. Coverage criteria per level are our reading
+# of DO-278A Table A-7 [verify], in particular AL4.
+
+[[level]]
+id = "AL1"
+summary = "Most stringent; anomalous behaviour could contribute to a catastrophic hazard [verify]"
+require_signoff = true
+coverage = "mcdc"
+independent_reviews = ["R1", "R2", "R3"]
+
+[[level]]
+id = "AL2"
+summary = "Hazardous [verify]"
+require_signoff = true
+coverage = "decision"
+independent_reviews = ["R1", "R2", "R3"]
+
+[[level]]
+id = "AL3"
+summary = "Major [verify]"
+require_signoff = true
+coverage = "statement"
+independent_reviews = ["R2", "R3"]
+
+[[level]]
+id = "AL4"
+summary = "Between AL3 and AL5; no DO-178C equivalent. No structural coverage floor set here [verify]"
+coverage = "none"
+
+[[level]]
+id = "AL5"
+summary = "Minor [verify]"
+coverage = "none"
+
+[[level]]
+id = "AL6"
+summary = "No safety effect; no objectives apply [verify]"
+coverage = "none"
+
+# Objectives open-pdd's gates or work products address, and nearby ones it
+# does not, so the receipt shows what is left to the applicant's process.
+
+[[objective]]
+id = "A-2.1"
+summary = "High-level requirements are developed"
+levels = ["AL1", "AL2", "AL3", "AL4", "AL5"]
+work_products = ["requirements"]
+
+[[objective]]
+id = "A-2.2"
+summary = "Derived high-level requirements are defined and passed to the safety assessment"
+levels = ["AL1", "AL2", "AL3", "AL4", "AL5"]
+outside = "derived requirements are marked in intent.md (Derived: yes); passing them to the safety assessment is the applicant's process"
+
+[[objective]]
+id = "A-2.4"
+summary = "Low-level requirements are developed"
+levels = ["AL1", "AL2", "AL3", "AL4"]
+work_products = ["spec"]
+
+[[objective]]
+id = "A-3.1"
+summary = "High-level requirements comply with system requirements"
+levels = ["AL1", "AL2", "AL3", "AL4", "AL5"]
+outside = "review R1 by a named person (pdd_approve.py verify)"
+
+[[objective]]
+id = "A-4.1"
+summary = "Low-level requirements comply with high-level requirements"
+levels = ["AL1", "AL2", "AL3", "AL4"]
+outside = "review R2 by a named person, with the back-translation in spec-review.md"
+
+[[objective]]
+id = "A-5.1"
+summary = "Source code complies with low-level requirements"
+levels = ["AL1", "AL2", "AL3", "AL4"]
+gates = ["contract", "verify"]
+
+[[objective]]
+id = "A-5.5"
+summary = "Source code is traceable to low-level requirements"
+levels = ["AL1", "AL2", "AL3", "AL4"]
+gates = ["trace"]
+
+[[objective]]
+id = "A-6.1"
+summary = "Executable object code complies with high-level requirements"
+levels = ["AL1", "AL2", "AL3", "AL4", "AL5"]
+gates = ["test"]
+
+[[objective]]
+id = "A-6.3"
+summary = "Executable object code complies with low-level requirements"
+levels = ["AL1", "AL2", "AL3", "AL4"]
+gates = ["test", "verify"]
+
+[[objective]]
+id = "A-7.3"
+summary = "Test coverage of high-level requirements is achieved"
+levels = ["AL1", "AL2", "AL3", "AL4", "AL5"]
+gates = ["trace"]
+
+[[objective]]
+id = "A-7.4"
+summary = "Test coverage of low-level requirements is achieved"
+levels = ["AL1", "AL2", "AL3", "AL4"]
+gates = ["trace"]
+
+[[objective]]
+id = "A-7.5"
+summary = "Structural coverage (modified condition/decision) is achieved"
+levels = ["AL1"]
+gates = ["coverage"]
+
+[[objective]]
+id = "A-7.6"
+summary = "Structural coverage (decision) is achieved"
+levels = ["AL1", "AL2"]
+gates = ["coverage"]
+
+[[objective]]
+id = "A-7.7"
+summary = "Structural coverage (statement) is achieved"
+levels = ["AL1", "AL2", "AL3"]
+gates = ["coverage"]
+
+[[objective]]
+id = "A-7.8"
+summary = "Structural coverage (data coupling and control coupling) is achieved"
+levels = ["AL1", "AL2", "AL3"]
+outside = "not measured by open-pdd; the applicant's analysis"
+
+[[objective]]
+id = "A-8.1"
+summary = "Configuration items are identified"
+levels = ["AL1", "AL2", "AL3", "AL4", "AL5"]
+gates = ["spec-lock"]
+work_products = ["lock"]
+
+[[objective]]
+id = "A-9.1"
+summary = "Assurance is obtained that plans and standards are followed"
+levels = ["AL1", "AL2", "AL3", "AL4", "AL5"]
+outside = "software quality assurance is the applicant's process"

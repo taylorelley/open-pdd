@@ -48,7 +48,8 @@ Signed approvals: with sign=KEY (or --sign), the record carries an SSH
 signature (`ssh-keygen -Y sign`, namespace open-pdd-approval) over the whole
 record. `verify` checks every signature against the allowed-signers file
 `pdd/approvers` at the repository root. Signatures are required for a crate
-whose open-pdd.toml sets profile = "do-278a", and for every crate when
+whose open-pdd.toml sets a profile that requires them (do-278a, ed-109a,
+ed-153, do-178c: SIGNED_PROFILES below), and for every crate when
 pdd-agent.json sets "require_signed_approvals": true; then `verify` fails on
 any unsigned approval, sign-off or decision. Use a key an agent cannot use
 on its own, such as a FIDO2 security key (ed25519-sk), which needs a touch.
@@ -282,14 +283,22 @@ def profile_of(toml_text: str) -> str | None:
     return project.get("profile") if isinstance(project, dict) else None
 
 
+# Profiles whose data sets signed_approvals = true
+# (crates/open-pdd/profiles/*.toml). A test keeps this list and the profile
+# files in step.
+SIGNED_PROFILES = ("do-278a", "ed-109a", "ed-153", "do-178c")
+
+
 def signatures_required(crate: pathlib.Path, proposed_config: str | None = None) -> str | None:
     """Why this crate needs signed approvals, or None. With proposed_config,
     the configuration a pending change would install counts as well."""
     cfg = crate / "open-pdd.toml"
-    if cfg.exists() and profile_of(cfg.read_text()) == "do-278a":
-        return 'the crate\'s profile is "do-278a"'
-    if proposed_config is not None and profile_of(proposed_config) == "do-278a":
-        return 'the proposed open-pdd.toml sets profile "do-278a"'
+    current = profile_of(cfg.read_text()) if cfg.exists() else None
+    if current in SIGNED_PROFILES:
+        return f'the crate\'s profile is "{current}"'
+    proposed = profile_of(proposed_config) if proposed_config is not None else None
+    if proposed in SIGNED_PROFILES:
+        return f'the proposed open-pdd.toml sets profile "{proposed}"'
     agent_cfg = project_root(crate) / "pdd-agent.json"
     if agent_cfg.exists():
         try:

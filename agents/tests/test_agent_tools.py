@@ -1208,5 +1208,22 @@ class TuiGuardAndAdapterTests(Base):
                       other[".claude/skills/pdd-approve/SKILL.md"])
 
 
+class ProfileDataTests(unittest.TestCase):
+    """pdd_approve.py's list of profiles needing signed approvals matches the
+    profile data the CLI is built from."""
+
+    def test_signed_profiles_match_the_profile_files(self):
+        import tomllib
+        import pdd_approve
+        profiles = AGENTS.parent / "crates" / "open-pdd" / "profiles"
+        want = set()
+        for f in profiles.glob("*.toml"):
+            meta = tomllib.loads(f.read_text())["profile"]
+            if meta.get("signed_approvals"):
+                want.add(meta["id"])
+        self.assertTrue(want)
+        self.assertEqual(set(pdd_approve.SIGNED_PROFILES), want)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,108 @@
+# open-pdd tool operational requirements (draft)
+
+What each open-pdd gate must detect, and what open-pdd must never do. Each
+requirement is shown by known-answer cases (`open-pdd qualify`, suite in
+`crates/open-pdd/qualification/known-answers.toml`) or, where a real
+external tool is needed, by integration tests in `crates/open-pdd/tests/`
+run in CI with the pinned tools.
+
+Status: **draft**, written by the open-pdd developers. These requirements
+have not been reviewed by a qualified person, and their sufficiency for any
+tool qualification level is not claimed **[verify]**.
+
+## General requirements (every gate)
+
+| ID | Requirement | Shown by |
+|---|---|---|
+| TOR-GEN-01 | A gate reports `fail` (exit 1) when any error finding is raised, and `pass` only when none is. Warnings never change the result. | every known-answer case; `tests/gates.rs` |
+| TOR-GEN-02 | open-pdd never writes to a file under `[sources]`, the intent, the register or the lock file during `check` or `receipt`. Mutation runs on a temporary copy of the workspace. (`lock` writes only the lock file; `init` writes only new files.) | `tests/gates.rs` mutation tests; code review of `gates/tools.rs`, `gates/mutate_tested.rs` |
+| TOR-GEN-03 | open-pdd makes no network access and calls no AI service. The only external processes it starts are the commands named in the configuration (or their documented defaults) and `git` for `--baseline`. | code review; dependency list in `crates/open-pdd/Cargo.toml` |
+| TOR-GEN-04 | The same inputs give the same result and the same committed receipt (no timestamps, no randomness). | `receipt --check` in CI for every example |
+| TOR-GEN-05 | An unknown gate name is a usage error (exit 2), never an empty pass. | `tests/kani.rs` (`an_unknown_gate_is_a_usage_error_not_a_pass`) |
+
+## Configuration and profiles
+
+| ID | Requirement | Shown by |
+|---|---|---|
+| TOR-CFG-01 | A configuration that breaks its standards profile's rules (missing or unknown level, sign-offs not required where the level needs them, unknown profile) is refused before any gate runs (exit 2). | KAT-CFG-01, -02, -03, -05, -06, -07 |
+| TOR-CFG-02 | An unknown configuration key is refused, so a typo cannot switch a rule off. | KAT-CFG-04 |
+| TOR-CFG-03 | A built-in profile with an unknown key, gate, level, work product or coverage criterion fails the build's tests. | `profile.rs` unit tests |
+
+## spec-lock
+
+| ID | Requirement | Shown by |
+|---|---|---|
+| TOR-LOCK-01 | Any change to a locked file (one byte) fails the gate and names the file. | KAT-LOCK-01, -02; `tests/gates.rs` |
+| TOR-LOCK-02 | A missing lock file, a missing locked file, or (with `--baseline`) a lock file changed or moved since the baseline fails the gate. | KAT-LOCK-03; `tests/gates.rs` |
+
+## trace
+
+| ID | Requirement | Shown by |
+|---|---|---|
+| TOR-TRACE-01 | A requirement whose label's evidence is missing fails: proved without a verified citation or contract, tested without a citing test, assumed without a covering register entry. | KAT-TRACE-01, -02; `tests/gates.rs` |
+| TOR-TRACE-02 | A requirement with no evidence label, an unknown label, a label the profile level does not allow, or a duplicate ID fails. | KAT-TRACE-03; `tests/gates.rs` |
+| TOR-TRACE-03 | Code, tests, register entries or contract bindings that cite an undefined requirement fail. | KAT-TRACE-04; `tests/gates.rs` |
+
+## escape-hatch
+
+| ID | Requirement | Shown by |
+|---|---|---|
+| TOR-ESC-01 | Every escape hatch of the backend (for Verus: `assume`, `admit`, `external_body`, `#[verifier::external...]`, `unsafe` and the rest listed in docs/cli.md) without a `TRUSTED:` tag naming a register entry fails. | KAT-ESC-01, -02, -03; `tests/gates.rs`, `tests/kani.rs`, `tests/c.rs` |
+| TOR-ESC-02 | Unverified source not named in the register fails. | KAT-ESC-04; `tests/gates.rs` |
+
+## contract
+
+| ID | Requirement | Shown by |
+|---|---|---|
+| TOR-CON-01 | A public core function whose requires or ensures clauses differ from its binding (added, dropped, weakened or reordered meaning), or that has no binding, fails. | KAT-CON-01, -02, -03; `tests/gates.rs`, `tests/kani.rs`, `tests/c.rs` |
+
+## evidence
+
+| ID | Requirement | Shown by |
+|---|---|---|
+| TOR-EVI-01 | A cited record that is missing, outside the workspace, or whose SHA-256 differs from the citation fails. | KAT-EVI-01, -02, -03; `tests/kani.rs` |
+| TOR-EVI-02 | A citation for an undefined requirement fails. | KAT-EVI-04 |
+
+## verify
+
+| ID | Requirement | Shown by |
+|---|---|---|
+| TOR-VER-01 | The gate fails when the prover reports any error or undecided goal, or reports no result, even if its command exits 0. | KAT-VER-01, -02; `tests/kani.rs`, `tests/c.rs` (recorded prover output); CI `verify`, `kani`, `c-gates` jobs |
+
+## test
+
+| ID | Requirement | Shown by |
+|---|---|---|
+| TOR-TEST-01 | The gate fails when the test command fails or reports any failed test, even if it exits 0. | KAT-TEST-01, -02 |
+
+## coverage
+
+| ID | Requirement | Shown by |
+|---|---|---|
+| TOR-COV-01 | Coverage of the files in scope below any threshold in force fails the gate; at or above passes. Spec files and files outside the crate are not counted. | KAT-COV-01, -02; CI on both ring-buffer examples |
+| TOR-COV-02 | An exclusion without a register entry fails; an exclusion with one leaves the file out of the figures and is listed in the receipt. | KAT-COV-03, -04 |
+| TOR-COV-03 | A profile level's coverage criterion is enforced: the metric must be measured and meet the floor, which wins over a lower configured threshold; missing `[coverage]` fails. | KAT-COV-05, -06, -07 |
+
+## mutate and mutate-tested
+
+| ID | Requirement | Shown by |
+|---|---|---|
+| TOR-MUT-01 | `mutate-tested` fails when the tests catch a smaller share of mutants of tested code than the threshold in force. | KAT-MUT-01, -02; CI on both ring-buffer examples |
+| TOR-MUT-02 | `mutate` fails when any planted implementation mutant verifies, when a spec mutant is not rejected by its named lemmas, or when the unmutated code does not verify. | `tests/gates.rs`, `tests/kani.rs`, `tests/c.rs`; CI `verify`, `kani`, `c-gates` jobs |
+
+## receipt
+
+| ID | Requirement | Shown by |
+|---|---|---|
+| TOR-RCP-01 | `receipt --check` fails when the committed receipt differs from the one the inputs generate. | `tests/gates.rs`; CI `gates` job |
+| TOR-RCP-02 | The receipt shows every requirement with its label and evidence, every register entry with its sign-off status, cited external evidence, coverage exclusions, and the profile's objective matrix for the configured level. | `tests/kani.rs` receipt tests |
+
+## What open-pdd does not check
+
+- The truth of a prover's verdict. Verus, Kani, Frama-C/WP and CBMC are
+  separate tools with their own qualification needs (TCB entries in each
+  example; [classification.md](classification.md)).
+- The content of external evidence records, or whether a coverage tool's
+  counts are right.
+- Whether a requirement or specification is the right one. That is review
+  R1 and R2 by named people.

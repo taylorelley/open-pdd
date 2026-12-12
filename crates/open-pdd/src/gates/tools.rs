@@ -39,11 +39,11 @@ fn strip_ansi(s: &str) -> String {
         .into_owned()
 }
 
-fn save(l: &Loaded, name: &str, text: &str) {
+pub(crate) fn save(l: &Loaded, name: &str, text: &str) {
     let _ = try_save(l, name, text);
 }
 
-fn try_save(l: &Loaded, name: &str, text: &str) -> Result<(), String> {
+pub(crate) fn try_save(l: &Loaded, name: &str, text: &str) -> Result<(), String> {
     let dir = l.results_dir();
     let path = dir.join(name);
     std::fs::create_dir_all(&dir)
@@ -588,8 +588,11 @@ pub fn mutate(p: &Project) -> GateResult {
                                 .collect(),
                         );
                     } else if p.backend.locates_functions() {
-                        failed_in =
-                            Some(p.backend.failing_functions(&r.output, &mutated, &core_suffix));
+                        failed_in = Some(p.backend.failing_functions(
+                            &r.output,
+                            &mutated,
+                            &core_suffix,
+                        ));
                     }
                     "caught"
                 }
@@ -737,7 +740,7 @@ pub fn mutate(p: &Project) -> GateResult {
 
 const SKIP: &[&str] = &["target", ".verus", ".git"];
 
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
         let e = e?;
@@ -760,7 +763,7 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Remove the temporary workspace copy. A copy that is already gone is fine.
-fn remove_copy(work: &Path) -> Result<(), String> {
+pub(crate) fn remove_copy(work: &Path) -> Result<(), String> {
     match std::fs::remove_dir_all(work) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -772,7 +775,7 @@ fn remove_copy(work: &Path) -> Result<(), String> {
 }
 
 /// Remove the copy after a run, warning (not failing the gate) if it stays.
-fn clean_up(work: &Path, f: &mut Findings) {
+pub(crate) fn clean_up(work: &Path, f: &mut Findings) {
     if let Err(e) = remove_copy(work) {
         f.warn("", format!("{e}; remove it by hand"));
     }

@@ -11,13 +11,22 @@ Each requirement is **proved** (Kani checks the bound clauses in proof harnesses
 | Requirement | Summary | Evidence | Where |
 |---|---|---|---|
 | RB-001 | Capacity. A ring buffer stores at most its capacity bytes; the stored count never exceeds capacity, and a ... | tested | contract of `new`, `count`; tests in `tests/shell.rs`; mutants M01 |
-| RB-002 | Write. Appending a byte to a non-full buffer stores it and increases the count by one; appending to a full ... | tested | contract of `write`; tests in `tests/shell.rs`; mutants M02 |
-| RB-003 | Read. Removing a byte from a non-empty buffer returns the oldest byte and decreases the count by one; reading ... | tested | contract of `read`; tests in `tests/shell.rs`; mutants M03, M04 |
+| RB-002 | Write. Appending a byte to a non-full buffer stores it and increases the count by one; appending to a full ... | tested | contract of `write`; tests in `tests/shell.rs`; mutants M02; diff-run DIFF-0001 (example-diff-tool, `evidence/DIFF-0001.json`, SHA-256 e4f512104709) |
+| RB-003 | Read. Removing a byte from a non-empty buffer returns the oldest byte and decreases the count by one; reading ... | tested | contract of `read`; tests in `tests/shell.rs`; mutants M03, M04; analysis-run RUN-0001 (example-analysis-tool, `evidence/RUN-0001.json`, SHA-256 b02015597fe5) |
 
 ## Trusted items
 
 | Entry | What | Covers | Covering evidence | Sign-off |
 |---|---|---|---|---|
+
+## External evidence
+
+Cited in the configuration and checked by the `evidence` gate: each record exists and its SHA-256 matches. open-pdd does not interpret the record; its verdicts are for the reviewer.
+
+| Requirement | Kind | Record | Producer | File | SHA-256 |
+|---|---|---|---|---|---|
+| RB-002 | diff-run | DIFF-0001 | example-diff-tool | `evidence/DIFF-0001.json` | `e4f5121047095899a846521cbf3768d6cd88072d47477354d42d22c07e2b0a40` |
+| RB-003 | analysis-run | RUN-0001 | example-analysis-tool | `evidence/RUN-0001.json` | `b02015597fe518d06c348913d98755a2fd3ebe63ada24912e1df9a46cfc306e4` |
 
 ## Verification run
 

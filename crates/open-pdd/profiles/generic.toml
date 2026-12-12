@@ -1,0 +1,11 @@
+# Standards profile: generic. See docs/profiles.md for the schema.
+#
+# The default. No domain standard: the gates and evidence labels apply as
+# documented, and assurance_level, if set, is informative.
+
+[profile]
+id = "generic"
+version = 1
+title = "Generic (no compliance standard)"
+summary = "The default. No domain standard; the gates and evidence labels apply as documented. assurance_level, if set, is informative."
+status = "open-pdd's own rules; no standard to check against"

@@ -1,0 +1,11 @@
+{
+  "synthetic": true,
+  "note": "Hand-written example record showing how a differential run is cited (docs/evidence.md). Not produced by a real tool run; open-pdd does not read its contents.",
+  "kind": "diff-run",
+  "id": "DIFF-0001",
+  "producer": "example-diff-tool",
+  "subject": "ring-buffer-kani write path against a reference model",
+  "requirement": "RB-002",
+  "cases": 1000,
+  "mismatches": 0
+}

@@ -72,6 +72,11 @@ jobs:
       - name: Receipt is up to date
         run: $PDD --config "$CRATE" receipt --check
 
+      - name: Known-answer suite (draft tool qualification data)
+        run: |
+          $PDD qualify --out qualify-report.md --json qualify-report.json
+          cat qualify-report.md >> "$GITHUB_STEP_SUMMARY"
+
   verify:
     name: Verus proofs, tests and mutation check (${{ matrix.example }})
     needs: gates
@@ -192,6 +197,24 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
         run: $PDD --config "$CRATE" check --gate test
 
+      - name: Install pinned coverage and mutation tools
+        run: |
+          grep -E '^[A-Z][A-Z0-9_]*=' toolchain/test-tools.env >> "$GITHUB_ENV"
+          . toolchain/test-tools.env
+          rustup component add llvm-tools-preview --toolchain stable
+          cargo +stable install --locked -q cargo-llvm-cov --version "$CARGO_LLVM_COV_VERSION"
+          cargo +stable install --locked -q cargo-mutants --version "$CARGO_MUTANTS_VERSION"
+
+      - name: Coverage (cargo llvm-cov, thresholds from open-pdd.toml and the profile)
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: $PDD --config "$CRATE" check --gate coverage
+
+      - name: Mutation testing of tested code (cargo-mutants)
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: $PDD --config "$CRATE" check --gate mutate-tested
+
       - name: Mutation check (spec catches planted bugs)
         env:
           RUSTUP_TOOLCHAIN: ${{ env.KANI_NIGHTLY }}
@@ -279,6 +302,18 @@ jobs:
 
       - name: Tests (requirements-based C tests)
         run: $PDD --config "$CRATE" check --gate test
+
+      - name: Install clang source-based coverage
+        run: |
+          . toolchain/test-tools.env
+          sudo apt-get install -y -qq "clang-$LLVM_MAJOR" "llvm-$LLVM_MAJOR" "libclang-rt-$LLVM_MAJOR-dev"
+          echo "/usr/lib/llvm-$LLVM_MAJOR/bin" >> "$GITHUB_PATH"
+
+      - name: Coverage (clang and llvm-cov, thresholds from open-pdd.toml and the profile)
+        run: $PDD --config "$CRATE" check --gate coverage
+
+      - name: Mutation testing of tested code (planted mutants against the tests)
+        run: $PDD --config "$CRATE" check --gate mutate-tested
 
       - name: Mutation check (spec catches planted bugs)
         run: $PDD --config "$CRATE" check --gate mutate
