@@ -95,9 +95,9 @@ For a profile with objectives, the receipt prints one row per objective:
 
 | Status | Meaning |
 |---|---|
-| `met` | Every named work product exists and, in the CI receipt, every named gate passed. |
-| `by gates` | Committed receipt only: the objective is shown by gates whose results are in the CI receipt (`open-pdd receipt --with-results`). |
-| `open` | A named gate failed or did not run, a work product is missing, or the objective is outside open-pdd (the reason says who covers it). |
+| `met` | Every named work product exists, the objective has no `outside` part, and, in the CI receipt, every named gate passed under the current configuration. |
+| `by gates` | Committed receipt only: the objective is shown entirely by gates whose results are in the CI receipt (`open-pdd receipt --with-results`). |
+| `open` | A named gate failed, did not run, was not configured, or ran under another configuration (`stale`); a work product is missing; or part of the objective is outside open-pdd (the reason says who covers it). An objective with an `outside` part is never `met` by the receipt. |
 | `n/a` | The objective does not apply at the project's level. |
 
 "Met" means only that the named gates passed or work products exist. A

@@ -521,3 +521,27 @@ fn an_unknown_gate_is_a_usage_error_not_a_pass() {
     let e = open_pdd::check(loaded, &["mutate-tsted"], false, None).unwrap_err();
     assert!(e.contains("unknown gate"), "{e}");
 }
+
+#[test]
+fn objectives_need_current_results_and_nothing_left_outside() {
+    let dir = fixture();
+    set_profile(&dir, "do-178c", "DAL-C");
+    let (code, out) = check(&dir, &["check", "--gate", "trace"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = check(&dir, &["receipt", "--with-results", "--out", "r.md"]);
+    assert_eq!(code, 0, "{out}");
+    let r = std::fs::read_to_string(dir.join("r.md")).unwrap();
+    assert!(r.contains("| A-5.5 | Source code is traceable to low-level requirements | gate `trace` | met | gates passed |"), "{r}");
+    // A-7.3 passes its gate but has a part outside open-pdd: never met.
+    assert!(r.contains("| A-7.3 | Test coverage of high-level requirements is achieved | gate `trace` | open | gates passed; still open:"), "{r}");
+    // A gate with no result keeps its objective open.
+    assert!(r.contains("| A-7.7 | Structural coverage (statement) is achieved | gate `coverage` | open | `coverage` not run |"), "{r}");
+    // A result from an earlier configuration is stale, not evidence.
+    let cfg = dir.join("open-pdd.toml");
+    let t = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, format!("{t}\n# changed\n")).unwrap();
+    let (code, out) = check(&dir, &["receipt", "--with-results", "--out", "r.md"]);
+    assert_eq!(code, 0, "{out}");
+    let r = std::fs::read_to_string(dir.join("r.md")).unwrap();
+    assert!(r.contains("| A-5.5 | Source code is traceable to low-level requirements | gate `trace` | open | `trace` stale |"), "{r}");
+}

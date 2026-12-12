@@ -62,6 +62,21 @@ fn count(v: &Value) -> Count {
     }
 }
 
+/// A metric every LLVM export carries: missing or malformed is an error,
+/// never a silent zero.
+fn required(file: &str, s: &Value, metric: &str) -> Result<Count, String> {
+    let v = &s[metric];
+    match (v["count"].as_u64(), v["covered"].as_u64()) {
+        (Some(count), Some(covered)) if covered <= count => Ok(Count { count, covered }),
+        _ => Err(format!(
+            "{file}: summary.{metric} is missing or invalid (needs count and covered, covered <= count)"
+        )),
+    }
+}
+
+/// The export file name in the results directory.
+pub const REPORT_FILE: &str = "coverage-llvm.json";
+
 /// The files in an LLVM coverage JSON export, with paths as written there.
 pub fn parse_export(text: &str) -> Result<Vec<FileRow>, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
@@ -73,12 +88,15 @@ pub fn parse_export(text: &str) -> Result<Vec<FileRow>, String> {
     for d in data {
         for f in d["files"].as_array().into_iter().flatten() {
             let s = &f["summary"];
+            let file = f["filename"].as_str().unwrap_or("").to_string();
             rows.push(FileRow {
-                file: f["filename"].as_str().unwrap_or("").to_string(),
-                lines: count(&s["lines"]),
-                regions: count(&s["regions"]),
+                lines: required(&file, s, "lines")?,
+                regions: required(&file, s, "regions")?,
+                // Absent in older exports or uninstrumented builds: zero,
+                // which the gate treats as not measured where required.
                 branches: count(&s["branches"]),
                 mcdc: count(&s["mcdc"]),
+                file,
             });
         }
     }
@@ -188,23 +206,25 @@ pub fn run(p: &Project) -> GateResult {
         }
     }
 
-    let report = l.resolve(&c.report);
+    // The export always goes to a fixed file in the results directory, which
+    // belongs to open-pdd, so clearing a stale report can never remove a
+    // project input.
+    let rep = format!("{}/{REPORT_FILE}", cfg.results.dir);
+    let results = l.results_dir();
+    if let Err(e) = std::fs::create_dir_all(&results) {
+        f.error("", format!("cannot create {}: {e}", cfg.results.dir));
+        return f.into_result("coverage", "not run", json!(null));
+    }
+    let report = results.join(REPORT_FILE);
     if let Err(e) = std::fs::remove_file(&report) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            f.error(
-                "",
-                format!("cannot remove the old report {}: {e}", c.report),
-            );
+            f.error("", format!("cannot remove the old report {rep}: {e}"));
             return f.into_result("coverage", "not run", json!(null));
         }
     }
-    if let Some(parent) = report.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let report_abs = report
-        .parent()
-        .and_then(|d| d.canonicalize().ok())
-        .map(|d| d.join(report.file_name().unwrap_or_default()))
+    let report_abs = results
+        .canonicalize()
+        .map(|d| d.join(REPORT_FILE))
         .unwrap_or(report.clone());
     let cmd = if c.command.is_empty() {
         if cfg.backend.language != "rust" {
@@ -274,12 +294,21 @@ pub fn run(p: &Project) -> GateResult {
         );
         return f.into_result("coverage", "coverage run failed", json!({"command": cmd}));
     }
-    let text = match std::fs::read_to_string(&report) {
+    let is_file = std::fs::symlink_metadata(&report).is_ok_and(|m| m.file_type().is_file());
+    let text = match std::fs::read_to_string(&report)
+        .map_err(|e| e.to_string())
+        .and_then(|t| {
+            if is_file {
+                Ok(t)
+            } else {
+                Err("not a regular file".into())
+            }
+        }) {
         Ok(t) => t,
         Err(e) => {
             f.error(
                 "",
-                format!("the coverage command wrote no report at {}: {e}", c.report),
+                format!("the coverage command wrote no report at {rep} ($OPEN_PDD_COVERAGE_REPORT): {e}"),
             );
             return f.into_result("coverage", "no report", json!({"command": cmd}));
         }
@@ -287,11 +316,24 @@ pub fn run(p: &Project) -> GateResult {
     let rows = match parse_export(&text) {
         Ok(r) => r,
         Err(e) => {
-            f.error(c.report.as_str(), e);
+            f.error(rep.as_str(), e);
             return f.into_result("coverage", "unreadable report", json!({"command": cmd}));
         }
     };
-    let tool = tool_of(&text);
+    let mut tool = tool_of(&text);
+    // Tool versions the command printed (the C runner prints clang's and
+    // llvm-cov's), kept for the receipt.
+    let printed: Vec<String> = run
+        .output
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.to_ascii_lowercase().contains(" version ") && l.len() < 200)
+        .take(5)
+        .map(String::from)
+        .collect();
+    if !printed.is_empty() {
+        tool["printed"] = json!(printed);
+    }
     evaluate(p, c, &ths, required.as_deref(), &rows, &ws, cmd, tool, f)
 }
 
@@ -319,6 +361,7 @@ pub fn evaluate(
 ) -> GateResult {
     let l = &p.loaded;
     let cfg = &l.cfg;
+    let rep = format!("{}/{REPORT_FILE}", cfg.results.dir);
     let dir = l.dir.canonicalize().unwrap_or(l.dir.clone());
     let ws = ws.canonicalize().unwrap_or(ws.to_path_buf());
     let scope: Vec<String> = if c.paths.is_empty() {
@@ -326,11 +369,18 @@ pub fn evaluate(
     } else {
         c.paths.clone()
     };
+    // Spec files compared by resolved path, the same way report paths are.
     let spec: Vec<String> = cfg
         .sources
         .spec
         .iter()
-        .map(|s| s.trim_start_matches("./").to_string())
+        .map(|s| {
+            let abs = l.resolve(s);
+            let abs = abs.canonicalize().unwrap_or(abs);
+            abs.strip_prefix(&dir)
+                .map(|r| rel_path(Path::new(""), r))
+                .unwrap_or_else(|_| s.trim_start_matches("./").to_string())
+        })
         .collect();
     let mut totals = Totals::default();
     let mut measured = Vec::new();
@@ -375,7 +425,7 @@ pub fn evaluate(
     }
     if measured.is_empty() {
         f.error(
-            c.report.as_str(),
+            rep.as_str(),
             format!(
                 "no file under {} is in the report; check the command and [coverage] paths",
                 scope.join(", ")
@@ -385,6 +435,12 @@ pub fn evaluate(
     // A metric with no counts at all, in code that has lines, was not
     // measured (for example branch coverage on stable Rust).
     let has_code = totals.lines.count > 0;
+    if !measured.is_empty() && !has_code {
+        f.error(
+            rep.as_str(),
+            "the files in scope have no line counts: nothing was measured",
+        );
+    }
     let mut checks = Vec::new();
     for t in ths {
         let n = match t.metric {
@@ -398,7 +454,7 @@ pub fn evaluate(
             match t.metric {
                 "branch" => {
                     f.error(
-                        c.report.as_str(),
+                        rep.as_str(),
                         format!(
                             "branch coverage is required ({}) but the report has no branches; for Rust use a nightly toolchain with `cargo llvm-cov --branch` ([coverage] branch = true)",
                             t.source
@@ -415,7 +471,7 @@ pub fn evaluate(
                     // checked there are no such decisions.
                     match c.mcdc_none_entry.as_deref() {
                         Some(e) if p.register_ids().contains(e) => f.warn(
-                            c.report.as_str(),
+                            rep.as_str(),
                             format!("the report has no MC/DC conditions; accepted on register entry {e}, which says no decision has two or more conditions"),
                         ),
                         Some(e) => {
@@ -428,7 +484,7 @@ pub fn evaluate(
                         }
                         None => {
                             f.error(
-                                c.report.as_str(),
+                                rep.as_str(),
                                 format!(
                                     "MC/DC coverage is required ({}) but the report has no MC/DC conditions: either the build was not instrumented (clang -fcoverage-mcdc) or no decision has two or more conditions. The gate cannot tell which; if a person has checked the second, record it in a register entry and name it in [coverage] mcdc_none_entry",
                                     t.source
@@ -445,7 +501,7 @@ pub fn evaluate(
         let ok = pct + 1e-9 >= t.min;
         if !ok {
             f.error(
-                c.report.as_str(),
+                rep.as_str(),
                 format!(
                     "{} coverage {:.2}% ({} of {}) is below {:.2}% ({})",
                     t.metric, pct, n.covered, n.count, t.min, t.source

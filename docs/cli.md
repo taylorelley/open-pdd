@@ -233,12 +233,11 @@ used.
 
 ```toml
 [coverage]
-# Writes an LLVM coverage JSON export to `report`. Runs in the workspace
-# root with OPEN_PDD_COVERAGE_REPORT set to the report's absolute path.
+# Writes an LLVM coverage JSON export to the path in OPEN_PDD_COVERAGE_REPORT
+# (always <results dir>/coverage-llvm.json). Runs in the workspace root.
 # Default (Rust): cargo llvm-cov -p <package> --no-default-ignore-filename-regex
-#                 --json --summary-only --output-path <report> [--branch]
+#                 --json --summary-only --output-path <that path> [--branch]
 command = ["bash", "tests/coverage.sh"]   # required for C
-report = "pdd/results/coverage-llvm.json" # default
 branch = false        # Rust default command: add --branch (nightly only)
 min_line = 90.0       # percentages; each optional
 min_region = 90.0
@@ -263,9 +262,9 @@ sha256 = "<64 lowercase hex digits>"
 producer = "example-diff-tool"
 ```
 
-- Spec files are never measured. Files outside the crate directory (dependencies, the standard library) are ignored.
+- Spec files are never measured. Files outside the crate directory (dependencies, the standard library) are ignored. Each file in the report must carry line and region counts; a missing or invalid count fails the gate. Tool versions the command prints (lines containing " version ") are kept for the receipt.
 - LLVM counts MC/DC only for decisions with two or more conditions. A report with none cannot show whether the build was instrumented for it (`clang -fcoverage-mcdc`), so where MC/DC is required the gate fails unless `[coverage] mcdc_none_entry` names a register entry recording that a person checked no such decision exists. Rust: branch coverage needs nightly (`cargo llvm-cov --branch`); rustc's MC/DC instrumentation status should be checked before relying on it **[verify]**.
-- cargo-mutants: a timeout counts as caught and is reported separately; unviable mutants (that do not build) are left out of the share.
+- cargo-mutants: a timeout counts as caught and is reported separately; unviable mutants (that do not build) are left out of the share. The report must be complete (`end_time` set, every planned mutant reported) and the exit status must match it (0 all caught, 2 some missed, 3 some timed out); otherwise the gate fails.
 - `planted` uses the implementation mutants in the mutants file whose requirement is labelled tested, so the same planted bugs that the prover must reject are also checked against the tests. A mutant counts as caught only if the test command fails and its output reports a failed test (`test result: ... N failed` with N above 0, as cargo test and the C examples print); a failure with no such line (a build or harness error) is unviable, left out of the share and warned about.
 
 ### Kani backend
@@ -428,6 +427,7 @@ Any other text in the entry is for people.
   - `mutate-tested`: `tool`, `command`, `caught`, `missed`, `timeout`, `unviable`, `min_caught`, `min_source` and `survived` (one line per surviving mutant). The `planted` tool also writes `mutate-tested-mutants.json`.
   - `evidence`: `cited`, one entry per citation with `req`, `kind`, `id`, `path`, `producer`, `sha256` and `status` (`ok`, `missing`, `outside`, `unreadable` or `changed`).
 - `severity` is `error` or `warning`. `location` is a path relative to the config directory, optionally with `:line`, or empty.
+- Each gate result carries `config_sha256`, the SHA-256 of the `open-pdd.toml` it ran under. `receipt --with-results` shows a result from another configuration as `stale` and does not credit it.
 - Each gate also writes its own object, in the same shape, to `<results dir>/<gate>.json`. `verify` also writes `verify-output.txt`, `test` writes `test-output.txt` and `mutate` lists one entry per mutant (`id`, `req`, `what`, `status`: `caught`, `survived`, `invalid` or, for spec mutants, `missed`) under `data.mutants` in `mutate.json`, and as a plain array in `mutate-mutants.json`. For an implementation mutant that Verus rejected, the entry also has `failed_in` (the functions of the core file its errors fall in), `errors` (each Verus error message with its function) and `contract_failure`: true only if Verus reported `postcondition not satisfied` inside a function bound by a `[[contract]]`. When it is false the mutant still counts as caught, but the gate warns: a private loop invariant, assertion or helper contract rejected it, which does not show that the public specification notices the bug, so a person must review the saved output (`mutate-<id>-output.txt`, kept for every rejected mutant). `mutate-mutants.json` is reset to `[]` at the start of every run, so if the gate stops early (for example on an invalid mutants file, when `mutate.json` has no `data` field) it holds no entries from an earlier run. If the reset itself cannot be written, the gate fails without running any mutant.
 
 Agent adapters should run `open-pdd check --json`, show failing findings to the developer with their locations, and never edit a locked file to make a gate pass. If `contract` or `spec-lock` fails, the right response is a change request, not a code change.

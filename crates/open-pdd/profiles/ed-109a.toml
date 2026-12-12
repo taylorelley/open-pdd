@@ -123,12 +123,14 @@ id = "A-7.3"
 summary = "Test coverage of high-level requirements is achieved"
 levels = ["AL1", "AL2", "AL3", "AL4", "AL5"]
 gates = ["trace"]
+outside = "trace checks that each tested requirement has a citing test; crediting proof instead of tests for proved requirements (DO-333) and judging test adequacy are the applicant's review"
 
 [[objective]]
 id = "A-7.4"
 summary = "Test coverage of low-level requirements is achieved"
 levels = ["AL1", "AL2", "AL3", "AL4"]
 gates = ["trace"]
+outside = "trace checks that each tested requirement has a citing test; crediting proof instead of tests for proved requirements (DO-333) and judging test adequacy are the applicant's review"
 
 [[objective]]
 id = "A-7.5"

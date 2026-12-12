@@ -77,6 +77,7 @@ gates = ["contract", "verify"]
 id = "ED153-VER-TEST"
 summary = "Software is verified against its requirements by test"
 gates = ["test", "trace"]
+outside = "trace checks that each tested requirement has a citing test; crediting proof instead of tests and judging test adequacy are the applicant's review"
 
 [[objective]]
 id = "ED153-VER-COV"

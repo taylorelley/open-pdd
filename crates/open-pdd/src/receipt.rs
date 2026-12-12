@@ -294,13 +294,15 @@ fn objectives(p: &Project, run: Option<&RunInfo>) -> Vec<ObjectiveRow> {
                 format!("missing {}", missing.join(", ")),
             )
         } else if o.gates.is_empty() {
-            (
-                "met".to_string(),
-                o.outside
-                    .clone()
-                    .map(|s| format!("work product present; also {s}"))
-                    .unwrap_or_else(|| "work product present".into()),
-            )
+            match &o.outside {
+                // Part of the objective is outside open-pdd: it stays open
+                // until that part is shown, whatever open-pdd shows.
+                Some(s) => (
+                    "open".to_string(),
+                    format!("work product present; still open: {s}"),
+                ),
+                None => ("met".to_string(), "work product present".into()),
+            }
         } else if let Some(run) = run {
             let bad: Vec<String> = o
                 .gates
@@ -312,24 +314,21 @@ fn objectives(p: &Project, run: Option<&RunInfo>) -> Vec<ObjectiveRow> {
                 })
                 .collect();
             if bad.is_empty() {
-                (
-                    "met".to_string(),
-                    o.outside
-                        .clone()
-                        .map(|s| format!("gates passed; also {s}"))
-                        .unwrap_or_else(|| "gates passed".into()),
-                )
+                match &o.outside {
+                    Some(s) => ("open".to_string(), format!("gates passed; still open: {s}")),
+                    None => ("met".to_string(), "gates passed".into()),
+                }
             } else {
                 ("open".to_string(), bad.join(", "))
             }
         } else {
-            (
-                "by gates".to_string(),
-                o.outside
-                    .clone()
-                    .map(|s| format!("result in the CI receipt; also {s}"))
-                    .unwrap_or_else(|| "result in the CI receipt".into()),
-            )
+            match &o.outside {
+                Some(s) => (
+                    "open".to_string(),
+                    format!("gate results in the CI receipt; still open: {s}"),
+                ),
+                None => ("by gates".to_string(), "result in the CI receipt".into()),
+            }
         };
         out.push(ObjectiveRow {
             id: o.id.clone(),
@@ -352,6 +351,7 @@ fn run_info(p: &Project) -> RunInfo {
     let mut verus_version = None;
     let mut coverage_tool = None;
     let mut survived_mutants = Vec::new();
+    let config_hash = spec_lock::sha256_file(&p.loaded.path).ok();
     for g in GATE_ORDER {
         let v: Option<Value> = std::fs::read_to_string(dir.join(format!("{g}.json")))
             .ok()
@@ -374,8 +374,16 @@ fn run_info(p: &Project) -> RunInfo {
                     .into_iter()
                     .flatten()
                     .collect();
+                    let mut parts = parts;
+                    parts.extend(
+                        t["printed"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|x| x.as_str().map(String::from)),
+                    );
                     if !parts.is_empty() {
-                        coverage_tool = Some(parts.join(", "));
+                        coverage_tool = Some(parts.join("; "));
                     }
                 }
                 if *g == "mutate-tested" {
@@ -386,10 +394,20 @@ fn run_info(p: &Project) -> RunInfo {
                         .filter_map(|m| m.as_str().map(String::from))
                         .collect();
                 }
+                let summary = v["summary"].as_str().unwrap_or("").to_string();
+                let status = if v["config_sha256"].as_str() != config_hash.as_deref() {
+                    // A result from another configuration (or one that does
+                    // not say) is not evidence for this one.
+                    "stale".to_string()
+                } else if summary == "not configured" {
+                    "not configured".to_string()
+                } else {
+                    v["status"].as_str().unwrap_or("unknown").to_string()
+                };
                 GateLine {
                     gate: g.to_string(),
-                    status: v["status"].as_str().unwrap_or("unknown").to_string(),
-                    summary: v["summary"].as_str().unwrap_or("").to_string(),
+                    status,
+                    summary,
                 }
             }
             None => GateLine {

@@ -201,7 +201,7 @@ def main() -> int:
             if gate == "spec-lock" and not have["pdd.lock"]:
                 skip(gate, "no pdd.lock yet (the approver runs `open-pdd lock` after R3)")
                 continue
-            if gate in ("trace", "escape-hatch") and not (have["trusted.md"] and have["src/verified.rs"]):
+            if gate in ("trace", "escape-hatch", "evidence") and not (have["trusted.md"] and have["src/verified.rs"]):
                 skip(gate, "needs trusted.md (stage 3) and src/verified.rs (stage 4)")
                 continue
             if gate in ("contract", "mutate") and not have["src/verified.rs"]:

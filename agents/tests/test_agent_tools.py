@@ -1214,6 +1214,9 @@ class ProfileDataTests(unittest.TestCase):
 
     def test_signed_profiles_match_the_profile_files(self):
         import tomllib
+        tools = str(AGENTS / "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
         import pdd_approve
         profiles = AGENTS.parent / "crates" / "open-pdd" / "profiles"
         want = set()

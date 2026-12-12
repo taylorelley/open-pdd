@@ -48,14 +48,11 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Coverage {
     /// Command that writes an LLVM coverage JSON export (`llvm-cov export`
-    /// or `cargo llvm-cov --json`) to `report`. Runs in the workspace root
-    /// with OPEN_PDD_COVERAGE_REPORT set to the report's absolute path.
+    /// or `cargo llvm-cov --json`) to the path in OPEN_PDD_COVERAGE_REPORT
+    /// (`<results dir>/coverage-llvm.json`). Runs in the workspace root.
     /// Default (Rust): `cargo llvm-cov -p <package> --json --summary-only`.
     #[serde(default)]
     pub command: Vec<String>,
-    /// Where the command writes the export, relative to this file.
-    #[serde(default = "coverage_report")]
-    pub report: String,
     /// Add `--branch` to the default Rust command (needs a nightly toolchain).
     #[serde(default)]
     pub branch: bool,
@@ -88,10 +85,6 @@ pub struct Coverage {
 pub struct CoverageExclude {
     pub path: String,
     pub entry: String,
-}
-
-fn coverage_report() -> String {
-    "pdd/results/coverage-llvm.json".into()
 }
 
 #[derive(Debug, Deserialize)]

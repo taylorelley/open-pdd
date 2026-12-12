@@ -32,7 +32,7 @@ pub fn run_one(
     project: &crate::project::Project,
     baseline: Option<&str>,
 ) -> Option<crate::report::GateResult> {
-    Some(match name {
+    let mut r = match name {
         "spec-lock" => spec_lock::run(&project.loaded, baseline),
         "trace" => trace::run(project),
         "escape-hatch" => escape::run(project),
@@ -44,5 +44,7 @@ pub fn run_one(
         "mutate" => tools::mutate(project),
         "mutate-tested" => mutate_tested::run(project),
         _ => return None,
-    })
+    };
+    r.config_sha256 = spec_lock::sha256_file(&project.loaded.path).ok();
+    Some(r)
 }

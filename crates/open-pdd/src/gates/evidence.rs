@@ -14,6 +14,13 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 pub fn sha256_file(path: &std::path::Path) -> Result<String, String> {
+    // Only a regular file: reading a named pipe or device could block or
+    // never end.
+    let meta =
+        std::fs::metadata(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     Ok(format!("{:x}", Sha256::digest(&bytes)))
 }
@@ -23,7 +30,20 @@ pub fn run(p: &Project) -> GateResult {
     let mut f = Findings::default();
     let reqs = p.req_ids();
     let cites = &l.cfg.evidence;
-    let ws = l.workspace().canonicalize().ok();
+    let ws = match l.workspace().canonicalize() {
+        Ok(w) => w,
+        Err(e) if !cites.is_empty() => {
+            f.error(
+                l.config_rel(),
+                format!(
+                    "cannot resolve the workspace {}: {e}; cited records must be shown to be inside it",
+                    l.cfg.project.workspace
+                ),
+            );
+            return f.into_result("evidence", "workspace not found", json!(null));
+        }
+        Err(_) => std::path::PathBuf::new(),
+    };
     let mut ok = 0usize;
     let mut rows = Vec::new();
     for e in cites {
@@ -43,7 +63,7 @@ pub fn run(p: &Project) -> GateResult {
                 f.error(loc.as_str(), format!("record {} not found: {err}", e.path));
                 "missing"
             }
-            Ok(abs) if ws.as_ref().is_some_and(|w| !abs.starts_with(w)) => {
+            Ok(abs) if !abs.starts_with(&ws) => {
                 f.error(
                     loc.as_str(),
                     format!("record {} is outside the workspace; keep evidence in the repository or its evidence bundle", e.path),

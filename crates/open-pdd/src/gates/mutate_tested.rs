@@ -57,6 +57,13 @@ pub fn parse_cargo_mutants(text: &str) -> Result<(Counts, Vec<String>), String> 
     if !baseline_ok {
         return Err("the unmutated baseline did not pass its tests".into());
     }
+    // cargo-mutants rewrites outcomes.json after each mutant and sets
+    // end_time only when the run finishes: a report without it is partial.
+    if v["end_time"].is_null() {
+        return Err(
+            "the run did not finish (no end_time): a partial report is not evidence".into(),
+        );
+    }
     let mut c = Counts::default();
     let mut missed = Vec::new();
     for o in outcomes {
@@ -244,7 +251,7 @@ fn cargo_mutants(p: &Project, t: &MutateTested, f: &mut Findings) -> Outcome {
     } else {
         t.command.clone()
     };
-    let run = match run_command(&cmd, &ws) {
+    let run = match run_with_code(&cmd, &ws) {
         Ok(r) => r,
         Err(e) => {
             f.error(
@@ -272,7 +279,48 @@ fn cargo_mutants(p: &Project, t: &MutateTested, f: &mut Findings) -> Outcome {
         }
     };
     match parse_cargo_mutants(&text) {
-        Ok((c, missed)) => Some((c, missed, cmd)),
+        Ok((c, missed)) => {
+            if let Some(total) = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| v["total_mutants"].as_u64())
+            {
+                if total != c.viable() + c.unviable {
+                    f.error(
+                        "",
+                        format!(
+                            "{}: {} mutants reported of {total} planned: the run is incomplete",
+                            outcomes.display(),
+                            c.viable() + c.unviable
+                        ),
+                    );
+                    return None;
+                }
+            }
+            // cargo-mutants exits 0 (all caught), 2 (some missed) or 3
+            // (some timed out) after a complete run; anything else is a
+            // failure of the command, whatever the report says.
+            let expected = match run.code {
+                Some(0) => c.missed == 0 && c.timeout == 0,
+                Some(2) => c.missed > 0,
+                Some(3) => c.timeout > 0,
+                _ => false,
+            };
+            if !expected {
+                f.error(
+                    "",
+                    format!(
+                        "`{}` exited with {} which does not match its report ({} missed, {} timed out); see {}/mutate-tested-output.txt",
+                        cmd.join(" "),
+                        run.code.map(|c| c.to_string()).unwrap_or_else(|| "a signal".into()),
+                        c.missed,
+                        c.timeout,
+                        l.cfg.results.dir
+                    ),
+                );
+                return None;
+            }
+            Some((c, missed, cmd))
+        }
         Err(e) => {
             f.error("", format!("{}: {e}", outcomes.display()));
             None
@@ -349,7 +397,13 @@ fn planted(p: &Project, f: &mut Findings) -> Outcome {
         return None;
     }
     let crate_rel = rel_path(&ws_abs, &cfg_abs);
-    let work = std::env::temp_dir().join(format!("open-pdd-mutate-tested-{}", std::process::id()));
+    // Clear the per-mutant list first, so a run that stops early never
+    // leaves an earlier run's entries looking current.
+    if let Err(e) = try_save(l, "mutate-tested-mutants.json", "[]") {
+        f.error("", e);
+        return None;
+    }
+    let work = unique_temp("open-pdd-mutate-tested");
     if let Err(e) = remove_copy(&work) {
         f.error("", e);
         return None;
@@ -440,4 +494,40 @@ pub fn failed_tests(output: &str) -> u64 {
         .captures_iter(output)
         .map(|c| c[1].parse::<u64>().unwrap_or(0))
         .sum()
+}
+
+struct CodedRun {
+    code: Option<i32>,
+    output: String,
+}
+
+fn run_with_code(cmd: &[String], cwd: &Path) -> Result<CodedRun, String> {
+    let (prog, args) = cmd.split_first().ok_or("empty command")?;
+    let out = std::process::Command::new(prog)
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .map_err(|e| format!("could not run `{}`: {e}", cmd.join(" ")))?;
+    Ok(CodedRun {
+        code: out.status.code(),
+        output: format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    })
+}
+
+/// A temporary directory path no other run in this or another process uses.
+pub(crate) fn unique_temp(prefix: &str) -> std::path::PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "{prefix}-{}-{}-{nanos}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ))
 }

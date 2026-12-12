@@ -73,9 +73,22 @@ jobs:
         run: $PDD --config "$CRATE" receipt --check
 
       - name: Known-answer suite (draft tool qualification data)
+        if: always() && hashFiles('target/release/open-pdd') != ''
         run: |
-          $PDD qualify --out qualify-report.md --json qualify-report.json
-          cat qualify-report.md >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          $PDD qualify --out qualify-report.md --json qualify-report.json || status=$?
+          cat qualify-report.md >> "$GITHUB_STEP_SUMMARY" || true
+          exit "$status"
+
+      - name: Keep known-answer report
+        if: always() && matrix.example == 'flight-plan-validator'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualify-report
+          path: |
+            qualify-report.md
+            qualify-report.json
+          if-no-files-found: warn
 
   verify:
     name: Verus proofs, tests and mutation check (${{ matrix.example }})

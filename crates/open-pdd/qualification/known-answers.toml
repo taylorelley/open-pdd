@@ -420,6 +420,28 @@ sha256 = "@sha256:evidence/RUN-1.json"
 producer = "synthetic"
 '''
 
+[[case]]
+id = "KAT-EVI-05"
+tor = "TOR-EVI-01"
+gate = "evidence"
+expect = "fail"
+finding = "cannot resolve the workspace"
+description = "With citations, a workspace that cannot be resolved fails instead of skipping the containment check."
+[case.edit]
+"open-pdd.toml" = [['package = "kat-base"', "package = \"kat-base\"\nworkspace = \"missing\""]]
+[case.files]
+"evidence/DIFF-1.json" = '{"synthetic": true}'
+[case.append]
+"open-pdd.toml" = '''
+[[evidence]]
+req = "KAT-02"
+kind = "diff-run"
+id = "DIFF-1"
+path = "evidence/DIFF-1.json"
+sha256 = "@sha256:evidence/DIFF-1.json"
+producer = "synthetic"
+'''
+
 # ---- verify and test (stand-in commands: the gates' reading of tool output) ----
 
 [[case]]
@@ -659,6 +681,26 @@ require_signoff = true
 [coverage]
 command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
 mcdc_none_entry = "TCB-01"
+'''
+
+[[case]]
+id = "KAT-COV-10"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "summary.lines is missing or invalid"
+description = "A report whose file summary has no counts fails instead of scoring 100%."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {}}
+]}]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 100.0
 '''
 
 # ---- mutate-tested (planted mutants against a stand-in test command) -------------

@@ -60,7 +60,7 @@ tool qualification level is not claimed **[verify]**.
 
 | ID | Requirement | Shown by |
 |---|---|---|
-| TOR-EVI-01 | A cited record that is missing, outside the workspace, or whose SHA-256 differs from the citation fails. | KAT-EVI-01, -02, -03; `tests/kani.rs` |
+| TOR-EVI-01 | A cited record that is missing, not a regular file, outside the workspace (or the workspace cannot be resolved), or whose SHA-256 differs from the citation fails. | KAT-EVI-01, -02, -03, -05; `tests/kani.rs` |
 | TOR-EVI-02 | A citation for an undefined requirement fails. | KAT-EVI-04 |
 
 ## verify
@@ -79,7 +79,7 @@ tool qualification level is not claimed **[verify]**.
 
 | ID | Requirement | Shown by |
 |---|---|---|
-| TOR-COV-01 | Coverage of the files in scope below any threshold in force fails the gate; at or above passes. Spec files and files outside the crate are not counted. | KAT-COV-01, -02; CI on both ring-buffer examples |
+| TOR-COV-01 | Coverage of the files in scope below any threshold in force fails the gate; at or above passes. Spec files and files outside the crate are not counted. A report with missing or invalid line or region counts fails. | KAT-COV-01, -02, -10; CI on both ring-buffer examples |
 | TOR-COV-02 | An exclusion without a register entry fails; an exclusion with one leaves the file out of the figures and is listed in the receipt. | KAT-COV-03, -04 |
 | TOR-COV-03 | A profile level's coverage criterion is enforced: the metric must be measured and meet the floor, which wins over a lower configured threshold; missing `[coverage]` fails. A required MC/DC metric with no conditions in the report fails unless a register entry named in `mcdc_none_entry` records that none exist. | KAT-COV-05, -06, -07, -08, -09 |
 
@@ -87,7 +87,7 @@ tool qualification level is not claimed **[verify]**.
 
 | ID | Requirement | Shown by |
 |---|---|---|
-| TOR-MUT-01 | `mutate-tested` fails when the tests catch a smaller share of mutants of tested code than the threshold in force. A mutant counts as caught only when the tests ran and reported a failure, never when it broke the build. | KAT-MUT-01, -02, -03; CI on both ring-buffer examples |
+| TOR-MUT-01 | `mutate-tested` fails when the tests catch a smaller share of mutants of tested code than the threshold in force. A mutant counts as caught only when the tests ran and reported a failure, never when it broke the build. A partial cargo-mutants report, or an exit status that does not match the report, fails. | KAT-MUT-01, -02, -03; CI on both ring-buffer examples |
 | TOR-MUT-02 | `mutate` fails when any planted implementation mutant verifies, when a spec mutant is not rejected by its named lemmas, or when the unmutated code does not verify. | `tests/gates.rs`, `tests/kani.rs`, `tests/c.rs`; CI `verify`, `kani`, `c-gates` jobs |
 
 ## receipt
@@ -95,6 +95,7 @@ tool qualification level is not claimed **[verify]**.
 | ID | Requirement | Shown by |
 |---|---|---|
 | TOR-RCP-01 | `receipt --check` fails when the committed receipt differs from the one the inputs generate. | `tests/gates.rs`; CI `gates` job |
+| TOR-RCP-03 | An objective is `met` only when every named gate passed under the current configuration (a result from another configuration is `stale`), every work product exists, and nothing is left `outside`. | `tests/kani.rs` receipt tests |
 | TOR-RCP-02 | The receipt shows every requirement with its label and evidence, every register entry with its sign-off status, cited external evidence, coverage exclusions, and the profile's objective matrix for the configured level. | `tests/kani.rs` receipt tests |
 
 ## What open-pdd does not check

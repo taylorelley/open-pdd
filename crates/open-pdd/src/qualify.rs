@@ -216,7 +216,7 @@ pub fn cases() -> Result<Vec<Case>, String> {
 /// temporary directory, removed afterwards.
 pub fn run() -> Result<Report, String> {
     let s = suite()?;
-    let root = std::env::temp_dir().join(format!("open-pdd-qualify-{}", std::process::id()));
+    let root = crate::gates::mutate_tested::unique_temp("open-pdd-qualify");
     let _ = std::fs::remove_dir_all(&root);
     let mut cases = Vec::new();
     for (i, c) in s.case.iter().enumerate() {

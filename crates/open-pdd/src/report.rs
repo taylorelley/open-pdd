@@ -32,6 +32,10 @@ pub struct GateResult {
     pub findings: Vec<Finding>,
     #[serde(skip_serializing_if = "Value::is_null")]
     pub data: Value,
+    /// SHA-256 of the open-pdd.toml the gate ran under, so a receipt never
+    /// credits a result from an earlier configuration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_sha256: Option<String>,
 }
 
 /// Collects findings for one gate.
@@ -71,6 +75,7 @@ impl Findings {
             summary: summary.into(),
             findings: self.0,
             data,
+            config_sha256: None,
         }
     }
 }
