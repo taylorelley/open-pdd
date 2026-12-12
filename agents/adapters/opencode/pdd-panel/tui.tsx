@@ -77,11 +77,13 @@ async function py(
     })
     // A backstop so the panel is never busy for ever: the tools stop their own children first.
     let killed = false
+    let treeKill: Promise<number> | undefined
     const timer = setTimeout(() => {
       killed = true
       if (process.platform === "win32") {
         // Windows has no SIGTERM for pdd_panel.py to catch: stop the whole tree here.
-        Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)], { stdout: "ignore", stderr: "ignore" })
+        treeKill = Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)], { stdout: "ignore", stderr: "ignore" })
+          .exited
       } else {
         proc.kill() // SIGTERM: pdd_panel.py stops the gate runner's process group, then exits
       }
@@ -89,6 +91,10 @@ async function py(
     const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
     const code = await proc.exited
     clearTimeout(timer)
+    // The tree is gone before the panel reports the run stopped (and stops being busy).
+    if (treeKill && (await treeKill) !== 0) {
+      return { ok: false, out: `${script} was stopped, but taskkill could not confirm its child processes ended.` }
+    }
     if (killed) return { ok: false, out: `${script} did not finish within ${limitS} s and was stopped.\n${out}${err}` }
     return { ok: code === 0, out: out + (err ? `\n${err}` : "") }
   } catch (e) {
