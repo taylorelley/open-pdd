@@ -83,21 +83,22 @@ async function py(
     const backstop = new Promise<Result>(resolve => {
       timer = setTimeout(async () => {
         fired = true
-        const stopped = `${script} did not finish within ${limitS} s and was stopped.`
+        const late = `${script} did not finish within ${limitS} s`
         try {
           if (process.platform === "win32") {
             // Windows has no SIGTERM for pdd_panel.py to catch: stop the whole tree here, and wait for it.
             const code = await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)],
               { stdout: "ignore", stderr: "ignore" }).exited
-            resolve({ ok: false, out: code === 0 ? stopped
-              : `${stopped} taskkill could not confirm that its child processes ended (exit ${code}).` })
+            resolve({ ok: false, out: code === 0 ? `${late} and was stopped.`
+              : `${late}. Stopping it is NOT confirmed (taskkill exit ${code}): check for leftover processes.` })
           } else {
             proc.kill() // SIGTERM: pdd_panel.py stops the gate runner's process group, then exits
-            await Promise.race([proc.exited, new Promise(r => setTimeout(r, 10000))])
-            resolve({ ok: false, out: stopped })
+            const exited = await Promise.race([proc.exited.then(() => true), new Promise<boolean>(r => setTimeout(() => r(false), 10000))])
+            resolve({ ok: false, out: exited ? `${late} and was stopped.`
+              : `${late}. Stopping it is NOT confirmed (still running after 10 s): check for leftover processes.` })
           }
         } catch (e) {
-          resolve({ ok: false, out: `${stopped} Stopping it failed: ${String(e)}` })
+          resolve({ ok: false, out: `${late}. Stopping it failed (${String(e)}): check for leftover processes.` })
         }
       }, (limitS + 30) * 1000)
     })
