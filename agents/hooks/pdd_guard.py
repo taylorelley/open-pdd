@@ -9,7 +9,9 @@ its agent's tool call into this script's input.
                             (tool is edit, write, patch, multiedit or bash;
                             args use filePath/oldString/newString/replaceAll/
                             content/edits/command/workdir/patchText;
-                            cwd is the agent's project directory)
+                            cwd is the agent's project directory; an optional
+                            "root" names the project root, else it is found
+                            from cwd)
 
 Exit 0 allows the call. Exit 2 refuses it, with the reason on stderr for the
 agent to read.
@@ -332,7 +334,8 @@ def main() -> int:
             tool, args, cwd = event.get("tool", ""), event.get("args", {}) or {}, event.get("cwd") or os.getcwd()
         tool = tool.lower()
         cwdp = pathlib.Path(cwd)
-        root = find_root(cwdp)
+        root = pathlib.Path(event["root"]).resolve() if event.get("root") and "--claude" not in sys.argv \
+            else find_root(cwdp)
         cfg = load_config(root)
         if tool in ("write", "edit", "multiedit"):
             check_write(tool, args, args.get("filePath") or "", cwdp, root, cfg)

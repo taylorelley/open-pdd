@@ -51,6 +51,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import sys
 
@@ -152,7 +153,8 @@ def render_opencode_plugin(p: dict, global_install: bool) -> str:
     guard = json.dumps(str(SRC / "hooks" / "pdd_guard.py")) if global_install else "null"
     for key, value in (("GUARD_SCRIPT", guard),
                        ("REQUIRE_OPT_IN", "true" if global_install else "false"),
-                       ("PLUGIN_ID", json.dumps("open-pdd.guard.global" if global_install else "open-pdd.guard"))):
+                       ("PLUGIN_ID", json.dumps("open-pdd.guard.global" if global_install else "open-pdd.guard")),
+                       ("HOOKS_JSON", json.dumps(p["HOOKS"]))):
         text = text.replace("{{" + key + "}}", value)
     return text
 
@@ -177,6 +179,11 @@ def global_config_dir() -> pathlib.Path:
 
 def render_global() -> dict[str, str]:
     """OpenCode files for its global config directory, pointing at this clone by absolute path."""
+    if shlex.quote(str(SRC)) != str(SRC):
+        # The steps put these paths into shell commands unquoted.
+        raise SystemExit(f"install --global: the open-pdd clone's path ({SRC}) has spaces or shell special "
+                         "characters, which the commands cannot use unquoted. Move the clone to a plain path "
+                         "and re-run.")
     p = {"in_place": False, "WORKFLOW": (SRC / "workflow").as_posix(), "TOOLS": (SRC / "tools").as_posix(),
          "HOOKS": (SRC / "hooks").as_posix()}
     files: dict[str, str] = {}

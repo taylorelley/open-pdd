@@ -137,8 +137,11 @@ class OpenCodeEndToEnd(unittest.TestCase):
         env = {**os.environ, "PWD": str(proj), "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"),
                "XDG_DATA_HOME": str(self.home / ".local/share"), "XDG_STATE_HOME": str(self.home / ".local/state"),
                "XDG_CACHE_HOME": str(self.home / ".cache"), "OPENCODE_DISABLE_MODELS_FETCH": "1"}
+        env.pop("CLAUDE_PROJECT_DIR", None)  # it would point the guard at another root
         cmd = [OPENCODE, "run"] + self.standalone + ["-m", "mock/m", "go"]
+        self.model.results.clear()  # each call must produce its own result
         proc = subprocess.run(cmd, cwd=proj, env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(proc.returncode, 0, f"opencode run failed:\n{proc.stdout}\n{proc.stderr}")
         self.assertTrue(self.model.results, f"OpenCode reported no tool result:\n{proc.stdout}\n{proc.stderr}")
         if os.environ.get("PDD_E2E_DEBUG"):
             print(f"\n--- {tool} {args}\n{proc.stdout[-1500:]}\n{proc.stderr[-1500:]}\nresult: {self.model.results[-1]}")
@@ -173,6 +176,14 @@ class OpenCodeEndToEnd(unittest.TestCase):
         self.assertEqual((other / "AGENTS.md").read_text(), "free\n")
         opted = self.project("opted", install=False, opt_in=True)
         self.assert_refused(opted, "AGENTS.md", "write", {"path": "AGENTS.md", "content": "gone\n"})
+        # A git repository nested in the opted-in project has not opted in itself.
+        nested = opted / "vendor" / "lib"
+        nested.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
+        (nested / "AGENTS.md").write_text("# Rules\n")
+        result = self.run_tool(nested, "write", {"path": "AGENTS.md", "content": "free\n"})
+        self.assertNotIn("open-pdd guard", result)
+        self.assertEqual((nested / "AGENTS.md").read_text(), "free\n")
 
 
 if __name__ == "__main__":

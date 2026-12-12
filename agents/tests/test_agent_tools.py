@@ -554,6 +554,35 @@ class GateRunnerAndInstallerTests(Base):
         self.assertFalse((out / "commands" / "pdd-retired.md").exists())
         self.assertTrue((out / "commands" / "mine.md").exists())
 
+    def test_explicit_root_selects_that_projects_config(self):
+        # The global OpenCode guard names the opted-in root, which may sit below the git root.
+        sub = self.root / "sub"
+        sub.mkdir()
+        (sub / "pdd-agent.json").write_text(json.dumps({"protected": ["custom.txt"]}))
+        event = {"tool": "write", "args": {"filePath": "custom.txt", "content": "x"}, "cwd": str(sub)}
+        self.assertEqual(run([sys.executable, str(GUARD)], sub, json.dumps(event)).returncode, 0)
+        refused = run([sys.executable, str(GUARD)], sub, json.dumps({**event, "root": str(sub)}))
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("custom.txt is protected", refused.stderr)
+
+    def test_global_install_refuses_a_clone_path_the_commands_cannot_quote(self):
+        sys.path.insert(0, str(AGENTS.parent / "scripts"))
+        import pdd_agents
+        saved = pdd_agents.SRC
+        try:
+            pdd_agents.SRC = pathlib.Path("/tmp/My Projects/open-pdd/agents")
+            with self.assertRaises(SystemExit) as caught:
+                pdd_agents.render_global()
+            self.assertIn("spaces or shell special characters", str(caught.exception))
+        finally:
+            pdd_agents.SRC = saved
+
+    def test_global_plugin_escapes_the_hooks_path(self):
+        sys.path.insert(0, str(AGENTS.parent / "scripts"))
+        import pdd_agents
+        plugin = pdd_agents.render_opencode_plugin({"WORKFLOW": "w", "TOOLS": "t", "HOOKS": 'a"b'}, True)
+        self.assertIn('join(root, "a\\"b", "pdd_guard.py")', plugin)
+
 
 if __name__ == "__main__":
     unittest.main()

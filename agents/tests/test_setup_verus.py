@@ -67,6 +67,17 @@ class SetupVerusPreflight(unittest.TestCase):
         self.assertIn(f"about {2 * (free * 6 // 10)} MB is needed there", out.stderr)
         self.assertFalse(self.install.exists())
 
+    def test_override_is_decimal_and_validated(self):
+        self.fake("rustup", "curl", "unzip", "sha256sum")
+        free = int(subprocess.run(["df", "-Pm", str(self.tmp)], capture_output=True, text=True,
+                                  check=True).stdout.splitlines()[1].split()[3])
+        out = self.run_script(SETUP_VERUS_MIN_FREE_MB="0" + str(free + 1))  # leading zero: still decimal
+        self.assertIn(f"about {2 * (free + 1)} MB is needed there", out.stderr)
+        out = self.run_script(SETUP_VERUS_MIN_FREE_MB="lots")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("must be a whole number of MB", out.stderr)
+        self.assertFalse(self.install.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -40,11 +40,14 @@ const GUARD_SCRIPT: string | null = null
 const REQUIRE_OPT_IN: boolean = false
 
 // The nearest directory, from `start` up, holding pdd-agent.json (the installer
-// writes one into every open-pdd project). Undefined if there is none.
+// writes one into every open-pdd project). The search stops at the top of the
+// git repository it starts in, so a repository nested inside an opted-in
+// project does not inherit its opt-in. Undefined if there is none.
 function optInRoot(start: string): string | undefined {
   let dir = start
   for (;;) {
     if (existsSync(join(dir, "pdd-agent.json"))) return dir
+    if (existsSync(join(dir, ".git"))) return undefined
     const up = dirname(dir)
     if (up === dir) return undefined
     dir = up
@@ -59,9 +62,16 @@ function check(directory: string, worktree: string, tool: string, args: unknown)
   const a: Record<string, unknown> = { ...((args as Record<string, unknown>) ?? {}) }
   // V2 file tools take `path`; the guard reads V1's `filePath`.
   if (a.filePath === undefined && typeof a.path === "string") a.filePath = a.path
+  // A global install names the project root it opted into, so the guard reads that
+  // root's pdd-agent.json; a per-project install lets the guard find the root.
+  const event = REQUIRE_OPT_IN ? { tool: name, args: a, cwd: directory, root } : { tool: name, args: a, cwd: directory }
+  // CLAUDE_PROJECT_DIR belongs to Claude Code; inherited here it would point the guard elsewhere.
+  const env = { ...process.env }
+  delete env.CLAUDE_PROJECT_DIR
   const proc = spawnSync("python3", [GUARD_SCRIPT ?? join(root, "agents/hooks", "pdd_guard.py")], {
-    input: JSON.stringify({ tool: name, args: a, cwd: directory }),
+    input: JSON.stringify(event),
     encoding: "utf8",
+    env,
   })
   if (proc.status !== 0) {
     throw new Error(

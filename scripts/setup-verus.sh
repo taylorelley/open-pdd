@@ -66,6 +66,14 @@ if [[ -n "${VERUS_RUST_TOOLCHAIN:-}" ]] && command -v rustup >/dev/null 2>&1 \
   toolchain_installed=true
 fi
 min_override="${SETUP_VERUS_MIN_FREE_MB:-}"
+if [[ -n "$min_override" ]]; then
+  if [[ "$min_override" =~ ^[0-9]+$ ]]; then
+    min_override=$(( 10#$min_override ))  # decimal, even with leading zeros
+  else
+    problems+=("SETUP_VERUS_MIN_FREE_MB must be a whole number of MB (0 skips the space checks); it is '$min_override'.")
+    min_override=0
+  fi
+fi
 if [[ "$min_override" != "0" ]]; then
   rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
   # What goes where. The download is kept in the install directory, so Verus
