@@ -79,19 +79,25 @@ async function py(
     // When it fires, its own outcome is the answer; the panel does not wait on the child's pipes.
     type Result = { ok: boolean; out: string }
     let timer: ReturnType<typeof setTimeout> | undefined
+    let fired = false
     const backstop = new Promise<Result>(resolve => {
       timer = setTimeout(async () => {
+        fired = true
         const stopped = `${script} did not finish within ${limitS} s and was stopped.`
-        if (process.platform === "win32") {
-          // Windows has no SIGTERM for pdd_panel.py to catch: stop the whole tree here, and wait for it.
-          const code = await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)],
-            { stdout: "ignore", stderr: "ignore" }).exited
-          resolve({ ok: false, out: code === 0 ? stopped
-            : `${stopped} taskkill could not confirm that its child processes ended (exit ${code}).` })
-        } else {
-          proc.kill() // SIGTERM: pdd_panel.py stops the gate runner's process group, then exits
-          await Promise.race([proc.exited, new Promise(r => setTimeout(r, 10000))])
-          resolve({ ok: false, out: stopped })
+        try {
+          if (process.platform === "win32") {
+            // Windows has no SIGTERM for pdd_panel.py to catch: stop the whole tree here, and wait for it.
+            const code = await Bun.spawn(["taskkill", "/T", "/F", "/PID", String(proc.pid)],
+              { stdout: "ignore", stderr: "ignore" }).exited
+            resolve({ ok: false, out: code === 0 ? stopped
+              : `${stopped} taskkill could not confirm that its child processes ended (exit ${code}).` })
+          } else {
+            proc.kill() // SIGTERM: pdd_panel.py stops the gate runner's process group, then exits
+            await Promise.race([proc.exited, new Promise(r => setTimeout(r, 10000))])
+            resolve({ ok: false, out: stopped })
+          }
+        } catch (e) {
+          resolve({ ok: false, out: `${stopped} Stopping it failed: ${String(e)}` })
         }
       }, (limitS + 30) * 1000)
     })
@@ -102,7 +108,8 @@ async function py(
     })()
     const result = await Promise.race([finished, backstop])
     clearTimeout(timer)
-    return result
+    // Once the backstop has fired, its outcome (after the stop finishes) is the answer.
+    return fired ? await backstop : result
   } catch (e) {
     return { ok: false, out: `Could not run ${script}: ${String(e)}` }
   }
