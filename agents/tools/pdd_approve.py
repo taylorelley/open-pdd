@@ -574,7 +574,15 @@ def open_questions_problem(crate: pathlib.Path, text: str | None = None) -> str 
             "it, before R1.")
 
 
+PANEL_VIA = ("panel:claude-code", "panel:opencode")
+
+
 def via_label() -> str:
+    # The TUI panels (docs/agents.md section 3.4) run this tool as a child
+    # process without the agent's environment, so they name themselves. Like
+    # every `via`, this is self-declared, not proof of who pressed.
+    if os.environ.get("PDD_APPROVE_VIA") in PANEL_VIA:
+        return os.environ["PDD_APPROVE_VIA"]
     if os.environ.get("CLAUDECODE"):
         return "tui:claude-code"
     if os.environ.get("OPENCODE") or os.environ.get("OPENCODE_BIN_PATH"):
