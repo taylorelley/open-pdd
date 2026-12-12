@@ -250,25 +250,40 @@ def load_jsonc(path: pathlib.Path) -> dict:
     if not path.exists():
         return {}
     text = path.read_text(encoding="utf-8")
-    out, i, n = [], 0, len(text)
+    out: list[str] = []
+    i, n = 0, len(text)
+
+    def skip_blank(j: int) -> int:
+        """Past whitespace and comments, from j."""
+        while j < n:
+            if text[j].isspace():
+                j += 1
+            elif text.startswith("//", j):
+                while j < n and text[j] != "\n":
+                    j += 1
+            elif text.startswith("/*", j):
+                end = text.find("*/", j + 2)
+                j = n if end < 0 else end + 2
+            else:
+                break
+        return j
+
     while i < n:
         c = text[i]
-        if c == '"':
+        if c == '"':  # a string is copied as it is, commas and slashes included
             j = i + 1
             while j < n and text[j] != '"':
                 j += 2 if text[j] == "\\" else 1
             out.append(text[i:j + 1])
             i = j + 1
-        elif text.startswith("//", i):
-            while i < n and text[i] != "\n":
-                i += 1
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            i = n if end < 0 else end + 2
+        elif text.startswith("//", i) or text.startswith("/*", i):
+            i = skip_blank(i)
+        elif c == "," and skip_blank(i + 1) < n and text[skip_blank(i + 1)] in "}]":
+            i += 1  # a trailing comma
         else:
             out.append(c)
             i += 1
-    data = json.loads(re.sub(r",(\s*[}\]])", r"\1", "".join(out)))
+    data = json.loads("".join(out))
     if not isinstance(data, dict):
         raise SystemExit(f"{path}: expected a JSON object")
     return data

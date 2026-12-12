@@ -160,10 +160,11 @@ class PanelTests(Base):
         sys.path.insert(0, str(ROOT / "scripts"))
         import pdd_agents
         p = self.root / "tui.json"
-        p.write_text('{\n  // mine\n  "theme": "x", /* note */\n  "plugin": [["other", {"k": 1}],],\n}\n')
+        p.write_text('{\n  // mine\n  "theme": "x", /* note */\n'
+                     '  "plugin": [["other", {"k": 1, "s": "keep,} and ,] // here"}],],\n}\n')
         data = json.loads(pdd_agents.merge_tui_json(p))
         self.assertEqual(data["theme"], "x")
-        self.assertEqual(data["plugin"][0], ["other", {"k": 1}])
+        self.assertEqual(data["plugin"][0], ["other", {"k": 1, "s": "keep,} and ,] // here"}])
         self.assertIn(pdd_agents.PANEL_SPEC, data["plugin"])
 
     def test_gate_output_belongs_to_the_run_that_wrote_it(self):
