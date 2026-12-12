@@ -42,11 +42,11 @@ Assumptions the core relies on (each becomes a TCB entry at stage 3): <none, or 
 
 ## 4. Open questions
 
-None. <Or a numbered list, each with the recommended answer.>
+None. <Or a numbered list, each with the recommended answer. Once answered, add `Answered:` and the answer to the item and fold it into the requirements. R1 cannot be recorded while an item has no `Answered:` line.>
 
 ## 5. Sign-off
 
-Filled in by people only. Approval is recorded with `pdd_approve.py`, which locks this file.
+Filled in by people only. Approval is recorded with `/pdd-approve <crate> R1` in the agent's TUI or `pdd_approve.py approve` from a shell, which locks this file.
 
 | Item | Role | Name | Date |
 |---|---|---|---|

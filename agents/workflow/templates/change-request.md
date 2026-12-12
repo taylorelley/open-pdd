@@ -14,6 +14,8 @@
 
 ## Proposed change
 
+<Summary. The exact change is staged with `pdd_change.py propose` in CR-nnn.proposal.json, readable as CR-nnn.diff; a person applies it with `/pdd-approve <crate> CR-nnn accept`.>
+
 ```diff
 <exact new text>
 ```

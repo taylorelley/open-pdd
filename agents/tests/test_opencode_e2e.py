@@ -131,7 +131,7 @@ class OpenCodeEndToEnd(unittest.TestCase):
         """Have OpenCode run one tool call in proj; return the tool result OpenCode reported."""
         if not self.v2:  # V1 tool ids and argument names
             tool = {"shell": "bash"}.get(tool, tool)
-            args = {("filePath" if k == "path" else k): v for k, v in args.items()}
+            args = {{"path": "filePath", "id": "name"}.get(k, k): v for k, v in args.items()}
         self.model.call = (tool, args)
         # PWD too: some 2.0.x releases take the project directory from $PWD, not the real cwd.
         env = {**os.environ, "PWD": str(proj), "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"),
@@ -160,6 +160,12 @@ class OpenCodeEndToEnd(unittest.TestCase):
         self.assert_refused(proj, "AGENTS.md", "edit", {"path": "AGENTS.md", "oldString": first,
                                                        "newString": "changed"})
         self.assert_refused(proj, "AGENTS.md", "shell", {"command": "echo gone > AGENTS.md", "description": "x"})
+
+    def test_model_cannot_load_the_human_only_approve_command(self):
+        proj = self.project("proj")
+        result = self.run_tool(proj, "skill", {"id": "pdd-approve"})
+        self.assertIn("open-pdd guard", result)
+        self.assertIn("for people only", result)
 
     def test_project_install_allows_ordinary_writes(self):
         proj = self.project("proj")
