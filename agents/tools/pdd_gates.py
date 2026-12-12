@@ -40,7 +40,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 import tomllib
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -175,18 +174,32 @@ def cli_report(out: str) -> dict | None:
     return report if isinstance(report, dict) and "gates" in report else None
 
 
-def gate_output(crate: pathlib.Path, gate: str, since: float = 0.0) -> str:
-    """The raw tool output the CLI keeps in the results directory for verify and test,
-    if this run wrote it (a file older than `since` is from an earlier run)."""
+def output_file(crate: pathlib.Path, gate: str) -> pathlib.Path:
+    """Where the CLI keeps the raw tool output of verify and test."""
     try:
         cfg = tomllib.loads((crate / "open-pdd.toml").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         cfg = {}
-    p = crate / cfg.get("results", {}).get("dir", "pdd/results") / f"{gate}-output.txt"
+    return crate / cfg.get("results", {}).get("dir", "pdd/results") / f"{gate}-output.txt"
+
+
+def output_mark(crate: pathlib.Path, gate: str) -> tuple | None:
+    """Identifies one write of the output file (None when there is none)."""
     try:
-        if p.stat().st_mtime < since:
-            return ""
-        return p.read_text(encoding="utf-8", errors="replace")[-20000:]
+        st = output_file(crate, gate).stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
+def gate_output(crate: pathlib.Path, gate: str, before: tuple | None = None) -> str:
+    """The raw tool output of verify or test, only if this run wrote it: a file whose
+    mark is the one taken before the run is from an earlier run (the gate did not start)."""
+    mark = output_mark(crate, gate)
+    if mark is None or mark == before:
+        return ""
+    try:
+        return output_file(crate, gate).read_text(encoding="utf-8", errors="replace")[-20000:]
     except OSError:
         return ""
 
@@ -204,7 +217,7 @@ def main() -> int:
     explicit = bool(args[1:]) or "--all" in flags
     py = sys.executable
     as_json = "--json" in flags
-    started = time.time() - 1  # file times can be coarse
+    marks: dict[str, tuple | None] = {}  # the verify/test output file as it was before each run
     results = []
     details: dict[str, dict] = {}
     cli = None
@@ -220,7 +233,7 @@ def main() -> int:
             details[gate] = {"summary": g.get("summary", ""), "findings": g.get("findings", []),
                              "output": out if report is None else ""}
             if report is not None and gate in ("verify", "test"):
-                details[gate]["output"] = gate_output(crate, gate, since=started)
+                details[gate]["output"] = gate_output(crate, gate, marks.get(gate))
         else:
             print(f"===== {title} =====\n{out}\n")
 
@@ -284,6 +297,8 @@ def main() -> int:
                 skip(gate, "open-pdd CLI not found (docs/cli.md section 1)")
                 continue
             cmd = cli + ["--config", rel, "check", "--gate", gate] + (["--json"] if as_json else [])
+            if gate in ("verify", "test"):
+                marks[gate] = output_mark(crate, gate)
         code, out = run(cmd, root)
         show(gate, gate, out)
         results.append((gate, "passed" if code == 0 else "FAILED", f"exit {code}"))

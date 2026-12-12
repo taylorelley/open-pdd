@@ -166,6 +166,30 @@ class PanelTests(Base):
         self.assertEqual(data["plugin"][0], ["other", {"k": 1}])
         self.assertIn(pdd_agents.PANEL_SPEC, data["plugin"])
 
+    def test_gate_output_belongs_to_the_run_that_wrote_it(self):
+        (self.crate / "trusted.md").write_text("# Register\n")
+        (self.crate / "src" / "verified.rs").write_text("// core\n")
+        out = self.crate / "pdd" / "results" / "test-output.txt"
+        # A stand-in CLI: the first run writes its output, the second cannot start the tests.
+        fake = self.root / "fake-open-pdd"
+        fake.write_text(
+            "#!/usr/bin/env python3\nimport json, pathlib, sys\n"
+            f"out = pathlib.Path({str(out)!r}); flag = out.parent / 'second'\n"
+            "ok = not flag.exists()\n"
+            "if ok:\n    out.parent.mkdir(parents=True, exist_ok=True); out.write_text('first run OK'); flag.write_text('')\n"
+            "print(json.dumps({'gates': [{'gate': 'test', 'status': 'pass' if ok else 'fail', "
+            "'summary': 'ran' if ok else 'could not start', 'findings': []}]}))\n"
+            "sys.exit(0 if ok else 1)\n")
+        fake.chmod(0o755)
+        env = {"OPEN_PDD": str(fake)}
+        gates_py = AGENTS / "tools" / "pdd_gates.py"
+        first = json.loads(run([sys.executable, str(gates_py), "examples/demo", "test", "--json"], self.root,
+                               env=env).stdout)
+        self.assertEqual(first["gates"][0]["output"], "first run OK")
+        second = json.loads(run([sys.executable, str(gates_py), "examples/demo", "test", "--json"], self.root,
+                                env=env).stdout)
+        self.assertEqual((second["gates"][0]["status"], second["gates"][0]["output"]), ("FAILED", ""))
+
     def test_statusline_reads_claude_codes_json(self):
         info = json.dumps({"workspace": {"current_dir": str(self.crate)}})
         r = run([sys.executable, str(PANEL), "statusline"], self.root, stdin=info)
