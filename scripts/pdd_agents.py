@@ -4,6 +4,8 @@
 Usage:
   python3 scripts/pdd_agents.py install <project-dir>
   python3 scripts/pdd_agents.py check   <project-dir>
+  python3 scripts/pdd_agents.py install --global [<opencode-config-dir>]
+  python3 scripts/pdd_agents.py check   --global [<opencode-config-dir>]
 
 The workflow content lives once, agent-neutral, in agents/workflow/ (rules,
 one file per step, templates, subagents), with the tools in agents/tools/
@@ -16,8 +18,9 @@ it for each supported agent:
                CLAUDE.md                          imports AGENTS.md
   OpenCode     .opencode/commands/pdd-*.md        slash commands /pdd-*
                .opencode/agents/pdd-*.md          subagents
-               .opencode/plugins/pdd-guard.ts     tool.execute.before -> pdd_guard.py
-               opencode.json                      permission rules
+               .opencode/plugins/pdd-guard.ts     tool execute.before -> pdd_guard.py
+                                                  (one file for the V1 and V2 plugin APIs)
+               opencode.json                      permission rules (V1 keys; V2 reads them too)
   All agents   AGENTS.md                          the rules (managed block)
                pdd-agent.json                     guard configuration (created once)
                toolchain/verus.env                Verus pin the crate templates lock (created once)
@@ -29,10 +32,23 @@ would write, or if an adapter it wrote earlier is no longer generated;
 `install` removes those stale adapters (only files carrying its marker). CI
 runs `check` so the adapters never drift from the workflow.
 
+`--global` installs the OpenCode commands, subagent and guard plugin once for
+every project, into OpenCode's global config directory (default
+$XDG_CONFIG_HOME/opencode, else ~/.config/opencode):
+
+               commands/pdd-*.md, agents/pdd-*.md, plugins/pdd-guard.ts
+
+They point at this clone by absolute path, so keep the clone where it is (re-run
+`install --global` after moving it). The global guard acts only in a project
+that opts in by holding a pdd-agent.json, so it leaves other projects alone. A
+per-project install, where present, still adds the rules (AGENTS.md), the
+permission rules (opencode.json) and the project's own copy of the tools.
+
 Adding an agent means adding one render function below.
 """
 
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -107,19 +123,12 @@ def render(target: pathlib.Path) -> dict[str, str]:
 
     # ---- OpenCode ----
     for f, meta, body in steps:
-        src = f"agents/workflow/steps/{f.name}"
-        files[f".opencode/commands/{meta['name']}.md"] = (
-            f"---\ndescription: {yaml_str(meta['description'])}\n---\n\n"
-            + GENERATED.format(src=src) + "\n\n" + fill(body, p))
+        files[f".opencode/commands/{meta['name']}.md"] = opencode_command(
+            meta, f"agents/workflow/steps/{f.name}", fill(body, p))
     for f, meta, body in subagents:
-        src = f"agents/workflow/subagents/{f.name}"
-        files[f".opencode/agents/{meta['name']}.md"] = (
-            f"---\ndescription: {yaml_str(meta['description'])}\nmode: subagent\npermission:\n"
-            # Deny every tool by default (OpenCode allows what is not listed),
-            # then name the ones that could read files, for older releases.
-            + "".join(f"  {k}: deny\n" for k in SUBAGENT_DENY) + "---\n\n"
-            + GENERATED.format(src=src) + "\n\n" + fill(body, p))
-    files[".opencode/plugins/pdd-guard.ts"] = fill((SRC / "adapters" / "opencode" / "pdd-guard.ts").read_text(encoding="utf-8"), p)
+        files[f".opencode/agents/{meta['name']}.md"] = opencode_subagent(
+            meta, f"agents/workflow/subagents/{f.name}", fill(body, p))
+    files[".opencode/plugins/pdd-guard.ts"] = render_opencode_plugin(p, global_install=False)
 
     # ---- Shared and merged files ----
     rules = fill((SRC / "workflow" / "rules.md").read_text(encoding="utf-8"), p).strip()
@@ -135,6 +144,50 @@ def render(target: pathlib.Path) -> dict[str, str]:
         if not p["in_place"]:
             cfg["open_pdd_root"] = str(SRC.parent)
         files["pdd-agent.json"] = json.dumps(cfg, indent=2) + "\n"
+    return files
+
+
+def render_opencode_plugin(p: dict, global_install: bool) -> str:
+    text = fill((SRC / "adapters" / "opencode" / "pdd-guard.ts").read_text(encoding="utf-8"), p)
+    guard = json.dumps(str(SRC / "hooks" / "pdd_guard.py")) if global_install else "null"
+    for key, value in (("GUARD_SCRIPT", guard),
+                       ("REQUIRE_OPT_IN", "true" if global_install else "false"),
+                       ("PLUGIN_ID", json.dumps("open-pdd.guard.global" if global_install else "open-pdd.guard"))):
+        text = text.replace("{{" + key + "}}", value)
+    return text
+
+
+def opencode_command(meta: dict, src: str, body: str) -> str:
+    return (f"---\ndescription: {yaml_str(meta['description'])}\n---\n\n"
+            + GENERATED.format(src=src) + "\n\n" + body)
+
+
+def opencode_subagent(meta: dict, src: str, body: str) -> str:
+    return (f"---\ndescription: {yaml_str(meta['description'])}\nmode: subagent\npermission:\n"
+            # Deny every tool by default (OpenCode allows what is not listed),
+            # then name the ones that could read files, for older releases.
+            + "".join(f"  {k}: deny\n" for k in SUBAGENT_DENY) + "---\n\n"
+            + GENERATED.format(src=src) + "\n\n" + body)
+
+
+def global_config_dir() -> pathlib.Path:
+    base = os.environ.get("XDG_CONFIG_HOME") or str(pathlib.Path.home() / ".config")
+    return pathlib.Path(base) / "opencode"
+
+
+def render_global() -> dict[str, str]:
+    """OpenCode files for its global config directory, pointing at this clone by absolute path."""
+    p = {"in_place": False, "WORKFLOW": (SRC / "workflow").as_posix(), "TOOLS": (SRC / "tools").as_posix(),
+         "HOOKS": (SRC / "hooks").as_posix()}
+    files: dict[str, str] = {}
+    for f in sorted((SRC / "workflow" / "steps").glob("*.md")):
+        meta, body = parse(f.read_text(encoding="utf-8"))
+        files[f"commands/{meta['name']}.md"] = opencode_command(meta, f"agents/workflow/steps/{f.name}", fill(body, p))
+    for f in sorted((SRC / "workflow" / "subagents").glob("*.md")):
+        meta, body = parse(f.read_text(encoding="utf-8"))
+        files[f"agents/{meta['name']}.md"] = opencode_subagent(meta, f"agents/workflow/subagents/{f.name}",
+                                                               fill(body, p))
+    files["plugins/pdd-guard.ts"] = render_opencode_plugin(p, global_install=True)
     return files
 
 
@@ -203,20 +256,24 @@ def merge_opencode(path: pathlib.Path) -> str:
 
 # The back-translator gets only the formal text it is handed: no tool at all. The keys are
 # OpenCode V1's permission names (opencode.ai/v1/docs/permissions); `*` comes first so the
-# named ones, which repeat it, also hold on a release that does not read `*`.
+# named ones, which repeat it, also hold on a release that does not read `*`. OpenCode V2
+# reads this V1 `permission:` map too (bash -> shell, task -> subagent): checked with 2.0.18
+# and 2.5.1, where `opencode debug agents` lists the deny rules. V2's own `permissions:` list
+# is not used, because some 2.0.x releases drop it from Markdown agents (OpenCode issue 50598).
 SUBAGENT_DENY = ('"*"', "read", "edit", "glob", "grep", "bash", "task", "todowrite", "skill", "lsp", "question",
                  "webfetch", "websearch", "external_directory")
 
 MANAGED_DIRS = (".claude/skills", ".claude/agents", ".opencode/commands", ".opencode/agents")
+GLOBAL_MANAGED_DIRS = ("commands", "agents")
 
 
-def stale(target: pathlib.Path, files: dict[str, str]) -> list[str]:
+def stale(target: pathlib.Path, files: dict[str, str], managed=MANAGED_DIRS) -> list[str]:
     """Adapters this script wrote earlier (they carry its marker) that it no longer generates.
 
     Files without the marker are the project's own and are never touched.
     """
     out = []
-    for d in MANAGED_DIRS:
+    for d in managed:
         base = target / d
         for f in sorted(base.glob("pdd-*")) if base.exists() else []:
             f = f / "SKILL.md" if f.is_dir() else f
@@ -229,23 +286,33 @@ def stale(target: pathlib.Path, files: dict[str, str]) -> list[str]:
 
 
 def main() -> int:
-    if len(sys.argv) != 3 or sys.argv[1] not in ("install", "check"):
+    args = sys.argv[1:]
+    global_install = "--global" in args
+    args = [a for a in args if a != "--global"]
+    if not args or args[0] not in ("install", "check") or len(args) > 2 or (len(args) == 1 and not global_install):
         print(__doc__)
         return 2
-    target = pathlib.Path(sys.argv[2]).resolve()
-    files = render(target)
-    if sys.argv[1] == "check":
+    cmd = args[0]
+    if global_install:
+        target = pathlib.Path(args[1]).expanduser().resolve() if len(args) == 2 else global_config_dir()
+        files, managed = render_global(), GLOBAL_MANAGED_DIRS
+        again = "python3 scripts/pdd_agents.py install --global" + (f" {args[1]}" if len(args) == 2 else "")
+    else:
+        target = pathlib.Path(args[1]).resolve()
+        files, managed = render(target), MANAGED_DIRS
+        again = "python3 scripts/pdd_agents.py install " + args[1]
+    if cmd == "check":
         drift = [rel for rel, text in files.items()
                  if not (target / rel).exists() or (target / rel).read_text(encoding="utf-8") != text]
-        drift += [f"{rel} (stale: no longer generated)" for rel in stale(target, files)]
+        drift += [f"{rel} (stale: no longer generated)" for rel in stale(target, files, managed)]
         if drift:
-            print("Agent adapters are out of date; run: python3 scripts/pdd_agents.py install " + sys.argv[2])
+            print("Agent adapters are out of date; run: " + again)
             for d in drift:
                 print(f"  - {d}")
             return 1
         print(f"Agent adapters are current ({len(files)} files).")
         return 0
-    for rel in stale(target, files):
+    for rel in stale(target, files, managed):
         old = target / rel
         old.unlink()
         if old.name == "SKILL.md" and not any(old.parent.iterdir()):
@@ -255,6 +322,11 @@ def main() -> int:
         out = target / rel
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, encoding="utf-8")
+    if global_install:
+        print(f"Installed open-pdd OpenCode commands, subagent and guard into {target} ({len(files)} files).")
+        print("They point at this clone; re-run this after moving it. The guard acts only in projects")
+        print("that hold a pdd-agent.json (a per-project install writes one).")
+        return 0
     if not paths_for(target)["in_place"]:
         for tool in (target / "pdd/agent/tools").glob("*.py"):
             tool.chmod(0o755)

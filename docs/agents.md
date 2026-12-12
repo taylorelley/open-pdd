@@ -24,6 +24,21 @@ It also copies `toolchain/verus.env` (the pinned Verus release that each crate's
 
 The gates come from the open-pdd CLI (`cargo install --path crates/open-pdd`, see [cli.md](cli.md)).
 
+### OpenCode versions
+
+The OpenCode adapter works on both plugin APIs: V1 (1.x) and V2 (2.x). Checked end to end with OpenCode 1.19.6, 2.0.18 and 2.5.1 (`agents/tests/test_opencode_e2e.py`, below).
+
+- **Guard plugin.** `.opencode/plugins/pdd-guard.ts` is one file with both shapes: V2 reads only its default export (a plugin definition with an `id` and `setup(ctx)` that registers a `tool` `execute.before` hook), and V1 runs its named `PddGuard` export. It imports nothing, so it needs no `node_modules` beside it. It maps V2's `shell` tool to `bash` and V2's `path` argument to `filePath` before calling the guard.
+- **Permissions and the subagent.** The installer writes OpenCode V1's `permission` keys in `opencode.json` and the subagent's frontmatter. V2 reads both and turns them into its own rules (`bash` becomes `shell`, `task` becomes `subagent`): with 2.0.18 and 2.5.1, `opencode debug agents` lists the deny rules on every agent and the deny-all rules on `pdd-back-translator`. V2's own `permissions:` list is not written, because some 2.0.x releases drop it from Markdown agents (OpenCode issue 50598).
+
+### Install once for every project (OpenCode)
+
+```sh
+python3 /path/to/open-pdd/scripts/pdd_agents.py install --global
+```
+
+This writes the nine commands, the back-translator subagent and the guard plugin into OpenCode's global config directory (`$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`; pass a directory to choose another). They point at this clone by absolute path, so re-run it after moving or updating the clone; `check --global` reports drift. The global guard acts only in a project that opts in by holding a `pdd-agent.json` (a per-project install writes one; or copy `agents/adapters/pdd-agent.default.json`), so other projects are left alone. The global install does not add the rules (`AGENTS.md`) or the permission rules (`opencode.json`): run the per-project install for those. Where a project has its own install, its commands take precedence and both guards run, which is harmless.
+
 **Workspace prerequisites.** The crate template (`agents/workflow/templates/Cargo.toml`) inherits its edition, licence, `vstd` dependency and lints from the workspace, and `/pdd-intent` only adds the new crate to `members`. Before the first crate, a person makes sure the root `Cargo.toml` has at least what `agents/workflow/templates/workspace-Cargo.toml` shows (installed with the workflow, at `pdd/agent/workflow/templates/workspace-Cargo.toml`). Its `vstd` version must match the Verus release pinned in **the project's own** `toolchain/verus.env`, which the installer leaves alone if it already exists; do not copy the version from a newer open-pdd checkout.
 
 **CI.** Each crate needs a CI job that runs its gates, `receipt --check`, and keeps a `receipt --with-results` artefact (see the `verify` and `example-in-progress` jobs in `.github/workflows/verify.yml`). `/pdd-spec-check`, `/pdd-prove` and `/pdd-receipt` are told to check for such a job, and for a run on the commit under review, and to report verification as pending if there is none. That is an instruction to the agent, not a mechanical check: the gate runner itself only reports that Verus did not run.
@@ -110,8 +125,7 @@ This is the design working as intended: hooks are an early warning that an envir
 
 ### Not tested
 
-- OpenCode was not driven end to end: the cloud sandbox has no model provider for it. Its configuration was checked with OpenCode 1.19.6 (`opencode debug config` lists all nine commands, the subagent, the permission rules and the plugin), and the plugin's hook was exercised directly with Node.
-- OpenCode's V2 plugin and permission formats differ from V1 and are not yet supported; the adapters target the current 1.x release.
+- OpenCode was not driven through the workflow. Its adapter is tested end to end against real OpenCode binaries (1.19.6, 2.0.18, 2.5.1) by `agents/tests/test_opencode_e2e.py`, which points OpenCode at a local mock model that makes one scripted tool call: writes, edits and shell redirections to a protected file are refused by the guard, ordinary writes go through, and a global install guards only a project with `pdd-agent.json`. It is skipped unless `OPENCODE_BIN` names an OpenCode executable, so CI does not run it. V2's code mode (the `execute` tool, which calls other tools from JavaScript) was only probed: in 2.5.1 a call to `tools.write` from it failed with "Unknown tool", so the file tools did not seem reachable that way, but this was not tested further.
 - Real (not simulated) reviews, CODEOWNERS and branch protection.
 
 ## 6. Limits

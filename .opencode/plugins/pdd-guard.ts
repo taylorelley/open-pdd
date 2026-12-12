@@ -4,14 +4,24 @@
 // Before OpenCode runs an edit, write, patch or shell tool, this hands the
 // call to the agent-neutral guard (agents/hooks/pdd_guard.py). If the guard
 // refuses, the tool call fails with the guard's reason, which the agent sees.
-// The tool's own arguments go through unchanged, so a bash call's `workdir`
-// reaches the guard, which resolves the command's paths there; `cwd` stays the
-// project directory, from which the guard finds the project root and its locks.
-// Written for the OpenCode V1 plugin API (opencode-ai 1.x).
-import type { Plugin } from "@opencode-ai/plugin"
+// The tool's own arguments go through, so a shell call's `workdir` reaches the
+// guard, which resolves the command's paths there; `cwd` stays the project
+// directory, from which the guard finds the project root and its locks.
+//
+// One file serves both plugin APIs, and it imports nothing, so it needs no
+// node_modules beside it:
+//   * OpenCode V2 (2.x) reads only the default export: a plugin definition
+//     with an `id` and `setup(ctx)`, which registers a `tool` `execute.before`
+//     hook. V2 names the shell tool `shell` and gives file tools `path`.
+//   * OpenCode V1 (1.x) runs the named export `PddGuard` (a V1 `Plugin`
+//     returning a `tool.execute.before` hook), and from 1.18.29 also the
+//     default export's `server()`. Both reach the same guard; running it twice
+//     on one call is harmless.
 import { spawnSync } from "node:child_process"
-import { join } from "node:path"
+import { existsSync } from "node:fs"
+import { dirname, join } from "node:path"
 
+// OpenCode tool id -> the guard's tool name. Unlisted tools are not checked.
 const GUARDED: Record<string, string> = {
   edit: "edit",
   write: "write",
@@ -19,22 +29,62 @@ const GUARDED: Record<string, string> = {
   patch: "patch",
   apply_patch: "patch",
   bash: "bash",
+  shell: "bash",
 }
 
-export const PddGuard: Plugin = async ({ directory, worktree }) => {
-  const root = worktree || directory
-  const guard = join(root, "agents/hooks", "pdd_guard.py")
-  return {
-    "tool.execute.before": async (input, output) => {
-      const tool = GUARDED[input.tool]
-      if (!tool) return
-      const proc = spawnSync("python3", [guard], {
-        input: JSON.stringify({ tool, args: output.args ?? {}, cwd: directory }),
-        encoding: "utf8",
-      })
-      if (proc.status !== 0) {
-        throw new Error((proc.stderr || "").trim() || `open-pdd guard refused this call (exit ${proc.status})`)
-      }
-    },
+// Filled in by the installer. A per-project install runs the project's own copy
+// of the guard and always guards. A global install (install --global) runs the
+// guard from the open-pdd clone, and only in projects that opt in by holding a
+// pdd-agent.json, so it leaves every other project alone.
+const GUARD_SCRIPT: string | null = null
+const REQUIRE_OPT_IN: boolean = false
+
+// The nearest directory, from `start` up, holding pdd-agent.json (the installer
+// writes one into every open-pdd project). Undefined if there is none.
+function optInRoot(start: string): string | undefined {
+  let dir = start
+  for (;;) {
+    if (existsSync(join(dir, "pdd-agent.json"))) return dir
+    const up = dirname(dir)
+    if (up === dir) return undefined
+    dir = up
   }
+}
+
+function check(directory: string, worktree: string, tool: string, args: unknown): void {
+  const name = GUARDED[tool]
+  if (!name) return
+  const root = REQUIRE_OPT_IN ? optInRoot(directory) : worktree
+  if (!root) return // global install, project has not opted in
+  const a: Record<string, unknown> = { ...((args as Record<string, unknown>) ?? {}) }
+  // V2 file tools take `path`; the guard reads V1's `filePath`.
+  if (a.filePath === undefined && typeof a.path === "string") a.filePath = a.path
+  const proc = spawnSync("python3", [GUARD_SCRIPT ?? join(root, "agents/hooks", "pdd_guard.py")], {
+    input: JSON.stringify({ tool: name, args: a, cwd: directory }),
+    encoding: "utf8",
+  })
+  if (proc.status !== 0) {
+    throw new Error(
+      (proc.stderr || "").trim() || `open-pdd guard refused this call (exit ${proc.status ?? proc.error})`,
+    )
+  }
+}
+
+// OpenCode V1 plugin.
+export const PddGuard = async ({ directory, worktree }: { directory: string; worktree?: string }) => ({
+  "tool.execute.before": async (input: { tool: string }, output: { args?: unknown }) =>
+    check(directory, worktree || directory, input.tool, output.args),
+})
+
+// OpenCode V2 plugin definition (the shape Plugin.define returns), plus V1's server().
+export default {
+  id: "open-pdd.guard",
+  async setup(ctx: any) {
+    const directory: string = ctx?.location?.directory ?? process.cwd()
+    const worktree: string = ctx?.location?.project?.directory ?? directory
+    await ctx.tool.hook("execute.before", (event: { tool: string; input: unknown }) =>
+      check(directory, worktree, event.tool, event.input),
+    )
+  },
+  server: PddGuard,
 }
