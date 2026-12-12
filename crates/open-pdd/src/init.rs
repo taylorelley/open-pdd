@@ -15,6 +15,9 @@ pub struct InitOptions {
     pub profile: String,
     pub assurance_level: Option<String>,
     pub prover: String,
+    /// The Cargo workspace root, relative to the crate directory. `None`:
+    /// `init` finds it (see [`workspace_rel`]).
+    pub workspace: Option<String>,
 }
 
 impl Default for InitOptions {
@@ -25,8 +28,50 @@ impl Default for InitOptions {
             profile: DEFAULT_PROFILE.into(),
             assurance_level: None,
             prover: "verus".into(),
+            workspace: None,
         }
     }
+}
+
+/// The path from `dir` to the nearest directory at or above it whose
+/// `Cargo.toml` has a `[workspace]` table, as `"."` or `"../.."`. With no
+/// such directory, `"."` (the crate is its own workspace root). Worked out
+/// on the path as given (made absolute, not following links), so a crate in
+/// `crates/<name>` gets `"../.."`.
+pub fn workspace_rel(dir: &Path) -> String {
+    let abs = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|c| c.join(dir))
+            .unwrap_or_else(|_| dir.to_path_buf())
+    };
+    // Lexical normalisation: drop `.` and fold `..`.
+    let mut norm = std::path::PathBuf::new();
+    for c in abs.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                norm.pop();
+            }
+            other => norm.push(other),
+        }
+    }
+    for (up, anc) in norm.ancestors().enumerate() {
+        let manifest = anc.join("Cargo.toml");
+        let is_ws = std::fs::read_to_string(&manifest)
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .is_some_and(|t| t.contains_key("workspace"));
+        if is_ws {
+            return if up == 0 {
+                ".".into()
+            } else {
+                vec![".."; up].join("/")
+            };
+        }
+    }
+    ".".into()
 }
 
 fn language_of(prover: &str) -> Result<&'static str, String> {
@@ -55,7 +100,10 @@ pub fn config_text(o: &InitOptions) -> Result<String, String> {
     t.push_str("[project]\n");
     t.push_str(&format!("name = {}\n", q(&o.name)));
     t.push_str(&format!("package = {}\n", q(&o.package)));
-    t.push_str("workspace = \".\"\n");
+    t.push_str(&format!(
+        "workspace = {}    # Cargo workspace root, relative to this file\n",
+        q(o.workspace.as_deref().unwrap_or("."))
+    ));
     t.push_str(&format!(
         "# Standards profile, chosen at project start: {}.\n",
         prof.title
@@ -114,7 +162,15 @@ pub fn init(dir: &Path, o: &InitOptions) -> Result<Vec<String>, String> {
             ));
         }
     }
-    let text = config_text(o)?;
+    let ws = o.workspace.clone().unwrap_or_else(|| workspace_rel(dir));
+    let text = config_text(&InitOptions {
+        name: o.name.clone(),
+        package: o.package.clone(),
+        profile: o.profile.clone(),
+        assurance_level: o.assurance_level.clone(),
+        prover: o.prover.clone(),
+        workspace: Some(ws),
+    })?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     // Paths this call creates, recorded before the write so a write that
     // creates the file and then fails is still rolled back.
@@ -195,7 +251,39 @@ mod tests {
             profile: profile.into(),
             assurance_level: al.map(String::from),
             prover: "verus".into(),
+            workspace: None,
         }
+    }
+
+    #[test]
+    fn workspace_path_points_at_the_cargo_workspace_root() {
+        let root = std::env::temp_dir().join(format!("open-pdd-init-ws-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates")).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        )
+        .unwrap();
+        // A crate in crates/<name>: the root is two levels up.
+        let dir = root.join("crates/demo");
+        init(&dir, &opts("generic", None)).unwrap();
+        let t = std::fs::read_to_string(dir.join(CONFIG_FILE)).unwrap();
+        let cfg: config::Config = toml::from_str(&t).unwrap();
+        assert_eq!(cfg.project.workspace, "../..", "{t}");
+        // A package Cargo.toml in between is not a workspace root.
+        std::fs::create_dir_all(root.join("crates/pkg")).unwrap();
+        std::fs::write(
+            root.join("crates/pkg/Cargo.toml"),
+            "[package]\nname = \"pkg\"\n",
+        )
+        .unwrap();
+        assert_eq!(workspace_rel(&root.join("crates/pkg")), "../..");
+        // Relative paths with `.` and `..` resolve the same way.
+        assert_eq!(workspace_rel(&root.join("crates/./x/../demo")), "../..");
+        // The crate at the root itself.
+        assert_eq!(workspace_rel(&root), ".");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

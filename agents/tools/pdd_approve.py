@@ -3,6 +3,8 @@
 
 Usage:
   pdd_approve.py approve <crate> --review R1|R2|R3 --approver NAME --author NAME [--file F ...]
+                         [--sign KEY [--signer PRINCIPAL]]
+  pdd_approve.py tui     <crate> <target> [accept|reject] [key=value ...]
   pdd_approve.py status  <crate>
   pdd_approve.py verify  <crate> [--allow-simulated]
 
@@ -28,11 +30,35 @@ records who approved what at each review, and locks `intent.md` at R1 so
 requirements cannot drift while they are formalised. After R3, the approver
 also runs `open-pdd --config <crate> lock`.
 
+`tui` is the same act, started by a person from inside a coding agent's TUI
+with the human-only `/pdd-approve` command (docs/agents.md section 3). The
+agent's own tools are refused it (guard hook, OpenCode permissions). Its
+target is R1, R2 or R3 (a review), TCB-nn (sign off a trusted-register
+entry), or CR-nnn with accept or reject (decide a change request; accepting
+applies the agent's proposal, see pdd_change.py, records the approvals and
+re-locks). It works in two steps: without code=..., it records nothing and
+prints what would be recorded and a confirmation code that is a hash of that
+content; run again with code=<code> to record. Keys: code, author, approver
+(default: git config user.name), note, sign (an SSH key; default
+$PDD_SIGNING_KEY, or, where signing is required, git's SSH signing key), signer (default: git config
+user.email). It always exits 0 and ends with a RESULT line, because the TUI
+shows nothing of a failed shell block.
+
+Signed approvals: with sign=KEY (or --sign), the record carries an SSH
+signature (`ssh-keygen -Y sign`, namespace open-pdd-approval) over the whole
+record. `verify` checks every signature against the allowed-signers file
+`pdd/approvers` at the repository root. Signatures are required for a crate
+whose open-pdd.toml sets profile = "do-278a", and for every crate when
+pdd-agent.json sets "require_signed_approvals": true; then `verify` fails on
+any unsigned approval, sign-off or decision. Use a key an agent cannot use
+on its own, such as a FIDO2 security key (ed25519-sk), which needs a touch.
+
 `verify` fails (exit 1) if any recorded file is missing or differs from its
 approved hash, if an approval record names the same person as author and
-approver, if the crate has moved past a review with no record of it, or if a
+approver, if the crate has moved past a review with no record of it, if a
 file's latest approval was recorded at the wrong review (intent.md at R1,
-src/spec.rs and open-pdd.toml at R2, trusted.md at R3).
+src/spec.rs and open-pdd.toml at R2, trusted.md at R3), or if a signature is
+missing where required or does not verify.
 
 This is a convenience, not access control. A person (or an agent) with write
 access to the repository can edit approvals.json; protect it with code owners
@@ -43,17 +69,25 @@ coding-agent session it can detect.
 
 import argparse
 import datetime
+import difflib
 import hashlib
 import json
 import os
 import pathlib
+import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 DEFAULT_FILES = {"R1": ["intent.md"], "R2": ["src/spec.rs", "open-pdd.toml"], "R3": ["trusted.md"]}
 # A review must be recorded once any artefact of a later stage exists.
 REQUIRED_BY = {"R1": ["src/spec.rs"], "R2": ["trusted.md", "src/verified.rs"], "R3": ["src/verified.rs"]}
 AGENT_ENV = ("CLAUDECODE", "OPENCODE", "OPENCODE_BIN_PATH", "AI_AGENT")
 LOCK_NAME = "approvals.json"
+NAMESPACE = "open-pdd-approval"
+ALLOWED_SIGNERS = "pdd/approvers"
+HERE = pathlib.Path(__file__).resolve().parent
 
 
 def sha256(path: pathlib.Path) -> str:
@@ -72,6 +106,10 @@ def load(crate: pathlib.Path) -> dict:
     return json.loads(p.read_text())
 
 
+def save(crate: pathlib.Path, data: dict) -> None:
+    (crate / LOCK_NAME).write_text(json.dumps(data, indent=2) + "\n")
+
+
 def norm(f: str) -> str:
     """One spelling per file: crate-relative, `/`-separated, no `./` or `a/../`."""
     return pathlib.PurePosixPath(os.path.normpath(f.replace("\\", "/"))).as_posix()
@@ -83,75 +121,761 @@ def locked_files(data: dict) -> dict[str, dict]:
     for rec in data.get("approvals", []):
         for f, h in rec.get("files", {}).items():
             latest[norm(f)] = {"sha256": h, "review": rec.get("review"), "approver": rec.get("approver"),
-                         "date": rec.get("date"), "simulated": bool(rec.get("simulated"))}
+                               "date": rec.get("date"), "simulated": bool(rec.get("simulated")),
+                               "via": rec.get("via", "shell")}
     return latest
 
 
-def cmd_approve(args) -> int:
-    agent_vars = [v for v in AGENT_ENV if os.environ.get(v)]
-    if agent_vars and not args.simulated:
-        print(f"Refusing: this looks like a coding-agent session ({', '.join(agent_vars)} set). "
-              "Approvals are recorded by people, from their own shell.", file=sys.stderr)
-        return 2
-    if args.approver.strip().lower() == args.author.strip().lower():
-        print("Refusing: the approver must not be the author (the person who directed the agent).",
-              file=sys.stderr)
-        return 2
-    crate = pathlib.Path(args.crate)
-    if not crate.is_dir():
-        print(f"Refusing: {crate} is not a directory.", file=sys.stderr)
-        return 2
-    files = list(dict.fromkeys(norm(f) for f in (args.file or DEFAULT_FILES[args.review])))
+def cli_locked(crate: pathlib.Path) -> set[str]:
+    """Files the open-pdd CLI's lock file (pdd.lock) lists, crate-relative."""
+    p = crate / "pdd.lock"
+    out = set()
+    if p.exists():
+        for line in p.read_text().splitlines():
+            parts = line.split(None, 1)
+            if len(parts) == 2 and not line.lstrip().startswith("#"):
+                out.add(norm(parts[1].strip()))
+    return out
+
+
+def owner_review(f: str) -> str | None:
+    return next((r for r, fs in DEFAULT_FILES.items() if f in fs), None)
+
+
+def project_root(crate: pathlib.Path) -> pathlib.Path:
+    try:
+        out = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=crate, capture_output=True,
+                             text=True, check=True)
+        return pathlib.Path(out.stdout.strip())
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return pathlib.Path.cwd()
+
+
+def git_config(crate: pathlib.Path, key: str) -> str:
+    try:
+        return subprocess.run(["git", "config", "--get", key], cwd=crate, capture_output=True,
+                              text=True).stdout.strip()
+    except FileNotFoundError:
+        return ""
+
+
+# ---------------------------------------------------------------- identity
+
+EMAIL = re.compile(r"[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+")
+
+
+def parse_person(s: str) -> tuple[str, str | None]:
+    """'Name <email>', a bare email, or a bare name -> (name, email or None)."""
+    s = (s or "").strip()
+    m = re.fullmatch(r"(.*?)\s*<\s*([^<>]+?)\s*>", s)
+    if m and EMAIL.fullmatch(m.group(2)):
+        return m.group(1).strip(), m.group(2).lower()
+    if EMAIL.fullmatch(s):
+        return "", s.lower()
+    return s, None
+
+
+def _tokens(name: str, email: str | None) -> list[set[str]]:
+    sets = []
+    words = {w for w in re.split(r"[^0-9a-z]+", name.lower()) if w}
+    if words:
+        sets.append(words)
+    if email:
+        local = {w for w in re.split(r"[^0-9a-z]+", email.split("@")[0]) if w}
+        if local:
+            sets.append(local)
+    return sets
+
+
+def same_person(a: tuple[str, str | None], b: tuple[str, str | None]) -> bool:
+    """True if two identities may be the same person.
+
+    Emails decide when both are known and differ only if the names do not
+    also overlap. Names (and the local part of an email) count as the same
+    person when one's words are all among the other's, so "Taylor" matches
+    "Taylor Elley" and "taylor.elley@example.org". Erring towards "same" is
+    the safe side: a false match only means naming the person more fully.
+    """
+    if a[1] and b[1] and a[1] == b[1]:
+        return True
+    for x in _tokens(*a):
+        for y in _tokens(*b):
+            if x <= y or y <= x:
+                return True
+    return False
+
+
+def record_people(rec: dict) -> tuple[tuple[str, str | None], tuple[str, str | None]]:
+    appr = (str(rec.get("approver", "")), rec.get("approver_email") or rec.get("signer"))
+    auth = (str(rec.get("author", "")), rec.get("author_email"))
+    return appr, auth
+
+
+# ---------------------------------------------------------------- signatures
+
+def signatures_required(crate: pathlib.Path) -> str | None:
+    """Why this crate needs signed approvals, or None."""
+    cfg = crate / "open-pdd.toml"
+    if cfg.exists():
+        import tomllib
+        try:
+            profile = tomllib.loads(cfg.read_text()).get("project", {}).get("profile")
+        except tomllib.TOMLDecodeError:
+            profile = None
+        if profile == "do-278a":
+            return 'the crate\'s profile is "do-278a"'
+    agent_cfg = project_root(crate) / "pdd-agent.json"
+    if agent_cfg.exists():
+        try:
+            if json.loads(agent_cfg.read_text()).get("require_signed_approvals") is True:
+                return "pdd-agent.json sets require_signed_approvals"
+        except ValueError:
+            pass
+    return None
+
+
+def payload(rec: dict) -> bytes:
+    """The signed bytes: the whole record except its signature, in one canonical form."""
+    body = {k: v for k, v in rec.items() if k != "signature"}
+    return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def signing_key(crate: pathlib.Path, given: str | None, required: bool) -> str | None:
+    """The SSH key to sign with: the one given, else $PDD_SIGNING_KEY, else
+    (only where signing is required) git's SSH commit-signing key."""
+    if given:
+        return given
+    if os.environ.get("PDD_SIGNING_KEY"):
+        return os.environ["PDD_SIGNING_KEY"]
+    if required and git_config(crate, "gpg.format") == "ssh":
+        return git_config(crate, "user.signingkey") or None
+    return None
+
+
+def sign(rec: dict, key: str, principal: str) -> None:
+    """Add an SSH signature over the record. Raises RuntimeError on failure."""
+    if not shutil.which("ssh-keygen"):
+        raise RuntimeError("ssh-keygen is not installed")
+    rec["signer"] = principal
+    with tempfile.TemporaryDirectory() as d:
+        keyfile = key
+        if key.startswith("key::"):  # git's literal-key form: the private key is in ssh-agent
+            keyfile = os.path.join(d, "key.pub")
+            pathlib.Path(keyfile).write_text(key[5:] + "\n")
+        keyfile = os.path.expanduser(keyfile)
+        msg = os.path.join(d, "record")
+        pathlib.Path(msg).write_bytes(payload(rec))
+        print(f"Signing with {key} (touch your security key now if it asks).", file=sys.stderr)
+        proc = subprocess.run(["ssh-keygen", "-Y", "sign", "-q", "-f", keyfile, "-n", NAMESPACE, msg],
+                              capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            raise RuntimeError(f"ssh-keygen could not sign: {(proc.stderr or proc.stdout).strip()}")
+        rec["signature"] = pathlib.Path(msg + ".sig").read_text()
+
+
+def verify_signature(rec: dict, allowed: pathlib.Path) -> str | None:
+    """None if the record's signature verifies, else why not."""
+    if not shutil.which("ssh-keygen"):
+        return "ssh-keygen is not installed, so the signature cannot be checked"
+    if not allowed.is_file():
+        return f"no allowed-signers file at {ALLOWED_SIGNERS}"
+    principal = rec.get("signer")
+    if not principal:
+        return "signed record names no signer"
+    with tempfile.TemporaryDirectory() as d:
+        sig = os.path.join(d, "record.sig")
+        pathlib.Path(sig).write_text(rec["signature"])
+        proc = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(allowed), "-I", principal,
+                               "-n", NAMESPACE, "-s", sig], input=payload(rec), capture_output=True)
+    if proc.returncode != 0:
+        return f"signature by {principal} does not verify against {ALLOWED_SIGNERS}"
+    return None
+
+
+def evidence_records(data: dict) -> list[tuple[str, dict]]:
+    out = []
+    for rec in data.get("approvals", []):
+        out.append((f"{rec.get('review')} approval by {rec.get('approver')} on {rec.get('date')}", rec))
+    for rec in data.get("signoffs", []):
+        out.append((f"{rec.get('entry')} sign-off by {rec.get('approver')} on {rec.get('date')}", rec))
+    for rec in data.get("decisions", []):
+        out.append((f"{rec.get('change_request')} decision by {rec.get('approver')} on {rec.get('date')}", rec))
+    return out
+
+
+# ---------------------------------------------------------------- approve (from a person's shell)
+
+def check_files(crate: pathlib.Path, review: str, files: list[str]) -> tuple[dict[str, str], str | None]:
     for f in files:
         if pathlib.PurePosixPath(f).is_absolute() or f.split("/")[0] == "..":
-            print(f"Refusing: {f} is not inside the crate; give a path relative to {crate}.", file=sys.stderr)
-            return 2
+            return {}, f"{f} is not inside the crate; give a path relative to {crate}."
     for f in files:
-        owner = next((r for r, fs in DEFAULT_FILES.items() if f in fs), None)
-        if owner and owner != args.review:
-            print(f"Refusing: {f} is approved at review {owner}, not {args.review}.", file=sys.stderr)
-            return 2
+        owner = owner_review(f)
+        if owner and owner != review:
+            return {}, f"{f} is approved at review {owner}, not {review}."
     hashes = {}
     for f in files:
         p = crate / f
         try:
             p.resolve().relative_to(crate.resolve())
         except ValueError:
-            print(f"Refusing: {f} resolves outside the crate (through a symlink).", file=sys.stderr)
-            return 2
+            return {}, f"{f} resolves outside the crate (through a symlink)."
         if not p.is_file():
-            print(f"Refusing: {p} does not exist.", file=sys.stderr)
-            return 2
+            return {}, f"{p} does not exist."
         hashes[f] = sha256(p)
+    return hashes, None
+
+
+INDEPENDENCE = ("the approver and the author (the person who directed the agent) look like the same person; "
+                "the approver must be someone else.")
+
+
+def people_problem(approver: tuple[str, str | None], author: tuple[str, str | None]) -> str | None:
+    """Why these two cannot be approver and author of a real approval, or None."""
+    if not approver[1]:
+        return ("no approver email: set git config user.email, or give the approver as \"Name <email>\". "
+                "People are identified by email, not by name alone.")
+    if not author[1]:
+        return ("give the author (the person who directed the agent) with their email, as \"Name <email>\". "
+                "People are identified by email, not by name alone.")
+    if same_person(approver, author):
+        return INDEPENDENCE
+    return None
+
+
+def person_fields(role: str, who: tuple[str, str | None]) -> dict:
+    out = {role: who[0] or who[1] or ""}
+    if who[1]:
+        out[f"{role}_email"] = who[1]
+    return out
+
+
+def new_record(review: str, approver: tuple, author: tuple, hashes: dict[str, str], **extra) -> dict:
+    rec = {"review": review, **person_fields("approver", approver), **person_fields("author", author),
+           "date": datetime.date.today().isoformat(), "files": hashes}
+    rec.update({k: v for k, v in extra.items() if v is not None})
+    return rec
+
+
+def run_lock(crate_arg: str) -> int:
+    sys.path.insert(0, str(HERE))
+    from pdd_gates import find_cli, repo_root
+    cli = find_cli(repo_root())
+    if cli is None:
+        print("open-pdd CLI not found; run `open-pdd --config <crate> lock` yourself.", file=sys.stderr)
+        return 1
+    return subprocess.run(cli + ["--config", crate_arg, "lock"]).returncode
+
+
+def cmd_approve(args) -> int:
+    agent_vars = [v for v in AGENT_ENV if os.environ.get(v)]
+    if agent_vars and not args.simulated:
+        print(f"Refusing: this looks like a coding-agent session ({', '.join(agent_vars)} set). "
+              "Approvals are recorded by people, from their own shell, or with /pdd-approve typed in the "
+              "agent's TUI.", file=sys.stderr)
+        return 2
+    crate = pathlib.Path(args.crate)
+    if not crate.is_dir():
+        print(f"Refusing: {crate} is not a directory.", file=sys.stderr)
+        return 2
+    approver, author = parse_person(args.approver), parse_person(args.author)
+    if not args.simulated:
+        approver = (approver[0], approver[1] or git_config(crate, "user.email").lower() or None)
+        problem = people_problem(approver, author)
+        if problem:
+            print(f"Refusing: {problem}", file=sys.stderr)
+            return 2
+    elif same_person(approver, author):
+        print(f"Refusing: {INDEPENDENCE}", file=sys.stderr)
+        return 2
+    if args.review == "R1":
+        problem = open_questions_problem(crate)
+        if problem:
+            print(f"Refusing: {problem}", file=sys.stderr)
+            return 2
+    files = list(dict.fromkeys(norm(f) for f in (args.file or DEFAULT_FILES[args.review])))
+    hashes, problem = check_files(crate, args.review, files)
+    if problem:
+        print(f"Refusing: {problem}", file=sys.stderr)
+        return 2
     data = load(crate)
-    record = {
-        "review": args.review,
-        "approver": args.approver,
-        "author": args.author,
-        "date": datetime.date.today().isoformat(),
-        "files": hashes,
-    }
+    record = new_record(args.review, approver, author, hashes, via="shell")
     if args.simulated:
         record["simulated"] = True
         record["note"] = "Stand-in approval for a demo or workflow test. Not a review and not evidence."
+    need = signatures_required(crate)
+    key = signing_key(crate, args.sign, bool(need)) if not args.simulated else None
+    if need and not key and not args.simulated:
+        print(f"Refusing: approvals for this crate must be signed ({need}); pass --sign KEY.", file=sys.stderr)
+        return 2
+    if key:
+        try:
+            sign(record, key, args.signer or approver[1] or approver[0])
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            print(f"Refusing: {exc}", file=sys.stderr)
+            return 2
     data["approvals"].append(record)
-    (crate / LOCK_NAME).write_text(json.dumps(data, indent=2) + "\n")
-    kind = "SIMULATED approval" if args.simulated else "approval"
-    print(f"Recorded {args.review} {kind} by {args.approver}; locked: {', '.join(files)}")
+    save(crate, data)
+    kind = "SIMULATED approval" if args.simulated else ("signed approval" if key else "approval")
+    print(f"Recorded {args.review} {kind} by {record['approver']}; locked: {', '.join(files)}")
     if args.lock:
-        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-        from pdd_gates import find_cli, repo_root
-        cli = find_cli(repo_root())
-        if cli is None:
-            print("open-pdd CLI not found; run `open-pdd --config <crate> lock` yourself.", file=sys.stderr)
-            return 1
-        import subprocess
-        proc = subprocess.run(cli + ["--config", args.crate, "lock"])
-        return proc.returncode
+        return run_lock(args.crate)
     if args.review == "R3":
         print(f"Next, as approver: open-pdd --config {args.crate} lock  (or re-run with --lock)")
     return 0
 
+
+# ---------------------------------------------------------------- tui (/pdd-approve, typed by a person)
+
+class Refuse(Exception):
+    pass
+
+
+ANSWERED = re.compile(r"\b(answered|resolved|withdrawn)\b\s*:?", re.I)
+
+
+def open_questions(crate: pathlib.Path) -> list[str]:
+    """Unanswered items in intent.md's "Open questions" section.
+
+    A question counts as answered once its item says `Answered:` (or
+    `Resolved:` or `Withdrawn:`) with the answer, which is also folded into
+    the requirements. "None." means there are none.
+    """
+    p = crate / "intent.md"
+    if not p.exists():
+        return []
+    text = re.sub(r"<!--.*?-->", "", p.read_text(), flags=re.S)
+    lines = text.splitlines()
+    start = next((i for i, l in enumerate(lines) if re.match(r"#+\s.*open questions", l.strip(), re.I)), None)
+    if start is None:
+        return []
+    level = len(lines[start].strip()) - len(lines[start].strip().lstrip("#"))
+    items, cur = [], None
+    for l in lines[start + 1:]:
+        m = re.match(r"(#+)\s", l.strip())
+        if m and len(m.group(1)) <= level:
+            break
+        if re.match(r"\s{0,3}(\d+[.)]|[-*+])\s+\S", l):
+            cur = [l.strip()]
+            items.append(cur)
+        elif cur is not None and l.strip():
+            cur.append(l.strip())
+        elif not l.strip():
+            cur = None
+    out = []
+    for it in items:
+        body = " ".join(it)
+        if not ANSWERED.search(body):
+            out.append(body)
+    return out
+
+
+def open_questions_problem(crate: pathlib.Path) -> str | None:
+    qs = open_questions(crate)
+    if not qs:
+        return None
+    first = qs[0] if len(qs[0]) <= 120 else qs[0][:117] + "..."
+    return (f"intent.md still has {len(qs)} open question(s) in its Open questions section (first: {first}). "
+            "Answer each one, fold the answer into the requirements and mark the item `Answered:`, or remove "
+            "it, before R1.")
+
+
+def via_label() -> str:
+    if os.environ.get("CLAUDECODE"):
+        return "tui:claude-code"
+    if os.environ.get("OPENCODE") or os.environ.get("OPENCODE_BIN_PATH"):
+        return "tui:opencode"
+    if os.environ.get("AI_AGENT"):
+        return f"tui:{os.environ['AI_AGENT']}"
+    return "shell"
+
+
+def show(person: tuple[str, str | None]) -> str:
+    name, email = person
+    return f"{name} <{email}>" if name and email else (name or email or "")
+
+
+def code_of(*parts) -> str:
+    h = hashlib.sha256()
+    for p in parts:
+        h.update(p if isinstance(p, bytes) else str(p).encode())
+        h.update(b"\0")
+    return h.hexdigest()[:10]
+
+
+def section(text: str, heading_id: str) -> tuple[int, int] | None:
+    """Line range [start, end) of the `### <id>` section of a markdown file."""
+    lines = text.splitlines()
+    start = next((i for i, l in enumerate(lines) if re.match(rf"#+\s+{re.escape(heading_id)}\b", l.strip())), None)
+    if start is None:
+        return None
+    level = len(lines[start].strip()) - len(lines[start].strip().lstrip("#"))
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        m = re.match(r"(#+)\s", lines[i].strip())
+        if m and len(m.group(1)) <= level:
+            end = i
+            break
+    return start, end
+
+
+def cr_status(text: str) -> str:
+    m = re.search(r"^[-*]\s*\*\*Status:\*\*\s*(.*)$", text, re.M)
+    return m.group(1).strip() if m else ""
+
+
+def fill_decision(text: str, decision: str, approver: str, date: str, notes: str) -> str:
+    """Set the CR's status and fill its decision table (first empty row, else a new row)."""
+    text = re.sub(r"^([-*]\s*\*\*Status:\*\*).*$", lambda m: f"{m.group(1)} {decision.lower()}", text,
+                  count=1, flags=re.M)
+    row = f"| {decision} | {approver} | {date} | {notes} |"
+    lines = text.splitlines()
+    head = next((i for i, l in enumerate(lines) if re.match(r"#+\s.*\bdecision", l.strip(), re.I)), None)
+    if head is None:
+        return (text.rstrip("\n") + "\n\n## Decision (people only)\n\n| Decision | By | Date | Notes |\n"
+                f"|---|---|---|---|\n{row}\n")
+    end = next((i for i in range(head + 1, len(lines)) if re.match(r"#+\s", lines[i].strip())), len(lines))
+    rows = [i for i in range(head + 1, end) if lines[i].strip().startswith("|")]
+    empty = next((i for i in rows if re.fullmatch(r"\|(\s*\|)+", lines[i].strip())), None)
+    if empty is not None:
+        lines[empty] = row
+    elif rows:
+        lines.insert(rows[-1] + 1, row)
+    else:
+        lines[end:end] = ["", "| Decision | By | Date | Notes |", "|---|---|---|---|", row, ""]
+    return "\n".join(lines) + "\n"
+
+
+def unified(path: str, old: str, new: str) -> str:
+    return "".join(difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True),
+                                        f"a/{path}", f"b/{path}"))
+
+
+def proposal_diff(crate: pathlib.Path, prop: dict) -> str:
+    out = []
+    for f, entry in sorted(prop.get("files", {}).items()):
+        p = crate / f
+        old = p.read_text() if p.exists() else ""
+        d = unified(f, old, entry["content"])
+        out.append(d if d.endswith("\n") or not d else d + "\n")
+    return "".join(out)
+
+
+def load_proposal(crate: pathlib.Path, cr: str) -> tuple[dict | None, bytes]:
+    p = crate / "change-requests" / f"{cr}.proposal.json"
+    if not p.exists():
+        return None, b""
+    raw = p.read_bytes()
+    try:
+        prop = json.loads(raw)
+    except ValueError as exc:
+        raise Refuse(f"{p.name} is not valid JSON ({exc}).")
+    if not isinstance(prop, dict) or not isinstance(prop.get("files"), dict):
+        raise Refuse(f"{p.name} is not a proposal record.")
+    for f, e in prop["files"].items():
+        nf = norm(f)
+        if pathlib.PurePosixPath(nf).is_absolute() or nf.split("/")[0] == ".." or nf != f:
+            raise Refuse(f"{p.name} names {f}, which is not a plain path inside the crate.")
+        if not isinstance(e, dict) or not isinstance(e.get("content"), str) or "base_sha256" not in e:
+            raise Refuse(f"{p.name}: the entry for {f} is malformed.")
+        target = (crate / f)
+        try:
+            target.resolve().relative_to(crate.resolve())
+        except ValueError:
+            raise Refuse(f"{p.name}: {f} resolves outside the crate.")
+        if f in (LOCK_NAME, "pdd.lock") or f.endswith("/" + LOCK_NAME):
+            raise Refuse(f"{p.name} proposes a change to {f}; review records and the lock file are only "
+                         "written by the approval tools.")
+    return prop, raw
+
+
+def signoffs_added(old: str, new: str) -> set[str]:
+    sys.path.insert(0, str(HERE.parent / "hooks"))
+    from pdd_guard import signoff_lines
+    return signoff_lines(new) - signoff_lines(old)
+
+
+def tui_review(crate: pathlib.Path, review: str, opts: dict, who: dict) -> tuple[list[str], str, callable]:
+    data = load(crate)
+    latest = locked_files(data)
+    files = [f for f in DEFAULT_FILES[review] if (crate / f).exists()]
+    if not files:
+        raise Refuse(f"none of the {review} files ({', '.join(DEFAULT_FILES[review])}) exist yet.")
+    author = parse_person(opts.get("author", ""))
+    problem = people_problem(who["person"], author)
+    if problem:
+        raise Refuse(problem)
+    if review == "R1":
+        problem = open_questions_problem(crate)
+        if problem:
+            raise Refuse(problem)
+    hashes, problem = check_files(crate, review, files)
+    if problem:
+        raise Refuse(problem)
+    lines = [f"Review {review} of {crate}: approve these files as they are now.", ""]
+    changed = []
+    for f, h in hashes.items():
+        prev = latest.get(f)
+        if prev is None:
+            state = "not approved before"
+        elif prev["sha256"] == h:
+            state = f"unchanged since its {prev['review']} approval on {prev['date']}"
+        else:
+            state = f"CHANGED since its {prev['review']} approval on {prev['date']}"
+        if prev is None or prev["sha256"] != h:
+            changed.append(f)
+        lines.append(f"  {f}  sha256 {h}  ({state})")
+    if not changed:
+        raise Refuse(f"every {review} file is already approved as it is; there is nothing to approve.")
+    relock = review == "R3" or (crate / "pdd.lock").exists()
+    lines += ["", f"Approver: {who['approver']}    Author: {show(author)}",
+              f"Then: {'re-lock with open-pdd lock' if relock else 'no lock yet (open-pdd lock follows R3)'}"]
+    code = code_of(str(crate.resolve()), review, json.dumps(hashes, sort_keys=True), who["approver"], show(author))
+
+    def apply() -> list[str]:
+        rec = new_record(review, who["person"], author, hashes, via=who["via"], code=code,
+                         note=opts.get("note"))
+        sign_or_refuse(crate, rec, who)
+        data["approvals"].append(rec)
+        save(crate, data)
+        out = [f"Recorded {review} approval by {who['approver']}{' (signed)' if 'signature' in rec else ''}; "
+               f"locked: {', '.join(hashes)}"]
+        if relock:
+            out.append(lock_line(crate))
+        return out
+    return lines, code, apply
+
+
+def tui_signoff(crate: pathlib.Path, entry: str, opts: dict, who: dict) -> tuple[list[str], str, callable]:
+    reg = crate / "trusted.md"
+    if not reg.exists():
+        raise Refuse("the crate has no trusted.md.")
+    latest = locked_files(load(crate))
+    if "trusted.md" in latest or "trusted.md" in cli_locked(crate):
+        raise Refuse("trusted.md is locked (approved at R3 or listed in pdd.lock). Signing an entry now "
+                     "changes a locked file: raise a change request instead.")
+    text = reg.read_text()
+    rng = section(text, entry)
+    if rng is None:
+        raise Refuse(f"trusted.md has no entry headed {entry}.")
+    lines_all = text.splitlines()
+    start, end = rng
+    idx = next((i for i in range(start, end)
+                if re.match(r"[-*]\s*\*\*Sign-?off:?\*\*", lines_all[i].strip(), re.I)), None)
+    if idx is None:
+        raise Refuse(f"{entry} has no `- **Sign-off:**` line.")
+    current = re.sub(r"^[-*]\s*\*\*Sign-?off:?\*\*:?", "", lines_all[idx].strip(), flags=re.I).strip()
+    if current.replace("_pending_", "").strip():
+        raise Refuse(f"{entry} is already signed off ({current}).")
+    body = "\n".join(lines_all[start:end])
+    out = [f"Sign off trusted-register entry {entry} in {crate}/trusted.md:", "", body, "",
+           f"Signed off by: {who['approver']}"]
+    code = code_of(str(crate.resolve()), entry, body, who["approver"])
+
+    def apply() -> list[str]:
+        today = datetime.date.today().isoformat()
+        indent = lines_all[idx][:len(lines_all[idx]) - len(lines_all[idx].lstrip())]
+        lines_all[idx] = f"{indent}- **Sign-off:** {who['person'][0] or who['approver']}, {today} ({who['via']}, code {code})"
+        rec = {"entry": entry, "file": "trusted.md", **person_fields("approver", who["person"]), "date": today,
+               "entry_sha256": hashlib.sha256(body.encode()).hexdigest(), "via": who["via"], "code": code}
+        if opts.get("note"):
+            rec["note"] = opts["note"]
+        sign_or_refuse(crate, rec, who)
+        reg.write_text("\n".join(lines_all) + ("\n" if text.endswith("\n") else ""))
+        data = load(crate)
+        data.setdefault("signoffs", []).append(rec)
+        save(crate, data)
+        return [f"Signed off {entry} as {who['approver']}{' (signed)' if 'signature' in rec else ''}."]
+    return out, code, apply
+
+
+def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict,
+                       who: dict) -> tuple[list[str], str, callable]:
+    md = crate / "change-requests" / f"{cr}.md"
+    if not md.exists():
+        raise Refuse(f"there is no change request {md}.")
+    text = md.read_text()
+    status = cr_status(text)
+    if status.lower().split(" ")[0] not in ("open", ""):
+        raise Refuse(f"{cr} is already decided (Status: {status}).")
+    if decision not in ("accept", "reject"):
+        raise Refuse(f"say whether to accept or reject {cr}: /pdd-approve {crate} {cr} accept|reject")
+    prop, raw = load_proposal(crate, cr)
+    author = parse_person(opts.get("author") or (prop or {}).get("author") or "")
+    if decision == "accept" and prop:
+        problem = people_problem(who["person"], author)
+        if problem:
+            raise Refuse(problem)
+    elif (author[0] or author[1]) and same_person(who["person"], author):
+        raise Refuse(INDEPENDENCE)
+    title = next((l for l in text.splitlines() if l.startswith("# ")), f"# {cr}")[2:]
+    out = [f"Change request {cr}: {title}", f"Status: {status or 'open'}    Decision: {decision.upper()}",
+           f"Decided by: {who['approver']}" + (f"    Author: {show(author)}" if author[0] or author[1] else ""), ""]
+    stale, base_hashes, by_review, relock_only = [], {}, {}, []
+    latest = locked_files(load(crate))
+    cli = cli_locked(crate)
+    if prop:
+        for f, e in sorted(prop["files"].items()):
+            p = crate / f
+            cur = sha256(p) if p.exists() else None
+            base_hashes[f] = cur
+            if cur != e["base_sha256"]:
+                stale.append(f)
+            review = latest[f]["review"] if f in latest else owner_review(f)
+            if review:
+                by_review.setdefault(review, []).append(f)
+            elif f in cli:
+                relock_only.append(f)
+        diff = proposal_diff(crate, prop)
+        saved = crate / "change-requests" / f"{cr}.diff"
+        out.append(f"Proposed change ({len(prop['files'])} file(s)), from {cr}.proposal.json:")
+        out.append("")
+        out.append(diff.rstrip("\n") or "(no differences)")
+        out.append("")
+        if saved.exists() and saved.read_text() != diff:
+            out.append(f"WARNING: {saved.name} does not match the proposal; review the diff above, not that file.")
+        if stale:
+            out.append(f"STALE: {', '.join(stale)} changed since the proposal was drafted; it cannot be applied. "
+                       "Ask the agent to propose again.")
+        if decision == "accept":
+            for f, e in prop["files"].items():
+                p = crate / f
+                added = signoffs_added(p.read_text() if p.exists() else "", e["content"])
+                if added:
+                    raise Refuse(f"the proposal fills in a sign-off or decision in {f}; only people do that, "
+                                 f"after the change: {sorted(added)[0]}")
+            for review, fs in sorted(by_review.items()):
+                out.append(f"On accept: record a new {review} approval for {', '.join(fs)}.")
+            if relock_only:
+                out.append(f"On accept: re-lock {', '.join(relock_only)} (pdd.lock).")
+            if (crate / "pdd.lock").exists():
+                out.append("On accept: re-lock with open-pdd lock.")
+            if "intent.md" in prop["files"]:
+                out.append("After accept: every spec clause tracing to a changed requirement needs R2 again.")
+    else:
+        out.append(f"No proposal ({cr}.proposal.json) is attached: this records the decision only; any "
+                   "change is then made and reviewed by people.")
+    if decision == "accept" and stale:
+        raise Refuse(f"{', '.join(stale)} changed since the proposal was drafted, so it cannot be applied. "
+                     "Ask the agent to propose the change again against the current files.")
+    code = code_of(str(crate.resolve()), cr, decision, raw, json.dumps(base_hashes, sort_keys=True),
+                   who["approver"], show(author), hashlib.sha256(text.encode()).hexdigest())
+
+    def apply() -> list[str]:
+        today = datetime.date.today().isoformat()
+        decided = "Accepted" if decision == "accept" else "Rejected"
+        data = load(crate)
+        rec = {"change_request": cr, "decision": decided.lower(), **person_fields("approver", who["person"]),
+               "date": today, "via": who["via"], "code": code}
+        if author[0] or author[1]:
+            rec.update(person_fields("author", author))
+        if raw:
+            rec["proposal_sha256"] = hashlib.sha256(raw).hexdigest()
+        if opts.get("note"):
+            rec["note"] = opts["note"]
+        sign_or_refuse(crate, rec, who)
+        approvals = []
+        if decision == "accept" and prop:
+            for review, fs in sorted(by_review.items()):
+                hashes = {f: hashlib.sha256(prop["files"][f]["content"].encode()).hexdigest() for f in fs}
+                a = new_record(review, who["person"], author, hashes, via=who["via"], code=code,
+                               change_request=cr, note=opts.get("note"))
+                sign_or_refuse(crate, a, who)
+                approvals.append(a)
+            for f, e in prop["files"].items():
+                (crate / f).parent.mkdir(parents=True, exist_ok=True)
+                (crate / f).write_text(e["content"], encoding="utf-8")
+        data.setdefault("decisions", []).append(rec)
+        data["approvals"].extend(approvals)
+        save(crate, data)
+        notes = (f"{who['via']}, code {code}" + (f"; {opts['note']}" if opts.get("note") else "")).replace("|", "/")
+        md.write_text(fill_decision(text, decided, who["person"][0] or who["approver"], today, notes))
+        res = [f"{cr} {decided.lower()} by {who['approver']}{' (signed)' if 'signature' in rec else ''}."]
+        if approvals:
+            res += [f"Applied the proposal; recorded {a['review']} approval for {', '.join(a['files'])}."
+                    for a in approvals]
+        if decision == "accept" and prop and (crate / "pdd.lock").exists():
+            res.append(lock_line(crate))
+        return res
+    return out, code, apply
+
+
+def lock_line(crate: pathlib.Path) -> str:
+    rc = run_lock(str(crate))
+    return ("Re-locked with open-pdd lock." if rc == 0 else
+            f"open-pdd lock FAILED (exit {rc}); the approval is recorded but pdd.lock is not current. "
+            "Run `open-pdd --config <crate> lock` from your own shell.")
+
+
+def sign_or_refuse(crate: pathlib.Path, rec: dict, who: dict) -> None:
+    if who["key"]:
+        try:
+            sign(rec, who["key"], who["signer"])
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            raise Refuse(str(exc))
+
+
+TUI_KEYS = ("code", "author", "approver", "note", "sign", "signer")
+
+
+def cmd_tui(argv: list[str]) -> int:
+    def done(lines: list[str], result: str) -> int:
+        print("\n".join(lines))
+        print(f"\nRESULT: {result}")
+        return 0
+
+    pos, opts = [], {}
+    for a in argv:
+        k, eq, v = a.partition("=")
+        if eq and k in TUI_KEYS:
+            opts[k] = v
+        elif eq:
+            return done([f"Unknown key {k}=. Keys: {', '.join(TUI_KEYS)}."], "NOTHING RECORDED")
+        else:
+            pos.append(a)
+    if len(pos) < 2:
+        return done(["Usage: /pdd-approve <crate> R1|R2|R3|TCB-nn|CR-nnn [accept|reject] author=\"Name <email>\" "
+                     "[code=...] [note=\"...\"] [sign=<ssh key>]"], "NOTHING RECORDED")
+    crate, target = pathlib.Path(pos[0]), pos[1].upper()
+    try:
+        if not crate.is_dir():
+            raise Refuse(f"{crate} is not a directory: name the crate directory.")
+        person = parse_person(opts["approver"]) if opts.get("approver") else (git_config(crate, "user.name"), None)
+        person = (person[0], person[1] or git_config(crate, "user.email").lower() or None)
+        if not (person[0] or person[1]):
+            raise Refuse("no approver: set git config user.name and user.email, or give approver=\"Name <email>\".")
+        approver = show(person)
+        need = signatures_required(crate)
+        key = signing_key(crate, opts.get("sign"), bool(need))
+        if need and not key:
+            raise Refuse(f"approvals for this crate must be signed ({need}): give sign=<path to your SSH key> "
+                         "or set PDD_SIGNING_KEY.")
+        who = {"approver": approver, "person": person, "via": via_label(), "key": key,
+               "signer": opts.get("signer") or person[1] or person[0]}
+        if target in DEFAULT_FILES:
+            lines, code, apply = tui_review(crate, target, opts, who)
+        elif re.fullmatch(r"TCB-\d+", target):
+            lines, code, apply = tui_signoff(crate, target, opts, who)
+        elif re.fullmatch(r"CR-\d+", target):
+            lines, code, apply = tui_change_request(crate, target, (pos[2] if len(pos) > 2 else "").lower(),
+                                                    opts, who)
+        else:
+            raise Refuse(f"unknown target {pos[1]}: use R1, R2, R3, TCB-nn or CR-nnn.")
+        if key:
+            lines.append(f"Signing key: {key}    Signer: {who['signer']}" + (f"  (required: {need})" if need else ""))
+        if "code" not in opts:
+            return done(lines + ["", "Nothing is recorded yet. Read the above (expand the command output; do not "
+                                 "rely on the agent's summary). To record it, run the same command again with "
+                                 f"code={code}"], "NOTHING RECORDED (preview)")
+        if opts["code"] != code:
+            raise Refuse(f"code {opts['code']} does not match what is there now ({code}); something changed since "
+                         "the preview. Read the preview again before recording.")
+        return done(lines + [""] + apply(), "RECORDED")
+    except Refuse as exc:
+        return done([f"Refused: {exc}"], "NOTHING RECORDED")
+
+
+# ---------------------------------------------------------------- verify and status
 
 def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str], list[str]]:
     data = load(crate)
@@ -160,9 +884,20 @@ def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str]
     if sims and not allow_simulated:
         errors.append(f"simulated approvals ({', '.join(sims)}) are not evidence; a person must review and "
                       "approve (or pass --allow-simulated for a demo)")
-    for rec in data.get("approvals", []):
-        if str(rec.get("approver", "")).strip().lower() == str(rec.get("author", "")).strip().lower():
-            errors.append(f"{rec.get('review')}: approver and author are the same person")
+    for label, rec in evidence_records(data):
+        appr, auth = record_people(rec)
+        if (auth[0] or auth[1]) and same_person(appr, auth):
+            errors.append(f"{label}: approver and author look like the same person "
+                          f"({appr[0] or appr[1]} / {auth[0] or auth[1]})")
+    need = signatures_required(crate)
+    allowed = project_root(crate) / ALLOWED_SIGNERS
+    for label, rec in evidence_records(data):
+        if "signature" in rec:
+            why = verify_signature(rec, allowed)
+            if why:
+                errors.append(f"{label}: {why}")
+        elif need and not rec.get("simulated"):
+            errors.append(f"{label}: not signed, but signed approvals are required ({need})")
     for f, rec in sorted(locked_files(data).items()):
         p = crate / f
         if not p.is_file():
@@ -175,23 +910,48 @@ def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str]
         else:
             state = "unchanged"
         sim = "  SIMULATED (not a review)" if rec["simulated"] else ""
-        lines.append(f"{rec['review']}  {f}  approved by {rec['approver']} on {rec['date']}{sim}  "
+        via = f"  via {rec['via']}" if rec["via"] != "shell" else ""
+        lines.append(f"{rec['review']}  {f}  approved by {rec['approver']} on {rec['date']}{via}{sim}  "
                      f"sha256 {rec['sha256'][:12]}  {state}")
     for review, files in DEFAULT_FILES.items():
         for f in files:
             if f not in locked_files(data):
                 lines.append(f"{review}  {f}  not approved")
+    for rec in data.get("signoffs", []):
+        lines.append(f"{rec.get('entry')}  signed off by {rec.get('approver')} on {rec.get('date')}  via {rec.get('via')}")
+    for rec in data.get("decisions", []):
+        lines.append(f"{rec.get('change_request')}  {rec.get('decision')} by {rec.get('approver')} on "
+                     f"{rec.get('date')}  via {rec.get('via')}")
+    crs = crate / "change-requests"
+    for p in sorted(crs.glob("CR-*.md")) if crs.is_dir() else []:
+        st = cr_status(p.read_text())
+        if st.lower().startswith("open"):
+            has = (crs / f"{p.stem}.proposal.json").exists()
+            lines.append(f"{p.stem}  open{' with a proposal' if has else ''}: decide with "
+                         f"/pdd-approve {crate} {p.stem} accept|reject")
     latest = locked_files(data)
     for review, needed_by in REQUIRED_BY.items():
-        if any((crate / later).exists() for later in needed_by):
+        reached = [x for x in needed_by if stage_reached(crate, x)]
+        if reached:
             for f in DEFAULT_FILES[review]:
                 if f not in latest:
                     errors.append(f"{f}: no {review} approval recorded, but the crate has moved past "
-                                  f"{review} ({', '.join(x for x in needed_by if (crate / x).exists())} exists)")
+                                  f"{review} ({', '.join(reached)} exists)")
                 elif latest[f]["review"] != review:
                     errors.append(f"{f}: its latest approval is recorded as {latest[f]['review']}, but this "
                                   f"file is approved at {review}")
     return lines, errors
+
+
+def stage_reached(crate: pathlib.Path, artefact: str) -> bool:
+    """Whether a later stage's artefact exists. `open-pdd init` writes a stub
+    trusted.md at stage 1, so the register counts only once it has an entry."""
+    p = crate / artefact
+    if not p.is_file():
+        return False
+    if artefact == "trusted.md":
+        return bool(re.search(r"^#+\s*TCB-\d+", p.read_text(), re.M))
+    return True
 
 
 def cmd_status(args) -> int:
@@ -215,6 +975,8 @@ def cmd_verify(args) -> int:
 
 
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "tui":
+        return cmd_tui(sys.argv[2:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("approve")
@@ -224,7 +986,10 @@ def main() -> int:
     a.add_argument("--author", required=True)
     a.add_argument("--file", action="append")
     a.add_argument("--simulated", action="store_true")
+    a.add_argument("--sign", help="SSH key to sign the record with (ssh-keygen -Y sign)")
+    a.add_argument("--signer", help="principal in pdd/approvers (default: git config user.email)")
     a.add_argument("--lock", action="store_true", help="then write the CLI lock file (open-pdd lock)")
+    sub.add_parser("tui", help="record from a coding agent's TUI (/pdd-approve); see above")
     s = sub.add_parser("status")
     s.add_argument("crate")
     v = sub.add_parser("verify")

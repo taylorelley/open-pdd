@@ -3,8 +3,10 @@
 Run: python3 -m unittest discover -s agents/tests
 """
 
+import hashlib
 import json
 import os
+import shutil
 import pathlib
 import subprocess
 import sys
@@ -17,6 +19,9 @@ GUARD = AGENTS / "hooks" / "pdd_guard.py"
 APPROVE = AGENTS / "tools" / "pdd_approve.py"
 SPEC = AGENTS / "tools" / "pdd_spec.py"
 TEMPLATES = AGENTS / "workflow" / "templates"
+CHANGE = AGENTS / "tools" / "pdd_change.py"
+REVIEWER = "Rae Reviewer <rae@example.org>"
+AUTHOR = "Ari Author <ari@example.org>"
 
 INTENT = textwrap.dedent("""\
     # Intent: demo
@@ -82,6 +87,8 @@ CONFIG = textwrap.dedent("""\
 def run(cmd, cwd, stdin=None, env=None):
     e = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "OPENCODE", "AI_AGENT",
                                                           "OPENCODE_BIN_PATH", "CLAUDE_PROJECT_DIR")}
+    # No signing keys, names or emails from the machine's own git config.
+    e.update({"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "PDD_SIGNING_KEY": ""})
     e.update(env or {})
     return subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True, text=True, env=e)
 
@@ -104,7 +111,20 @@ class Base(unittest.TestCase):
         return run([sys.executable, str(GUARD)], self.root,
                    json.dumps({"tool": tool, "args": args, "cwd": str(self.root)}))
 
-    def approve(self, review, approver="Reviewer", author="Author"):
+    def tui(self, *args, env=None):
+        e = {"GIT_AUTHOR_NAME": "x"}
+        e.update(env or {})
+        return run([sys.executable, str(APPROVE), "tui", "examples/demo", *args, f"approver={REVIEWER}"],
+                   self.root, env=e)
+
+    @staticmethod
+    def code(result):
+        import re
+        m = re.search(r"code=([0-9a-f]{10})", result.stdout)
+        assert m, result.stdout
+        return m.group(1)
+
+    def approve(self, review, approver=REVIEWER, author=AUTHOR):
         return run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", review,
                     "--approver", approver, "--author", author], self.root)
 
@@ -250,7 +270,7 @@ class ApproveTests(Base):
         self.assertEqual(r.returncode, 2)
 
     def test_refuses_self_approval(self):
-        self.assertEqual(self.approve("R1", approver="Sam", author="sam").returncode, 2)
+        self.assertEqual(self.approve("R1", approver="Sam <sam@example.org>", author="sam <sam@example.org>").returncode, 2)
 
     def test_verify_fails_when_a_required_review_is_missing(self):
         # spec.rs exists, so R1 is required; verified.rs is absent, so R2 and R3 are not yet.
@@ -268,7 +288,7 @@ class ApproveTests(Base):
 
     def test_files_must_be_approved_at_their_own_review(self):
         r = run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", "R1", "--file", "intent.md",
-                 "--file", "src/spec.rs", "--approver", "Reviewer", "--author", "Author"], self.root)
+                 "--file", "src/spec.rs", "--approver", REVIEWER, "--author", AUTHOR], self.root)
         self.assertEqual(r.returncode, 2)
         self.assertIn("approved at review R2", r.stderr)
         # A hand-made record that approves R2 files under R1 does not satisfy R2.
@@ -287,7 +307,7 @@ class ApproveTests(Base):
         self.assertEqual(v.returncode, 2)
         self.assertIn("not a directory", v.stderr)
         r = run([sys.executable, str(APPROVE), "approve", "examples/typo", "--review", "R1",
-                 "--approver", "Reviewer", "--author", "Author"], self.root)
+                 "--approver", REVIEWER, "--author", AUTHOR], self.root)
         self.assertEqual(r.returncode, 2)
 
     def test_path_spellings_share_one_record(self):
@@ -295,7 +315,7 @@ class ApproveTests(Base):
         self.assertEqual(self.approve("R2").returncode, 0)
         (self.crate / "open-pdd.toml").write_text(CONFIG + "\n# reviewed change\n")
         r = run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", "R2", "--file",
-                 "./open-pdd.toml", "--approver", "Reviewer", "--author", "Author"], self.root)
+                 "./open-pdd.toml", "--approver", REVIEWER, "--author", AUTHOR], self.root)
         self.assertEqual(r.returncode, 0, r.stderr)
         data = json.loads((self.crate / "approvals.json").read_text())
         self.assertEqual(list(data["approvals"][-1]["files"]), ["open-pdd.toml"])
@@ -307,12 +327,12 @@ class ApproveTests(Base):
         v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
         self.assertEqual(v.returncode, 0, v.stdout)
         r = run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", "R2", "--file",
-                 "../demo/../../x", "--approver", "Reviewer", "--author", "Author"], self.root)
+                 "../demo/../../x", "--approver", REVIEWER, "--author", AUTHOR], self.root)
         self.assertEqual(r.returncode, 2)
         (self.root / "outside.toml").write_text("x")
         (self.crate / "linked.toml").symlink_to(self.root / "outside.toml")
         r = run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", "R2", "--file",
-                 "linked.toml", "--approver", "Reviewer", "--author", "Author"], self.root)
+                 "linked.toml", "--approver", REVIEWER, "--author", AUTHOR], self.root)
         self.assertEqual(r.returncode, 2)
         self.assertIn("outside the crate", r.stderr)
 
@@ -514,6 +534,369 @@ class GateRunnerAndInstallerTests(Base):
         perm = json.loads(pdd_agents.merge_opencode(cfg))["permission"]
         self.assertEqual(perm["*"], "ask")
         self.assertEqual(perm["edit"]["*approvals.json"], "deny")
+
+
+TRUSTED = textwrap.dedent("""\
+    # Trusted computing base register
+
+    ## Code
+
+    ### TCB-01
+    - **What:** `src/shell.rs`.
+    - **Covers requirement:** DEM-01
+    - **Sign-off:** _pending_
+
+    ### TCB-02
+    - **What:** the toolchain.
+    - **Sign-off:** _pending_
+    """)
+
+CR_MD = textwrap.dedent("""\
+    # CR-001: raise the limit
+
+    - **Raised by:** coding agent, directed by Ari Author
+    - **Date:** 2026-12-12
+    - **Status:** open
+
+    ## What is affected
+
+    intent.md, DEM-01.
+
+    ## Decision (people only)
+
+    | Decision | By | Date | Notes |
+    |---|---|---|---|
+    | | | | |
+    """)
+
+
+class IdentityAndR1Tests(Base):
+    """Review fixes: independence by identity, open questions block R1, stub register."""
+
+    def test_name_variants_of_one_person_are_refused(self):
+        for approver, author in (("Taylor <t@example.org>", "Taylor Elley <te@example.net>"),
+                                 ("Taylor Elley <a@example.org>", "taylor <b@example.org>"),
+                                 ("Dana Smith <same@example.org>", "D. Jones <SAME@example.org>"),
+                                 ("Taylor <x@example.org>", "Someone <taylor.elley@example.org>")):
+            r = self.approve("R1", approver=approver, author=author)
+            self.assertEqual(r.returncode, 2, (approver, author, r.stdout))
+            self.assertIn("same person", r.stderr)
+        self.assertFalse((self.crate / "approvals.json").exists())
+
+    def test_people_are_identified_by_email(self):
+        r = self.approve("R1", approver=REVIEWER, author="Ari Author")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("email", r.stderr)
+        r = self.approve("R1", approver="Rae Reviewer", author=AUTHOR)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("approver email", r.stderr)
+        self.assertEqual(self.approve("R1").returncode, 0)
+        rec = json.loads((self.crate / "approvals.json").read_text())["approvals"][0]
+        self.assertEqual((rec["approver_email"], rec["author_email"]), ("rae@example.org", "ari@example.org"))
+
+    def test_verify_catches_a_hand_made_record_with_name_variants(self):
+        self.approve("R1")
+        data = json.loads((self.crate / "approvals.json").read_text())
+        rec = data["approvals"][0]
+        rec.update({"approver": "Taylor", "author": "Taylor Elley"})
+        rec.pop("approver_email"), rec.pop("author_email")
+        (self.crate / "approvals.json").write_text(json.dumps(data))
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 1)
+        self.assertIn("same person", v.stdout)
+
+    def test_r1_refused_while_questions_are_open(self):
+        open_q = INTENT.replace("## 5. Sign-off", textwrap.dedent("""\
+            ## 4. Open questions
+
+            1. Should 0 be rejected? Recommended: no.
+            2. What unit is the limit in? Recommended: none.
+               Answered: none (INT-02).
+
+            ## 5. Sign-off"""))
+        (self.crate / "intent.md").write_text(open_q)
+        r = self.approve("R1")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("1 open question", r.stderr)
+        t = self.tui("R1", f"author={AUTHOR}")
+        self.assertIn("open question", t.stdout)
+        self.assertIn("RESULT: NOTHING RECORDED", t.stdout)
+        (self.crate / "intent.md").write_text(open_q.replace("Recommended: no.", "Recommended: no.\n   Answered: no."))
+        self.assertEqual(self.approve("R1").returncode, 0)
+
+    def test_r1_allowed_when_section_says_none(self):
+        (self.crate / "intent.md").write_text(INTENT.replace(
+            "## 5. Sign-off", "## 4. Open questions\n\nNone. <!-- - a commented-out item -->\n\n## 5. Sign-off"))
+        self.assertEqual(self.approve("R1").returncode, 0)
+
+    def test_stub_register_from_init_is_not_a_later_stage(self):
+        self.approve("R1")
+        (self.crate / "trusted.md").write_text("# Trusted register: Demo\n\nNo entries yet.\n")
+        st = run([sys.executable, str(APPROVE), "status", "examples/demo"], self.root)
+        self.assertNotIn("PROBLEM", st.stdout)
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 0, v.stdout)
+        (self.crate / "trusted.md").write_text(TRUSTED)
+        st = run([sys.executable, str(APPROVE), "status", "examples/demo"], self.root)
+        self.assertIn("PROBLEM: src/spec.rs: no R2 approval recorded", st.stdout)
+
+
+class TuiTests(Base):
+    """/pdd-approve: the TUI entry a person's slash command runs."""
+
+    def test_two_step_review_approval_from_an_agent_session(self):
+        env = {"CLAUDECODE": "1"}
+        prev = self.tui("R1", f"author={AUTHOR}", env=env)
+        self.assertIn("RESULT: NOTHING RECORDED (preview)", prev.stdout)
+        self.assertFalse((self.crate / "approvals.json").exists())
+        code = self.code(prev)
+        bad = self.tui("R1", f"author={AUTHOR}", "code=0000000000", env=env)
+        self.assertIn("does not match", bad.stdout)
+        # Anything that changes after the preview invalidates its code.
+        (self.crate / "intent.md").write_text(INTENT + "\nlate edit\n")
+        late = self.tui("R1", f"author={AUTHOR}", f"code={code}", env=env)
+        self.assertIn("does not match", late.stdout)
+        code = self.code(self.tui("R1", f"author={AUTHOR}", env=env))
+        ok = self.tui("R1", f"author={AUTHOR}", f"code={code}", env=env)
+        self.assertIn("RESULT: RECORDED", ok.stdout, ok.stdout)
+        rec = json.loads((self.crate / "approvals.json").read_text())["approvals"][0]
+        self.assertEqual((rec["review"], rec["via"], rec["code"]), ("R1", "tui:claude-code", code))
+        self.assertEqual(rec["approver_email"], "rae@example.org")
+        again = self.tui("R1", f"author={AUTHOR}", env=env)
+        self.assertIn("nothing to approve", again.stdout)
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 0, v.stdout)
+
+    def test_tui_refuses_self_approval_and_missing_author(self):
+        r = self.tui("R1", "author=Rae <rae@example.org>")
+        self.assertIn("same person", r.stdout)
+        r = self.tui("R1")
+        self.assertIn("author", r.stdout)
+        self.assertIn("NOTHING RECORDED", r.stdout)
+        r = self.tui("R9")
+        self.assertIn("unknown target", r.stdout)
+
+    def test_register_entry_sign_off(self):
+        (self.crate / "trusted.md").write_text(TRUSTED)
+        code = self.code(self.tui("TCB-01"))
+        r = self.tui("TCB-01", f"code={code}", env={"OPENCODE": "1"})
+        self.assertIn("RESULT: RECORDED", r.stdout, r.stdout)
+        text = (self.crate / "trusted.md").read_text()
+        self.assertIn("- **Sign-off:** Rae Reviewer, ", text)
+        self.assertEqual(text.count("_pending_"), 1)  # TCB-02 untouched
+        so = json.loads((self.crate / "approvals.json").read_text())["signoffs"][0]
+        self.assertEqual((so["entry"], so["via"]), ("TCB-01", "tui:opencode"))
+        self.assertIn("already signed off", self.tui("TCB-01").stdout)
+        self.assertIn("no entry headed TCB-07", self.tui("TCB-07").stdout)
+
+    def test_sign_off_refused_once_register_is_locked(self):
+        (self.crate / "trusted.md").write_text(TRUSTED)
+        self.approve("R1"), self.approve("R2"), self.approve("R3")
+        r = self.tui("TCB-02")
+        self.assertIn("trusted.md is locked", r.stdout)
+
+    def write_cr(self):
+        (self.crate / "change-requests").mkdir()
+        (self.crate / "change-requests" / "CR-001.md").write_text(CR_MD)
+        draft = self.root / "draft-intent.md"
+        draft.write_text(INTENT.replace("at most 100", "at most 200"))
+        return draft
+
+    def propose(self, *changes, author=AUTHOR, env=None):
+        return run([sys.executable, str(CHANGE), "propose", "examples/demo", "CR-001", *changes,
+                    "--author", author], self.root, env=env or {"CLAUDECODE": "1"})
+
+    def test_agent_proposal_then_person_accepts_it(self):
+        self.approve("R1")
+        draft = self.write_cr()
+        before = (self.crate / "intent.md").read_text()
+        r = self.propose(f"intent.md={draft}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.crate / "intent.md").read_text(), before)  # nothing applied
+        diff = (self.crate / "change-requests" / "CR-001.diff").read_text()
+        self.assertIn("+Double the input if it is at most 200", diff)
+        show = run([sys.executable, str(CHANGE), "show", "examples/demo"], self.root)
+        self.assertIn("applies cleanly", show.stdout)
+        prev = self.tui("CR-001", "accept")
+        self.assertIn("at most 200", prev.stdout)
+        self.assertIn("On accept: record a new R1 approval for intent.md", prev.stdout)
+        ok = self.tui("CR-001", "accept", f"code={self.code(prev)}", env={"CLAUDECODE": "1"})
+        self.assertIn("RESULT: RECORDED", ok.stdout, ok.stdout)
+        self.assertIn("at most 200", (self.crate / "intent.md").read_text())
+        data = json.loads((self.crate / "approvals.json").read_text())
+        last = data["approvals"][-1]
+        self.assertEqual((last["review"], last["change_request"], last["author_email"]),
+                         ("R1", "CR-001", "ari@example.org"))
+        self.assertEqual(data["decisions"][0]["decision"], "accepted")
+        cr = (self.crate / "change-requests" / "CR-001.md").read_text()
+        self.assertIn("- **Status:** accepted", cr)
+        self.assertRegex(cr, r"\| Accepted \| Rae Reviewer \| \d{4}-\d\d-\d\d \| tui:claude-code, code ")
+        self.assertNotIn("| | | | |", cr)
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 0, v.stdout)
+        self.assertIn("already decided", self.tui("CR-001", "reject").stdout)
+        self.assertEqual(self.propose(f"intent.md={draft}").returncode, 2)
+
+    def test_stale_or_tampered_proposals_are_not_applied(self):
+        self.approve("R1")
+        draft = self.write_cr()
+        self.propose(f"intent.md={draft}")
+        code = self.code(self.tui("CR-001", "accept"))
+        # The agent edits the proposal after the person read the preview.
+        pj = self.crate / "change-requests" / "CR-001.proposal.json"
+        prop = json.loads(pj.read_text())
+        prop["files"]["intent.md"]["content"] += "\nsneaked in\n"
+        pj.write_text(json.dumps(prop))
+        self.assertIn("does not match", self.tui("CR-001", "accept", f"code={code}").stdout)
+        prev = self.tui("CR-001", "accept")
+        self.assertIn("WARNING: CR-001.diff does not match", prev.stdout)
+        # The locked file changes under the proposal.
+        (self.crate / "intent.md").write_text(INTENT + "\nother change\n")
+        r = self.tui("CR-001", "accept")
+        self.assertIn("changed since the proposal was drafted", r.stdout)
+        self.assertNotIn("sneaked in", (self.crate / "intent.md").read_text())
+
+    def test_reject_changes_nothing_but_the_record(self):
+        self.approve("R1")
+        draft = self.write_cr()
+        self.propose(f"intent.md={draft}")
+        before = (self.crate / "intent.md").read_text()
+        r = self.tui("CR-001", "reject", f"code={self.code(self.tui('CR-001', 'reject'))}", "note=keep 100")
+        self.assertIn("RESULT: RECORDED", r.stdout, r.stdout)
+        self.assertEqual((self.crate / "intent.md").read_text(), before)
+        cr = (self.crate / "change-requests" / "CR-001.md").read_text()
+        self.assertIn("- **Status:** rejected", cr)
+        self.assertIn("keep 100", cr)
+
+    def test_proposal_may_not_fill_in_a_sign_off(self):
+        self.approve("R1")
+        self.write_cr()
+        draft = self.root / "signed.md"
+        draft.write_text(INTENT.replace("| Requirement owner | _pending_ | |", "| Requirement owner | Ari | 2026-12-12 |"))
+        r = self.propose(f"intent.md={draft}")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("sign-off", r.stderr)
+        r = self.propose(f"approvals.json={draft}")
+        self.assertEqual(r.returncode, 2)
+        r = self.propose(f"../../outside.md={draft}")
+        self.assertEqual(r.returncode, 2)
+        r = self.propose(f"intent.md={draft}", author="Ari Author")
+        self.assertIn("email", r.stderr)
+
+    def test_accept_refused_when_decider_wrote_the_proposal(self):
+        self.approve("R1")
+        draft = self.write_cr()
+        self.propose(f"intent.md={draft}", author="Rae <rae@example.org>")
+        self.assertIn("same person", self.tui("CR-001", "accept").stdout)
+
+
+@unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen not installed")
+class SignatureTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.key = self.root / "key"
+        run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "rae", "-f", str(self.key)], self.root)
+        pub = (self.root / "key.pub").read_text().split()
+        (self.root / "pdd").mkdir()
+        (self.root / "pdd" / "approvers").write_text(
+            f'rae@example.org namespaces="open-pdd-approval" {pub[0]} {pub[1]}\n')
+        (self.crate / "open-pdd.toml").write_text(CONFIG.replace('package = "demo"', 'package = "demo"\nprofile = "do-278a"'))
+
+    def verify(self):
+        return run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+
+    def test_do278a_requires_signed_approvals(self):
+        r = self.approve("R1")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("must be signed", r.stderr)
+        self.assertIn("must be signed", self.tui("R1", f"author={AUTHOR}").stdout)
+        code = self.code(self.tui("R1", f"author={AUTHOR}", f"sign={self.key}"))
+        ok = self.tui("R1", f"author={AUTHOR}", f"sign={self.key}", f"code={code}")
+        self.assertIn("(signed)", ok.stdout, ok.stdout)
+        self.assertEqual(self.verify().returncode, 0, self.verify().stdout)
+        # Any change to the signed record breaks its signature.
+        data = json.loads((self.crate / "approvals.json").read_text())
+        data["approvals"][0]["approver"] = "Someone Else"
+        (self.crate / "approvals.json").write_text(json.dumps(data))
+        v = self.verify()
+        self.assertEqual(v.returncode, 1)
+        self.assertIn("does not verify", v.stdout)
+
+    def test_unsigned_record_fails_verify_under_do278a(self):
+        data = {"approvals": [{"review": "R1", "approver": "Rae", "approver_email": "rae@example.org",
+                               "author": "Ari", "author_email": "ari@example.org", "date": "2026-12-12",
+                               "files": {"intent.md": hashlib.sha256((self.crate / "intent.md").read_bytes()).hexdigest()}}]}
+        (self.crate / "approvals.json").write_text(json.dumps(data))
+        v = self.verify()
+        self.assertEqual(v.returncode, 1)
+        self.assertIn("not signed", v.stdout)
+
+    def test_unlisted_key_does_not_verify(self):
+        other = self.root / "other"
+        run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(other)], self.root)
+        code = self.code(self.tui("R1", f"author={AUTHOR}", f"sign={other}"))
+        self.tui("R1", f"author={AUTHOR}", f"sign={other}", f"code={code}")
+        v = self.verify()
+        self.assertEqual(v.returncode, 1)
+        self.assertIn("does not verify", v.stdout)
+
+
+class TuiGuardAndAdapterTests(Base):
+    def test_agent_shell_may_not_record(self):
+        for cmd in ("python3 agents/tools/pdd_approve.py tui examples/demo R1 code=x",
+                    "python3 'agents/tools/pdd_approve.py' tui examples/demo CR-001 accept",
+                    "cd agents/tools && python3 -c 'import pdd_approve; pdd_approve.cmd_tui([])'",
+                    "python3 -c \"from pdd_approve import cmd_tui\"",
+                    "python3 -c \"import runpy; runpy.run_path('agents/tools/pdd_approve.py')\""):
+            self.assertEqual(self.guard("bash", {"command": cmd}).returncode, 2, cmd)
+        for cmd in ("python3 agents/tools/pdd_approve.py status examples/demo",
+                    "python3 agents/tools/pdd_approve.py verify examples/demo",
+                    "cat agents/tools/pdd_approve.py",
+                    "python3 agents/tools/pdd_change.py propose examples/demo CR-001 intent.md=/tmp/d --author 'A <a@b.org>'"):
+            self.assertEqual(self.guard("bash", {"command": cmd}).returncode, 0, cmd)
+
+    def test_model_may_not_invoke_the_human_only_command(self):
+        for name in ("pdd-approve", "/pdd-approve", "open-pdd:pdd-approve"):
+            ev = {"tool_name": "Skill", "tool_input": {"skill": name, "args": "examples/demo R1"}, "cwd": str(self.root)}
+            r = run([sys.executable, str(GUARD), "--claude"], self.root, json.dumps(ev))
+            self.assertEqual(r.returncode, 2, name)
+            self.assertIn("for people only", r.stderr)
+        r = self.guard("skill", {"name": "pdd-approve"})
+        self.assertEqual(r.returncode, 2)
+        ev = {"tool_name": "Skill", "tool_input": {"skill": "pdd-status"}, "cwd": str(self.root)}
+        self.assertEqual(run([sys.executable, str(GUARD), "--claude"], self.root, json.dumps(ev)).returncode, 0)
+
+    def test_adapters_run_the_tool_only_from_the_persons_command(self):
+        sys.path.insert(0, str(AGENTS.parent / "scripts"))
+        import pdd_agents
+        files = pdd_agents.render(AGENTS.parent)
+        skill = files[".claude/skills/pdd-approve/SKILL.md"]
+        fm = skill.split("---")[1]
+        self.assertIn("disable-model-invocation: true", fm)
+        self.assertIn('allowed-tools: "Bash(python3 agents/tools/pdd_approve.py tui*)"', fm)
+        block = "\n!`python3 agents/tools/pdd_approve.py tui $ARGUMENTS`\n"
+        self.assertIn(block, skill)
+        self.assertIn(block, files[".opencode/commands/pdd-approve.md"])
+        # OpenCode runs any `!` followed by a backquoted span in a command
+        # (its pattern is /!`([^`]+)`/g, anywhere in the text), so no other
+        # command may contain one, even in prose such as `verus!`.
+        for other, text in files.items():
+            if "pdd-approve" not in other and (other.startswith(".opencode/commands/") or "/skills/" in other):
+                self.assertNotIn("!`", text, other)
+        settings = json.loads(files[".claude/settings.json"])
+        self.assertIn("Skill", settings["hooks"]["PreToolUse"][-1]["matcher"].split("|"))
+        perm = json.loads(pdd_agents.merge_opencode(self.root / "none.json"))["permission"]
+        self.assertEqual(perm["bash"]["*pdd_approve.py tui*"], "deny")
+        self.assertEqual(perm["skill"]["pdd-approve"], "deny")
+        # Accepted change requests are applied by /pdd-approve, not by hand.
+        cr_step = files[".claude/skills/pdd-change-request/SKILL.md"]
+        self.assertIn("pdd_change.py propose", cr_step)
+        self.assertIn("Nobody edits the locked file by hand", cr_step)
+        self.assertNotIn("a person edits the locked file", cr_step)
+        # Installed elsewhere, the command points at the copied tools.
+        other = pdd_agents.render(self.root)
+        self.assertIn("!`python3 pdd/agent/tools/pdd_approve.py tui $ARGUMENTS`",
+                      other[".claude/skills/pdd-approve/SKILL.md"])
 
 
 if __name__ == "__main__":

@@ -24,7 +24,7 @@ An R3 approval locks `trusted.md` as it stands, even if some entries still say *
 
 ## The loop
 
-1. Write the implementation in plain, reviewable Rust inside `verus!`. Avoid cleverness the reviewer of the trusted shell would have to learn.
+1. Write the implementation in plain, reviewable Rust inside `verus! { ... }`. Avoid cleverness the reviewer of the trusted shell would have to learn.
 2. Run `python3 {{TOOLS}}/pdd_gates.py <crate>`. It runs every gate that can run here (approvals, spec-lock, trace, escape-hatch, contract, Verus, tests) and says which it skipped.
 3. When Verus reports a failure it names the clause. Fix the **implementation or the proof** (loop invariants, `decreases`, `assert`, lemmas, `by (nonlinear_arith)`, `by (bit_vector)`). Re-run.
 4. Stop and raise a change request with `/pdd-change-request <crate> <clause>` when:

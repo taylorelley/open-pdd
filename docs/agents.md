@@ -30,7 +30,7 @@ The gates come from the open-pdd CLI (`cargo install --path crates/open-pdd`, se
 
 ## 2. The commands
 
-The same nine commands in both agents (Claude Code: skills in `.claude/skills/`; OpenCode: `.opencode/commands/`). They currently target Rust crates verified with Verus: the templates and steps do not yet cover the Kani or C backends. For a new crate, `/pdd-intent` asks the person for the standards profile (and the assurance level, if the profile needs one) and runs `open-pdd init` to write `open-pdd.toml` ([cli.md](cli.md) section 2); it never picks a profile itself. For an existing crate it uses the `profile` already set; if `open-pdd.toml` has none, it asks the same questions and adds the line, or raises a change request if the file is locked. `/pdd-spec` keeps the values `init` wrote.
+The same nine commands in both agents (Claude Code: skills in `.claude/skills/`; OpenCode: `.opencode/commands/`), plus `/pdd-approve`, which only people use (section 3.1). They currently target Rust crates verified with Verus: the templates and steps do not yet cover the Kani or C backends. For a new crate, `/pdd-intent` asks the person for the standards profile (and the assurance level, if the profile needs one) and runs `open-pdd init` to write `open-pdd.toml` ([cli.md](cli.md) section 2); it never picks a profile itself. For an existing crate it uses the `profile` already set; if `open-pdd.toml` has none, it asks the same questions and adds the line, or raises a change request if the file is locked. `/pdd-spec` keeps the values `init` wrote.
 
 | Command | Stage | Produces | Then a person |
 |---|---|---|---|
@@ -43,8 +43,9 @@ The same nine commands in both agents (Claude Code: skills in `.claude/skills/`;
 | `/pdd-receipt <crate>` | 8 | `receipt.md` via `open-pdd receipt`, plus the list of what review R7 must still cover | does R7, SQA |
 | `/pdd-change-request <crate> <what>` | any | `change-requests/CR-nnn.md` when a locked file must change or a proof will not go through | decides |
 | `/pdd-status <crate>` | any | where the crate is and what is next | |
+| `/pdd-approve <crate> <target> ...` | any | **typed by a person, never the agent**: records R1, R2 or R3, signs off a register entry (`TCB-nn`), or accepts or rejects a change request (`CR-nnn`), applying its proposal | |
 
-Only `/pdd-change-request` and `/pdd-status` may be started by the agent itself; the stage commands are started by a person, because each one follows a review.
+Only `/pdd-change-request` and `/pdd-status` may be started by the agent itself; the stage commands are started by a person, because each one follows a review, and `/pdd-approve` is the person's own act (section 3.1).
 
 ## 3. How agents are kept honest
 
@@ -55,9 +56,60 @@ Agents are untrusted ([architecture.md](architecture.md) section 2). Four layers
 3. **Guard hook** (`agents/hooks/pdd_guard.py`, wired as a Claude Code `PreToolUse` hook and an OpenCode `tool.execute.before` plugin): refuses writes to files listed in `approvals.json` or `pdd.lock`, to protected paths, edits that fill in or change a sign-off, and shell commands that record approvals, write the lock, skip git hooks or force-push. It fails closed.
 4. **Gates in CI** (`open-pdd check`, `pdd_approve.py verify`): `spec-lock` and the approvals check fail on a change to an approved file that its record does not match; `contract` fails if code states any contract other than the locked one; `escape-hatch` fails on unregistered trust. These are the enforcement. Layers 1 to 3 only make problems show up sooner. CI does not protect the review records themselves: an edit that changes a file and its record in `approvals.json` together passes the approvals check, and the approvals check runs only where a CI job calls it (in this repository, the transition-level job). Approvers run `pdd_approve.py verify` themselves, and `approvals.json` and `pdd.lock` must be protected with code owners and branch protection.
 
-Review records (`approvals.json`, written by `pdd_approve.py`) sit beside the CLI's `pdd.lock`: they say who approved what at R1, R2 and R3, refuse self-approval, refuse to run inside a detectable agent session, and lock `intent.md` at R1 so requirements cannot drift while they are formalised. Protect both files with code owners and branch protection; keep the approval evidence in the applicant's records system as well.
+Review records (`approvals.json`, written by `pdd_approve.py`) sit beside the CLI's `pdd.lock`: they say who approved what at R1, R2 and R3, and lock `intent.md` at R1 so requirements cannot drift while they are formalised. People are identified by email: an approval names the approver and the author (the person who directed the agent) as `Name <email>`, and is refused, and fails `verify`, when the two look like the same person (the same email, or one name's words all within the other's, so "Taylor" against "Taylor Elley" or `taylor.elley@...` is refused). R1 is refused while `intent.md`'s Open questions section has an item with no `Answered:` line. `pdd_approve.py approve` refuses to run inside a detectable agent session; inside the agent's TUI a person uses `/pdd-approve` instead (section 3.1). Protect both files with code owners and branch protection; keep the approval evidence in the applicant's records system as well.
 
 **Simulated approvals** (`pdd_approve.py approve --simulated`) exist for demos and for testing the workflow. They lock files the same way but are labelled SIMULATED, and `verify` fails on them unless `--allow-simulated` is passed, so they can never pass for evidence on a real crate.
+
+
+### 3.1 Approving from inside the agent's TUI
+
+People record their decisions without leaving Claude Code or OpenCode by typing:
+
+```text
+/pdd-approve <crate> R1|R2|R3 author="Name <email>"          a review
+/pdd-approve <crate> TCB-nn                                   sign off a trusted-register entry (before R3)
+/pdd-approve <crate> CR-nnn accept|reject [note="..."]        decide a change request
+```
+
+Each works in two steps. Typed as above, it records nothing: it prints exactly what would be recorded (files and their SHA-256, the register entry's text, or the change request's diff) and a confirmation code, a hash of that content and of the names. Typed again with `code=<code>`, it records. If anything changed in between, for example the agent edited a file or the proposal, the code no longer matches and nothing is recorded. The approver comes from `git config user.name` and `user.email` unless `approver="Name <email>"` is given. Quote any value with a space or `<`, because the TUI passes the arguments to a shell. Read the output itself (expand the command's output in the TUI, or open the files and `CR-nnn.diff`), not the agent's summary of it.
+
+Recorded in the TUI, R3 (and any review once `pdd.lock` exists) also runs `open-pdd lock`, so the approver's lock step happens in the same act. Every record carries `via` (`tui:claude-code`, `tui:opencode` or `shell`) and the confirmation code.
+
+**How it works.** Both agents let a command contain a shell block that the TUI runs itself, when a person types the command, before the model sees the text: `` !`python3 .../pdd_approve.py tui $ARGUMENTS` ``. The output takes the block's place, and the model is told only to repeat it.
+
+| | Claude Code | OpenCode |
+|---|---|---|
+| Command | `.claude/skills/pdd-approve/SKILL.md` | `.opencode/commands/pdd-approve.md` |
+| Model cannot start it | `disable-model-invocation: true`; the guard also refuses the `Skill` tool call | OpenCode's docs describe no tool that runs a command; `permission.skill` denies `pdd-approve` (OpenCode also loads `.claude/skills`), and the plugin guard refuses it |
+| Model's own shell cannot run the tool | guard (`PreToolUse` on `Bash`) refuses `pdd_approve.py tui`, `approve` and importing the module. A permission deny rule cannot be used: Claude Code aborts a skill whose shell block a deny rule matches | `permission.bash` denies `*pdd_approve.py tui*`; command shell blocks run "outside the agent's tool permission flow", so the person's command still works. The plugin guard refuses it too |
+| Shell block allowed to run | `allowed-tools: Bash(python3 <tools>/pdd_approve.py tui*)` in the skill. Outside auto mode Claude Code aborts a block that is not allowed; the grant lasts only for that turn | always runs |
+
+**Alternatives considered.** A native permission prompt on a tool call the agent makes (`PreToolUse` returning `ask`, OpenCode `ask`) was rejected as the main route: the agent composes the command and the person only clicks yes, and where hooks do not run (as in some cloud sessions) the call goes straight through. A TTY confirmation is not possible, because neither TUI hands a child process the terminal. Typing the tool command in the TUI's own shell mode (`!` in Claude Code and OpenCode) also works and is the fallback; the slash command is the same act with less typing.
+
+### 3.2 Agents proposing changes to locked files
+
+An agent never edits a locked file. When one must change, it raises a change request (`/pdd-change-request`), drafts the complete new file somewhere it may write, and stages it:
+
+```sh
+python3 <tools>/pdd_change.py propose <crate> CR-nnn <file>=<draft> [...] --author "Name <email>"
+```
+
+That writes `change-requests/CR-nnn.proposal.json` (each file's current hash, new content and new hash) and `CR-nnn.diff`, and changes nothing else. It refuses a proposal that fills in or changes a sign-off (resetting one to `_pending_` is allowed), touches `approvals.json` or `pdd.lock`, or reaches outside the crate. `pdd_change.py show <crate>` lists proposals and whether each still applies.
+
+The person then types `/pdd-approve <crate> CR-nnn accept`. The preview shows the diff, warns if `CR-nnn.diff` has been altered to differ from the proposal, refuses if any file changed since the proposal was drafted (the agent proposes again), and says which approvals will be recorded. With the code, accepting writes the new content, records the decision and a new approval at the review that owns each changed file (R1 for `intent.md`, R2 for `src/spec.rs` and `open-pdd.toml`, R3 for `trusted.md`), fills the change request's decision row and status, and re-locks. Reviews the change makes stale are not approved implicitly: after a change to `intent.md`, every clause tracing to a changed requirement still needs R2. `reject` records the decision and changes nothing else.
+
+### 3.3 What a TUI approval proves, and its limits
+
+A record made through `/pdd-approve` shows that the approval tool ran in response to input typed in the TUI, as far as the TUI is honest and configured as installed. It is not proof that a person did it:
+
+- The tool runs as the same operating-system user as the agent. An agent that gets round the guard (a text check, which a determined agent can defeat; and in some environments hooks do not run at all) can run `pdd_approve.py tui` itself and write a record that says `via: tui:...`. The rules forbid this, CI still checks every hash, and the record shows in review, but the record alone does not tell the two apart.
+- In Claude Code, a person's own message that contains `/pdd-approve` as a separate word lets the model invoke the skill (the guard still refuses it where hooks run). Do not write the command in prose to the agent.
+- Names and emails are self-declared unless the record is signed.
+- The agent relays the output. It could misreport the preview, which is why the code binds the content and the diff is also in a file the person can open.
+
+**Signed approvals.** For stronger evidence, a record can carry an SSH signature (`ssh-keygen -Y sign`, namespace `open-pdd-approval`) over the whole record: give `sign=<key>` to `/pdd-approve` (or `--sign` to `approve`, or set `PDD_SIGNING_KEY`). `pdd_approve.py verify` checks each signature against the allowed-signers file `pdd/approvers` at the repository root (one `email namespaces="open-pdd-approval" <public key>` line per approver), which the guard protects and which belongs under code owners. A changed or unlisted signature fails the check.
+
+Signatures are **required** for crates with `profile = "do-278a"`, and for every crate when `pdd-agent.json` sets `"require_signed_approvals": true`: `verify` then fails on any unsigned approval, sign-off or decision (where signing is required and no key is given, git's SSH signing key is used if git is set up for one). Use a key an agent cannot use on its own, ideally a FIDO2 security key (`ed25519-sk`), which needs a physical touch for every signature; a key in an unlocked ssh-agent or a file without a passphrase is usable by any process the person runs, agents included, and adds little. Under DO-278A these records still do not replace the applicant's own records system, independence arrangements or configuration management **[verify against the applicant's plans]**; keep `approvals.json` and `pdd.lock` behind code owners and branch protection, and keep the approval evidence in the applicant's records system as well.
 
 ## 4. Mapping to DO-278A (draft)
 
@@ -118,5 +170,7 @@ This is the design working as intended: hooks are an early warning that an envir
 
 - The guard's shell checks are text matching; a determined agent can get round them. CI is the enforcement.
 - `approvals.json` and `pdd.lock` protect nothing unless the repository protects them (code owners, branch protection, signed commits).
+- `/pdd-approve` records are as trustworthy as the TUI and the guard that surround them (section 3.3). Signed approvals with a touch-required key are the stronger evidence; DO-278A crates require signatures.
+- The end-to-end behaviour of `/pdd-approve` in each TUI (shell block runs for the person's command; model refused) is checked by unit tests of the rendered adapters and the guard, not by driving a live TUI: this repository's cloud sessions do not run project skills' shell blocks. Check it on a developer machine after upgrading either agent.
 - An agent with the `--simulated` flag can lock files; the approvals check then fails outside demos, but the CLI's `pdd.lock` does not record that it was simulated. Folding review records into the CLI would close this.
 - No LLM is in any gate that earns credit. The back-translator and all agent output are advisory.
