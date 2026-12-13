@@ -1,0 +1,97 @@
+# Standards profile: EUROCAE ED-153 (ANS software safety assurance). See
+# docs/profiles.md.
+#
+# Licensing: this file holds open-pdd's own objective identifiers and
+# one-line summaries and the rules open-pdd applies. It does not reproduce
+# the standard. ED-153 groups its objectives by software lifecycle process
+# rather than in numbered tables, so the identifiers below (ED153-...) are
+# open-pdd's own grouping, not ED-153 numbering: map each to the clause it
+# reflects when checking against the purchased text [verify]. Every
+# statement about what ED-153 requires is our reading [verify].
+
+[profile]
+id = "ed-153"
+version = 1
+title = "ED-153 (ANS software safety assurance, SWAL 1 to 4)"
+summary = "Requires assurance_level SWAL1 to SWAL4. SWAL1 and SWAL2 also require register.require_signoff = true. Signed approvals are required. Sets no structural coverage floor; decide one in the software safety assessment. Statements about the standard are marked [verify]."
+standard = "EUROCAE ED-153, Guidelines for ANS Software Safety Assurance"
+edition = "2009 [verify]"
+status = "draft: our reading, not yet checked against the purchased text [verify]"
+level_name = "software assurance level (SWAL)"
+level_required = true
+signed_approvals = true
+tool_qualification = "ed-153"
+links = ["https://www.eurocae.net/"]
+
+# SWAL1 is the most stringent [verify]. ED-153 does not name a structural
+# coverage criterion per SWAL in our reading, so no floor is set here; a
+# project sets one in [coverage] from its safety assessment [verify].
+
+[[level]]
+id = "SWAL1"
+summary = "Most stringent assurance [verify]"
+require_signoff = true
+coverage = "none"
+independent_reviews = ["R1", "R2", "R3"]
+
+[[level]]
+id = "SWAL2"
+summary = "[verify]"
+require_signoff = true
+coverage = "none"
+independent_reviews = ["R2", "R3"]
+
+[[level]]
+id = "SWAL3"
+summary = "[verify]"
+coverage = "none"
+
+[[level]]
+id = "SWAL4"
+summary = "Least stringent assurance [verify]"
+coverage = "none"
+
+[[objective]]
+id = "ED153-REQ"
+summary = "Software requirements are specified and traceable to the software safety requirements"
+work_products = ["requirements"]
+gates = ["trace"]
+
+[[objective]]
+id = "ED153-REQ-SAFETY"
+summary = "Software safety requirements come from the system safety assessment and SWAL allocation"
+outside = "SWAL allocation and the safety assessment are the applicant's process (EASA guidance under Regulation (EU) 2017/373 relates SWAL to it [verify])"
+
+[[objective]]
+id = "ED153-DES"
+summary = "Low-level design is specified and complies with the software requirements"
+work_products = ["spec"]
+outside = "review R2 by a named person, with the back-translation in spec-review.md"
+
+[[objective]]
+id = "ED153-IMP"
+summary = "Implementation complies with the low-level design"
+gates = ["contract", "verify"]
+
+[[objective]]
+id = "ED153-VER-TEST"
+summary = "Software is verified against its requirements by test"
+gates = ["test", "trace"]
+outside = "trace checks that each tested requirement has a citing test; crediting proof instead of tests and judging test adequacy are the applicant's review"
+
+[[objective]]
+id = "ED153-VER-COV"
+summary = "Verification coverage is shown to the level the SWAL calls for"
+levels = ["SWAL1", "SWAL2", "SWAL3"]
+gates = ["coverage"]
+
+[[objective]]
+id = "ED153-CM"
+summary = "Configuration items and baselines are identified and controlled"
+gates = ["spec-lock"]
+work_products = ["lock"]
+
+[[objective]]
+id = "ED153-TOOLS"
+summary = "Tools whose output is not verified are assured to the SWAL"
+outside = "tool assurance: docs/qualification/ and `open-pdd qualify` give draft data; the applicant decides"

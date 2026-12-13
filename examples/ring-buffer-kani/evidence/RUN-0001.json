@@ -1,0 +1,10 @@
+{
+  "synthetic": true,
+  "note": "Hand-written example record showing how an analysis run is cited (docs/evidence.md). Not produced by a real tool run; open-pdd does not read its contents.",
+  "kind": "analysis-run",
+  "id": "RUN-0001",
+  "producer": "example-analysis-tool",
+  "subject": "ring-buffer-kani read path, bounded check of FIFO order",
+  "requirement": "RB-003",
+  "findings": []
+}

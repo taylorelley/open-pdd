@@ -4,7 +4,8 @@
 //! profiles it offers, or the template that stage 2 completes drift from
 //! what the CLI accepts.
 
-use open_pdd::config::{DEFAULT_PROFILE, PROFILES};
+use open_pdd::config::DEFAULT_PROFILE;
+use open_pdd::profile;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -74,20 +75,28 @@ fn run_init(profile: &str, level: Option<&str>) -> (PathBuf, std::process::Outpu
 
 #[test]
 fn intent_step_init_command_writes_the_chosen_profile() {
-    for p in PROFILES {
-        let level = (p.name == "do-278a").then_some("AL3");
-        let (dir, out) = run_init(p.name, level);
+    for p in profile::all() {
+        // The first (most stringent) level, so sign-off rules are exercised.
+        let level = p.levels.first().map(|l| l.id.as_str());
+        let (dir, out) = run_init(p.id(), level);
         assert!(
             out.status.success(),
             "init with profile {} failed: {}",
-            p.name,
+            p.id(),
             String::from_utf8_lossy(&out.stderr)
         );
         let cfg = std::fs::read_to_string(dir.join("demo/open-pdd.toml")).unwrap();
-        assert!(cfg.contains(&format!("profile = \"{}\"", p.name)), "{cfg}");
-        if p.name == "do-278a" {
-            assert!(cfg.contains("assurance_level = \"AL3\""), "{cfg}");
-            assert!(cfg.contains("require_signoff = true"), "{cfg}");
+        assert!(cfg.contains(&format!("profile = \"{}\"", p.id())), "{cfg}");
+        if let Some(l) = p.levels.first() {
+            assert!(
+                cfg.contains(&format!("assurance_level = \"{}\"", l.id)),
+                "{cfg}"
+            );
+            assert_eq!(
+                cfg.contains("require_signoff = true"),
+                l.require_signoff,
+                "{cfg}"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -108,10 +117,10 @@ fn intent_step_asks_for_the_profile_and_lists_profiles_from_the_cli() {
     assert!(step.contains("`open-pdd profiles`"));
     assert!(step.contains(&format!("recommend `{DEFAULT_PROFILE}`")));
     // Profiles the step names must be ones the CLI implements.
-    for name in ["generic", "do-278a"] {
+    for name in ["generic", "do-278a", "ed-109a", "ed-153", "do-178c"] {
         if step.contains(&format!("`{name}`")) {
             assert!(
-                PROFILES.iter().any(|p| p.name == name),
+                profile::get(name).is_some(),
                 "01-intent.md names unknown profile {name}"
             );
         }

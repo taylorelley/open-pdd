@@ -12,7 +12,9 @@ pub mod c;
 pub mod config;
 pub mod gates;
 pub mod init;
+pub mod profile;
 pub mod project;
+pub mod qualify;
 pub mod receipt;
 pub mod report;
 pub mod rust;
@@ -57,16 +59,7 @@ pub fn check(
     let project = Project::load(loaded)?;
     let mut results = Vec::new();
     for g in selected {
-        let r = match g {
-            "spec-lock" => gates::spec_lock::run(&project.loaded, baseline),
-            "trace" => gates::trace::run(&project),
-            "escape-hatch" => gates::escape::run(&project),
-            "contract" => gates::contract::run(&project),
-            "verify" => gates::tools::verify(&project),
-            "test" => gates::tools::test(&project.loaded),
-            "mutate" => gates::tools::mutate(&project),
-            _ => return Err(format!("unknown gate {g}")),
-        };
+        let r = gates::run_one(g, &project, baseline).ok_or_else(|| format!("unknown gate {g}"))?;
         results.push(r);
     }
     Ok(results)

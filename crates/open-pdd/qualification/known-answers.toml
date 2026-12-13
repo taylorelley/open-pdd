@@ -1,0 +1,1161 @@
+# open-pdd known-answer suite, run by `open-pdd qualify`.
+#
+# Each case writes a small synthetic crate (a base, with the case's files
+# laid over it) to a fresh temporary directory, runs one gate on it, and
+# compares the result with the known answer: pass, fail with an error
+# finding that contains `finding`, or a configuration error that contains
+# `finding`. Each case names the tool operational requirement (TOR) in
+# docs/qualification/tool-operational-requirements.md that it shows.
+#
+# Before the case's files are laid over, the base is locked (pdd.lock
+# written from the base files), so a case that changes a locked file shows
+# the spec-lock gate catching it. A case with `relock = true` re-locks after
+# its changes, to test another gate on a changed locked file.
+#
+# A case may: replace or add whole files ([case.files]), replace text that
+# must occur exactly once ([case.edit], pairs of [from, to]), append text
+# ([case.append]), delete files (remove), and write files after any re-lock
+# ([case.after], to change a file after it was cited). `@sha256:<path>` in
+# any text is replaced by the SHA-256 of that file once the case's files
+# are written.
+#
+# All data here is synthetic. Gates that run external provers (verify with a
+# real prover, mutate) are shown by the integration tests in
+# crates/open-pdd/tests with the pinned tools; the cases here drive the
+# verify and test gates through stand-in commands, which exercises the
+# gates' own reading of tool output, not the tools.
+
+[[base]]
+id = "rust"
+[base.files]
+"open-pdd.toml" = '''
+[project]
+name = "Known-answer base"
+package = "kat-base"
+profile = "generic"
+
+[sources]
+src = "src"
+spec = ["src/spec.rs"]
+core = ["src/verified.rs"]
+tests = ["tests"]
+
+[lock]
+files = ["open-pdd.toml", "intent.md", "trusted.md", "src/spec.rs"]
+
+[test]
+command = ["sh", "-c", "echo 'test result: ok. 2 passed; 0 failed'"]
+
+[verify]
+command = ["sh", "-c", "echo 'verification results:: 1 verified, 0 errors'"]
+
+[[contract]]
+fn = "inc"
+req = "KAT-01"
+requires = ["inc_pre(x)"]
+ensures = ["inc_post(x, r)"]
+'''
+"intent.md" = '''
+# Intent: known-answer base (synthetic)
+
+## Requirements
+
+### KAT-01
+Increment a byte that is below the maximum.
+
+Evidence: proved
+
+### KAT-02
+The shell passes input through unchanged.
+
+Evidence: tested
+'''
+"trusted.md" = '''
+# Trusted register (synthetic)
+
+### TCB-01
+- **What:** `src/shell.rs`, a pass-through shell.
+- **Why trusted:** plain Rust outside the verified core.
+- **Covers requirement:** KAT-02
+- **Evidence:** `tests/shell.rs`
+- **Sign-off:** _pending_
+'''
+"src/spec.rs" = '''
+use vstd::prelude::*;
+
+verus! {
+
+/// [KAT-01] The input is below the maximum byte value.
+pub open spec fn inc_pre(x: u8) -> bool {
+    x < 255
+}
+
+/// [KAT-01] The result is one more than the input.
+pub open spec fn inc_post(x: u8, r: u8) -> bool {
+    r == x + 1
+}
+
+}
+'''
+"src/verified.rs" = '''
+use vstd::prelude::*;
+use crate::spec::*;
+
+verus! {
+
+/// [KAT-01]
+pub fn inc(x: u8) -> (r: u8)
+    requires
+        inc_pre(x),
+    ensures
+        inc_post(x, r),
+{
+    x + 1
+}
+
+}
+'''
+"src/shell.rs" = '''
+pub fn pass(s: &str) -> &str {
+    s
+}
+'''
+"tests/shell.rs" = '''
+#[test]
+fn kat02_passes_input_through() {}
+'''
+
+# ---- configuration and profile rules ---------------------------------------
+
+[[case]]
+id = "KAT-CFG-01"
+tor = "TOR-CFG-01"
+gate = "trace"
+expect = "config-error"
+finding = "requires project.assurance_level"
+description = "A do-278a profile with no assurance level is refused before any gate runs."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', 'profile = "do-278a"']]
+
+[[case]]
+id = "KAT-CFG-02"
+tor = "TOR-CFG-01"
+gate = "trace"
+expect = "config-error"
+finding = "requires [register] require_signoff = true"
+description = "do-278a at AL3 without register sign-offs is refused."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', "profile = \"do-278a\"\nassurance_level = \"AL3\""]]
+
+[[case]]
+id = "KAT-CFG-03"
+tor = "TOR-CFG-01"
+gate = "trace"
+expect = "config-error"
+finding = "unknown project profile"
+description = "An unknown profile name is refused."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', 'profile = "do-278b"']]
+
+[[case]]
+id = "KAT-CFG-04"
+tor = "TOR-CFG-02"
+gate = "trace"
+expect = "config-error"
+finding = "unknown field"
+description = "A misspelt configuration key is refused, so a typo cannot switch a rule off."
+[case.edit]
+"open-pdd.toml" = [['[lock]', "[lock]\nfils = []"]]
+
+[[case]]
+id = "KAT-CFG-05"
+tor = "TOR-CFG-01"
+gate = "trace"
+expect = "config-error"
+finding = "SWAL1, SWAL2, SWAL3, SWAL4"
+description = "ed-153 with a level that is not a SWAL is refused."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', "profile = \"ed-153\"\nassurance_level = \"AL3\""]]
+
+[[case]]
+id = "KAT-CFG-06"
+tor = "TOR-CFG-01"
+gate = "trace"
+expect = "config-error"
+finding = "profile \"ed-153\" at SWAL2 requires [register] require_signoff = true"
+description = "ed-153 at SWAL2 without register sign-offs is refused."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', "profile = \"ed-153\"\nassurance_level = \"SWAL2\""]]
+
+[[case]]
+id = "KAT-CFG-07"
+tor = "TOR-CFG-01"
+gate = "trace"
+expect = "pass"
+description = "ed-153 at SWAL3 needs no register sign-offs."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', "profile = \"ed-153\"\nassurance_level = \"SWAL3\""]]
+
+# ---- spec-lock ----------------------------------------------------------------
+
+[[case]]
+id = "KAT-LOCK-01"
+tor = "TOR-LOCK-01"
+gate = "spec-lock"
+expect = "pass"
+description = "Unchanged locked files pass."
+
+[[case]]
+id = "KAT-LOCK-02"
+tor = "TOR-LOCK-01"
+gate = "spec-lock"
+expect = "fail"
+finding = "src/spec.rs"
+description = "A one-character change to a locked spec file fails."
+[case.edit]
+"src/spec.rs" = [["x < 255", "x < 256"]]
+
+[[case]]
+id = "KAT-LOCK-03"
+tor = "TOR-LOCK-02"
+gate = "spec-lock"
+expect = "fail"
+finding = "pdd.lock"
+description = "A missing lock file fails."
+remove = ["pdd.lock"]
+
+# ---- trace ----------------------------------------------------------------------
+
+[[case]]
+id = "KAT-TRACE-01"
+tor = "TOR-TRACE-01"
+gate = "trace"
+expect = "pass"
+description = "Every requirement has a label and its evidence exists."
+
+[[case]]
+id = "KAT-TRACE-02"
+tor = "TOR-TRACE-01"
+gate = "trace"
+expect = "fail"
+finding = "labelled tested but no test cites it"
+description = "A tested requirement with no citing test fails."
+relock = true
+[case.files]
+"tests/shell.rs" = '''
+#[test]
+fn passes_input_through() {}
+'''
+
+[[case]]
+id = "KAT-TRACE-03"
+tor = "TOR-TRACE-02"
+gate = "trace"
+expect = "fail"
+finding = "has no 'Evidence: proved|tested|assumed' line"
+description = "A requirement without an evidence label fails."
+relock = true
+[case.edit]
+"intent.md" = [["Evidence: tested\n", "\n"]]
+
+[[case]]
+id = "KAT-TRACE-04"
+tor = "TOR-TRACE-03"
+gate = "trace"
+expect = "fail"
+finding = "cites [KAT-99]"
+description = "Code citing an undefined requirement fails."
+[case.edit]
+"src/verified.rs" = [["/// [KAT-01]\npub fn", "/// [KAT-01] [KAT-99]\npub fn"]]
+
+[[case]]
+id = "KAT-TRACE-05"
+tor = "TOR-TRACE-02"
+gate = "trace"
+expect = "fail"
+finding = "TCB-01 is defined more than once"
+description = "A register entry identifier defined twice fails: which entry a sign-off or exclusion names would be ambiguous."
+relock = true
+[case.append]
+"trusted.md" = '''
+### TCB-01
+- **What:** a second entry under the same identifier.
+- **Why trusted:** duplicate headings must not pass silently.
+- **Covers requirement:** KAT-02
+- **Evidence:** `tests/shell.rs`
+- **Sign-off:** _pending_
+'''
+
+# ---- escape-hatch ---------------------------------------------------------------
+
+[[case]]
+id = "KAT-ESC-01"
+tor = "TOR-ESC-01"
+gate = "escape-hatch"
+expect = "pass"
+description = "No escape hatches; the shell is registered."
+
+[[case]]
+id = "KAT-ESC-02"
+tor = "TOR-ESC-01"
+gate = "escape-hatch"
+expect = "fail"
+finding = "assume"
+description = "An assume in verified code without a register tag fails."
+[case.edit]
+"src/verified.rs" = [["    x + 1\n", "    assume(x < 10);\n    x + 1\n"]]
+
+[[case]]
+id = "KAT-ESC-03"
+tor = "TOR-ESC-01"
+gate = "escape-hatch"
+expect = "fail"
+finding = "verifier::external"
+description = "A verifier attribute that switches off checking fails."
+[case.edit]
+"src/verified.rs" = [["/// [KAT-01]\npub fn", "/// [KAT-01]\n#[verifier::external_body]\npub fn"]]
+
+[[case]]
+id = "KAT-ESC-04"
+tor = "TOR-ESC-02"
+gate = "escape-hatch"
+expect = "fail"
+finding = "not named in trusted.md"
+description = "Unverified code not named in the register fails."
+[case.files]
+"src/extra.rs" = '''
+pub fn hidden() {}
+'''
+
+# ---- contract -------------------------------------------------------------------
+
+[[case]]
+id = "KAT-CON-01"
+tor = "TOR-CON-01"
+gate = "contract"
+expect = "pass"
+description = "The function's clauses are exactly the bound clauses."
+
+[[case]]
+id = "KAT-CON-02"
+tor = "TOR-CON-01"
+gate = "contract"
+expect = "fail"
+finding = "inc"
+description = "A weakened ensures clause fails."
+[case.edit]
+"src/verified.rs" = [["        inc_post(x, r),\n", "        r > 0,\n"]]
+
+[[case]]
+id = "KAT-CON-03"
+tor = "TOR-CON-01"
+gate = "contract"
+expect = "fail"
+finding = "inc"
+description = "A dropped requires clause fails."
+[case.edit]
+"src/verified.rs" = [["    requires\n        inc_pre(x),\n", ""]]
+
+# ---- evidence -------------------------------------------------------------------
+
+[[case]]
+id = "KAT-EVI-01"
+tor = "TOR-EVI-01"
+gate = "evidence"
+expect = "pass"
+description = "A cited record that exists with the cited hash passes."
+[case.files]
+"evidence/DIFF-1.json" = '{"synthetic": true}'
+[case.append]
+"open-pdd.toml" = '''
+[[evidence]]
+req = "KAT-02"
+kind = "diff-run"
+id = "DIFF-1"
+path = "evidence/DIFF-1.json"
+sha256 = "@sha256:evidence/DIFF-1.json"
+producer = "synthetic"
+'''
+
+[[case]]
+id = "KAT-EVI-02"
+tor = "TOR-EVI-01"
+gate = "evidence"
+expect = "fail"
+finding = "has changed since it was cited"
+description = "A record changed after it was cited fails."
+[case.files]
+"evidence/DIFF-1.json" = '{"synthetic": true}'
+[case.append]
+"open-pdd.toml" = '''
+[[evidence]]
+req = "KAT-02"
+kind = "diff-run"
+id = "DIFF-1"
+path = "evidence/DIFF-1.json"
+sha256 = "@sha256:evidence/DIFF-1.json"
+producer = "synthetic"
+'''
+[case.after]
+"evidence/DIFF-1.json" = '{"synthetic": false}'
+
+[[case]]
+id = "KAT-EVI-03"
+tor = "TOR-EVI-01"
+gate = "evidence"
+expect = "fail"
+finding = "not found"
+description = "A cited record that does not exist fails."
+[case.files]
+[case.append]
+"open-pdd.toml" = '''
+[[evidence]]
+req = "KAT-01"
+kind = "analysis-run"
+id = "RUN-1"
+path = "evidence/RUN-1.json"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+producer = "synthetic"
+'''
+
+[[case]]
+id = "KAT-EVI-04"
+tor = "TOR-EVI-02"
+gate = "evidence"
+expect = "fail"
+finding = "which intent.md does not define"
+description = "Evidence cited for an undefined requirement fails."
+[case.files]
+"evidence/RUN-1.json" = '{"synthetic": true}'
+[case.append]
+"open-pdd.toml" = '''
+[[evidence]]
+req = "KAT-77"
+kind = "analysis-run"
+id = "RUN-1"
+path = "evidence/RUN-1.json"
+sha256 = "@sha256:evidence/RUN-1.json"
+producer = "synthetic"
+'''
+
+[[case]]
+id = "KAT-EVI-05"
+tor = "TOR-EVI-01"
+gate = "evidence"
+expect = "fail"
+finding = "cannot resolve the workspace"
+description = "With citations, a workspace that cannot be resolved fails instead of skipping the containment check."
+[case.edit]
+"open-pdd.toml" = [['package = "kat-base"', "package = \"kat-base\"\nworkspace = \"missing\""]]
+[case.files]
+"evidence/DIFF-1.json" = '{"synthetic": true}'
+[case.append]
+"open-pdd.toml" = '''
+[[evidence]]
+req = "KAT-02"
+kind = "diff-run"
+id = "DIFF-1"
+path = "evidence/DIFF-1.json"
+sha256 = "@sha256:evidence/DIFF-1.json"
+producer = "synthetic"
+'''
+
+# ---- verify and test (stand-in commands: the gates' reading of tool output) ----
+
+[[case]]
+id = "KAT-VER-01"
+tor = "TOR-VER-01"
+gate = "verify"
+expect = "pass"
+description = "A verifier run reporting no errors passes."
+
+[[case]]
+id = "KAT-VER-02"
+tor = "TOR-VER-01"
+gate = "verify"
+expect = "fail"
+finding = "reported 1 errors"
+description = "A verifier run reporting an error fails, even when it exits 0."
+[case.edit]
+"open-pdd.toml" = [["1 verified, 0 errors", "0 verified, 1 errors"]]
+
+[[case]]
+id = "KAT-TEST-01"
+tor = "TOR-TEST-01"
+gate = "test"
+expect = "pass"
+description = "A passing test run passes."
+
+[[case]]
+id = "KAT-TEST-02"
+tor = "TOR-TEST-01"
+gate = "test"
+expect = "fail"
+finding = "1 tests failed"
+description = "A test run reporting a failure fails, even when it exits 0."
+[case.edit]
+"open-pdd.toml" = [["2 passed; 0 failed", "1 passed; 1 failed"]]
+
+# ---- coverage (recorded LLVM exports) ---------------------------------------------
+
+[[case]]
+id = "KAT-COV-01"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "pass"
+description = "Coverage at or above the thresholds passes."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 2, "covered": 2}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 9}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/spec.rs", "summary": {"lines": {"count": 8, "covered": 0}, "regions": {"count": 4, "covered": 0}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+min_branch = 100.0
+'''
+
+[[case]]
+id = "KAT-COV-02"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "line coverage 85.00% (17 of 20) is below 90.00%"
+description = "Coverage below the threshold fails."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 9}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 8}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-03"
+tor = "TOR-COV-02"
+gate = "coverage"
+expect = "fail"
+finding = "names TCB-09, which trusted.md does not define"
+description = "An exclusion without a register entry fails."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 0}, "regions": {"count": 4, "covered": 0}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+exclude = [{ path = "src/shell.rs", entry = "TCB-09" }]
+'''
+
+[[case]]
+id = "KAT-COV-04"
+tor = "TOR-COV-02"
+gate = "coverage"
+expect = "pass"
+description = "An exclusion with a register entry leaves the file out of the figures."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 0}, "regions": {"count": 4, "covered": 0}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+exclude = [{ path = "src/shell.rs", entry = "TCB-01" }]
+'''
+
+[[case]]
+id = "KAT-COV-05"
+tor = "TOR-COV-03"
+gate = "coverage"
+expect = "fail"
+finding = "branch coverage is required"
+description = "A profile level that needs decision coverage fails when the report has no branch data."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', "profile = \"do-178c\"\nassurance_level = \"DAL-B\""]]
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[register]
+require_signoff = true
+
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+'''
+
+[[case]]
+id = "KAT-COV-06"
+tor = "TOR-COV-03"
+gate = "coverage"
+expect = "fail"
+finding = "requires decision coverage; add a [coverage] section"
+description = "A profile level that needs coverage fails when coverage is not configured."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', "profile = \"do-178c\"\nassurance_level = \"DAL-B\""]]
+[case.files]
+[case.append]
+"open-pdd.toml" = '''
+[register]
+require_signoff = true
+'''
+
+[[case]]
+id = "KAT-COV-07"
+tor = "TOR-COV-03"
+gate = "coverage"
+expect = "fail"
+finding = "line coverage 95.00% (19 of 20) is below 100.00% (profile do-178c at DAL-C)"
+description = "A profile floor wins over a lower configured threshold."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', "profile = \"do-178c\"\nassurance_level = \"DAL-C\""]]
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 9}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[register]
+require_signoff = true
+
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 80.0
+'''
+
+[[case]]
+id = "KAT-COV-08"
+tor = "TOR-COV-03"
+gate = "coverage"
+expect = "fail"
+finding = "MC/DC coverage is required"
+description = "A level that needs MC/DC fails when the report has no MC/DC conditions and nothing records why."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', "profile = \"do-178c\"\nassurance_level = \"DAL-A\""]]
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 2, "covered": 2}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[register]
+require_signoff = true
+
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+'''
+
+[[case]]
+id = "KAT-COV-09"
+tor = "TOR-COV-03"
+gate = "coverage"
+expect = "pass"
+description = "No MC/DC conditions is accepted only when a register entry, named in mcdc_none_entry, records that a person checked it."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', "profile = \"do-178c\"\nassurance_level = \"DAL-A\""]]
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 2, "covered": 2}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[register]
+require_signoff = true
+
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+mcdc_none_entry = "TCB-01"
+'''
+
+[[case]]
+id = "KAT-COV-10"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "summary.lines is missing or invalid"
+description = "A report whose file summary has no counts fails instead of scoring 100%."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {}}
+]}]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 100.0
+'''
+
+[[case]]
+id = "KAT-COV-11"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/untested.rs is in scope but not in the coverage report"
+description = "A source file in scope that the measured runs never built fails, instead of silently leaving the figures at 100%."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/untested.rs" = '''
+pub fn never_compiled() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-12"
+tor = "TOR-COV-02"
+gate = "coverage"
+expect = "pass"
+description = "A file in scope that the measured runs never built passes when a register entry excludes it."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/untested.rs" = '''
+pub fn never_compiled() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+exclude = [{ path = "src/untested.rs", entry = "TCB-01" }]
+'''
+
+[[case]]
+id = "KAT-COV-13"
+tor = "TOR-COV-03"
+gate = "coverage"
+expect = "fail"
+finding = "region coverage 93.75% (15 of 16) is below 100.00% (profile do-178c at DAL-C)"
+description = "Statement coverage is measured on regions: full line coverage with an untaken region on a covered line fails at a statement level."
+[case.edit]
+"open-pdd.toml" = [['profile = "generic"', "profile = \"do-178c\"\nassurance_level = \"DAL-C\""]]
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 8, "covered": 8}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 8, "covered": 7}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[register]
+require_signoff = true
+
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+'''
+
+[[case]]
+id = "KAT-COV-14"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "not a regular file"
+description = "A coverage report path that is not a regular file fails without being read (reading a link to a pipe would block)."
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "mkdir -p \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-15"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/untested.rs is in scope but not in the coverage report"
+description = "A declared ordinary module absent from the report still fails: declaration alone does not prove it was compiled out."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/lib.rs" = '''
+pub mod untested;
+'''
+"src/untested.rs" = '''
+pub fn never_compiled_into_the_measured_runs() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-16"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "pass"
+description = "Files compiled out of this build are exempt when absent: a module declared under cfg, and a file whose every item is cfg-gated."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/lib.rs" = '''
+pub mod cfgonly;
+
+#[cfg(kani)]
+pub mod cfgmod;
+'''
+"src/cfgonly.rs" = '''
+//! Items exist only under kani.
+
+#[cfg(kani)]
+mod verification {
+    pub fn proof_only() {}
+}
+'''
+"src/cfgmod.rs" = '''
+pub fn proof_only() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-17"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/untested.rs is in scope but not in the coverage report"
+description = "A file gated only by a cfg that holds on this build (unix on the Linux runner) is live code: absent from the report it fails."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/untested.rs" = '''
+#[cfg(unix)]
+pub fn live_on_unix() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-18"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/untested.rs is in scope but not in the coverage report"
+description = "Braces inside a string in a cfg-gated item do not swallow the following ungated item: the file still has live code and fails when absent."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/untested.rs" = '''
+#[cfg(any())]
+pub fn disabled() {
+    let _ = "{";
+}
+pub fn live() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-19"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/real.rs is in scope but not in the coverage report"
+description = "A cfg attribute belongs to the declaration it precedes: cfg(test) on `mod tests;` does not exempt the following ordinary `pub mod real;`."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/lib.rs" = '''
+#[cfg(test)]
+mod tests;
+
+pub mod real;
+'''
+"src/real.rs" = '''
+pub fn undisclosed() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-20"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/lib.rs is in scope but not in the coverage report"
+description = "A crate root with implementation code of its own is not exempt when absent from the report: roots holding only declarations are."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/lib.rs" = '''
+pub mod verified;
+
+pub fn undisclosed() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-21"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/sub/common.rs is in scope but not in the coverage report"
+description = "Cfg-gated modules match by resolved path, not basename: cfg on `mod common;` for src/common.rs does not exempt src/sub/common.rs."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/lib.rs" = '''
+#[cfg(kani)]
+pub mod common;
+'''
+"src/sub/common.rs" = '''
+pub fn undisclosed() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-22"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/untested.rs is in scope but not in the coverage report"
+description = "An always-true cfg on a module declaration (all()) is active code, not a compiled-out exemption: absent from the report it fails."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/lib.rs" = '''
+#[cfg(all())]
+pub mod untested;
+'''
+"src/untested.rs" = '''
+pub fn never_compiled_into_the_measured_runs() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+# ---- mutate-tested (planted mutants against a stand-in test command) -------------
+
+[[case]]
+id = "KAT-MUT-01"
+tor = "TOR-MUT-01"
+gate = "mutate-tested"
+expect = "pass"
+description = "Tests that catch every planted mutant of tested code pass."
+[case.files]
+"mutants.json" = '''
+{"file": "src/shell.rs", "mutants": [
+ {"id": "M1", "req": "KAT-02", "what": "returns an empty string", "from": "    s\n", "to": "    \"\"\n"}
+]}
+'''
+[case.edit]
+"open-pdd.toml" = [["echo 'test result: ok. 2 passed; 0 failed'", "if grep -q '^    s$' src/shell.rs; then echo 'test result: ok. 1 passed; 0 failed'; else echo 'test result: FAILED. 0 passed; 1 failed'; exit 1; fi"]]
+[case.append]
+"open-pdd.toml" = '''
+[mutate]
+file = "mutants.json"
+
+[mutate.tested]
+tool = "planted"
+min_caught = 1.0
+'''
+
+[[case]]
+id = "KAT-MUT-02"
+tor = "TOR-MUT-01"
+gate = "mutate-tested"
+expect = "fail"
+finding = "tests caught 0.0% of mutants, below 100.0%"
+description = "Tests that miss a planted mutant of tested code fail below the threshold."
+[case.files]
+"mutants.json" = '''
+{"file": "src/shell.rs", "mutants": [
+ {"id": "M1", "req": "KAT-02", "what": "returns an empty string", "from": "    s\n", "to": "    \"\"\n"}
+]}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[mutate]
+file = "mutants.json"
+
+[mutate.tested]
+tool = "planted"
+min_caught = 1.0
+'''
+
+[[case]]
+id = "KAT-MUT-03"
+tor = "TOR-MUT-01"
+gate = "mutate-tested"
+expect = "fail"
+finding = "no viable mutants"
+description = "A mutant that breaks the build, so no test reports a failure, is unviable and never counts as caught."
+[case.files]
+"mutants.json" = '''
+{"file": "src/shell.rs", "mutants": [
+ {"id": "M1", "req": "KAT-02", "what": "does not compile", "from": "    s\n", "to": "    s s\n"}
+]}
+'''
+[case.edit]
+"open-pdd.toml" = [["echo 'test result: ok. 2 passed; 0 failed'", "if grep -q '^    s$' src/shell.rs; then echo 'test result: ok. 1 passed; 0 failed'; else echo 'error: build failed'; exit 101; fi"]]
+[case.append]
+"open-pdd.toml" = '''
+[mutate]
+file = "mutants.json"
+
+[mutate.tested]
+tool = "planted"
+min_caught = 1.0
+'''
+
+[[case]]
+id = "KAT-MUT-04"
+tor = "TOR-MUT-01"
+gate = "mutate-tested"
+expect = "pass"
+description = "A mutant whose test run fails with no failed-test line and no build error crashed the test run: it counts as caught, reported separately as crashed."
+[case.files]
+"mutants.json" = '''
+{"file": "src/shell.rs", "mutants": [
+ {"id": "M1", "req": "KAT-02", "what": "crashes the test binary", "from": "    s\n", "to": "    \"\"\n"}
+]}
+'''
+[case.edit]
+"open-pdd.toml" = [["echo 'test result: ok. 2 passed; 0 failed'", "if grep -q '^    s$' src/shell.rs; then echo 'test result: ok. 1 passed; 0 failed'; else echo 'Segmentation fault (core dumped)'; exit 139; fi"]]
+[case.append]
+"open-pdd.toml" = '''
+[mutate]
+file = "mutants.json"
+
+[mutate.tested]
+tool = "planted"
+min_caught = 1.0
+'''
+
+[[case]]
+id = "KAT-MUT-05"
+tor = "TOR-MUT-01"
+gate = "mutate-tested"
+expect = "fail"
+finding = "no viable mutants"
+description = "A build failure followed by a signal death is unviable, not crashed: build diagnostics win over the termination form."
+[case.files]
+"mutants.json" = '''
+{"file": "src/shell.rs", "mutants": [
+ {"id": "M1", "req": "KAT-02", "what": "does not compile, then dies", "from": "    s\n", "to": "    s s\n"}
+]}
+'''
+[case.edit]
+"open-pdd.toml" = [["echo 'test result: ok. 2 passed; 0 failed'", "if grep -q '^    s$' src/shell.rs; then echo 'test result: ok. 1 passed; 0 failed'; else echo 'error: build failed'; kill -9 $$; fi"]]
+[case.append]
+"open-pdd.toml" = '''
+[mutate]
+file = "mutants.json"
+
+[mutate.tested]
+tool = "planted"
+min_caught = 1.0
+'''

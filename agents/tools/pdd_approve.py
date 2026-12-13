@@ -48,7 +48,8 @@ Signed approvals: with sign=KEY (or --sign), the record carries an SSH
 signature (`ssh-keygen -Y sign`, namespace open-pdd-approval) over the whole
 record. `verify` checks every signature against the allowed-signers file
 `pdd/approvers` at the repository root. Signatures are required for a crate
-whose open-pdd.toml sets profile = "do-278a", and for every crate when
+whose open-pdd.toml sets a profile that requires them (do-278a, ed-109a,
+ed-153, do-178c: SIGNED_PROFILES below), and for every crate when
 pdd-agent.json sets "require_signed_approvals": true; then `verify` fails on
 any unsigned approval, sign-off or decision. Use a key an agent cannot use
 on its own, such as a FIDO2 security key (ed25519-sk), which needs a touch.
@@ -282,14 +283,22 @@ def profile_of(toml_text: str) -> str | None:
     return project.get("profile") if isinstance(project, dict) else None
 
 
+# Profiles whose data sets signed_approvals = true
+# (crates/open-pdd/profiles/*.toml). A test keeps this list and the profile
+# files in step.
+SIGNED_PROFILES = ("do-278a", "ed-109a", "ed-153", "do-178c")
+
+
 def signatures_required(crate: pathlib.Path, proposed_config: str | None = None) -> str | None:
     """Why this crate needs signed approvals, or None. With proposed_config,
     the configuration a pending change would install counts as well."""
     cfg = crate / "open-pdd.toml"
-    if cfg.exists() and profile_of(cfg.read_text()) == "do-278a":
-        return 'the crate\'s profile is "do-278a"'
-    if proposed_config is not None and profile_of(proposed_config) == "do-278a":
-        return 'the proposed open-pdd.toml sets profile "do-278a"'
+    current = profile_of(cfg.read_text()) if cfg.exists() else None
+    if current in SIGNED_PROFILES:
+        return f'the crate\'s profile is "{current}"'
+    proposed = profile_of(proposed_config) if proposed_config is not None else None
+    if proposed in SIGNED_PROFILES:
+        return f'the proposed open-pdd.toml sets profile "{proposed}"'
     agent_cfg = project_root(crate) / "pdd-agent.json"
     if agent_cfg.exists():
         try:
@@ -986,6 +995,10 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
                 need = signatures_required(crate, prop["files"]["open-pdd.toml"]["content"])
                 if need:
                     raise Refuse(f"this change needs signed approvals ({need}): give sign=<path to your SSH key>.")
+            if "open-pdd.toml" in prop["files"]:
+                problem = signed_switch_problem(crate, prop["files"]["open-pdd.toml"]["content"])
+                if problem:
+                    raise Refuse(problem)
             if has_lock:
                 problem = drift_problem(crate, set(prop["files"]))
                 if problem:
@@ -1027,6 +1040,13 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
     def unchanged() -> None:
         if md.read_text() != text or load_proposal(crate, cr)[1] != raw:
             raise Refuse(f"{cr} or its proposal changed after the code was confirmed; nothing recorded.")
+        if decision == "accept" and prop and "open-pdd.toml" in prop["files"]:
+            # The ledger runs this check again under the lock, so an unsigned
+            # approval recorded while acceptance waited for signing is caught
+            # here too, not only at preview time.
+            problem = signed_switch_problem(crate, prop["files"]["open-pdd.toml"]["content"])
+            if problem:
+                raise Refuse(problem)
         for f, h in base_hashes.items():
             p = crate / f
             if (sha256(p) if p.is_file() else None) != h:
@@ -1119,6 +1139,38 @@ def proposal_problem(crate: pathlib.Path, prop: dict) -> str | None:
             if problem:
                 return "the proposed " + problem
     return None
+
+
+def signed_switch_problem(crate: pathlib.Path, proposed_config: str) -> str | None:
+    """Why a proposal switching to a signed profile cannot be accepted, or None.
+
+    Switching with unsigned approval history in force would leave every old
+    record failing the approvals check, with no way to clear it by
+    re-approving (records only append). Refuse the switch before applying
+    it and name the migration: start a fresh approvals.json, re-record
+    signed approvals and sign-offs there, then propose the switch again.
+    Checked at accept time, not at propose time: a proposal may be drafted
+    freely, and this is the point where applying it is refused. Crates that
+    start with a signed profile are unaffected.
+    """
+    proposed = profile_of(proposed_config)
+    if proposed not in SIGNED_PROFILES:
+        return None
+    current_cfg = crate / "open-pdd.toml"
+    current = profile_of(current_cfg.read_text()) if current_cfg.exists() else None
+    if current in SIGNED_PROFILES:
+        return None
+    unsigned = [label for label, rec in evidence_records(load(crate))
+                if "signature" not in rec and not rec.get("simulated")]
+    if not unsigned:
+        return None
+    return (f"the proposal switches the profile to \"{proposed}\", which requires "
+            f"signed approvals, but {len(unsigned)} existing approval record(s) are "
+            f"unsigned (first: {unsigned[0]}); after the switch the approvals check "
+            "would reject them all, and re-approving cannot clear them because records "
+            "only append. Migration: keep the old approvals.json in git history, start "
+            "a fresh approvals.json, re-record the signed approvals and register "
+            "sign-offs in it, and propose the profile switch again.")
 
 
 def apply_files(crate: pathlib.Path, writes: dict[str, str]) -> None:

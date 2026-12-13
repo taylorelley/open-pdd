@@ -1,7 +1,7 @@
 # open-pdd lock file. Written by `open-pdd lock` when the files below are
 # approved (R2 spec review, R3 register sign-off). Do not edit by hand.
 # SHA-256 and path, relative to the directory of open-pdd.toml.
-6cb6c9eb2b60c48de16bf9253c504ba78faaeb7a773b9e85645a03f33f1a509e  open-pdd.toml
+01a43c4c6c3b470ebbfdde61227f52e1fd10787bc17c751a35285d5aa59624f3  open-pdd.toml
 00462e7104e1cf1cd78805699c09caffd38732f9a359fd406ee22d1cfacda037  intent.md
 66cfa9cf1db9a7381950e92e2b8d74060884d3873ff8f92240aec9f3ca9a50d5  trusted.md
 624350d5996a9a85c8b45195b441b411a0a0952b0b5a3d7fda26f7d0b67b7e38  src/spec.rs

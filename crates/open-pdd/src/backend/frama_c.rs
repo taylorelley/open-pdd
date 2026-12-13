@@ -315,16 +315,19 @@ mod verdict_tests {
         let good = Run {
             ok: true,
             output: "[wp] Proved goals:   16 / 16\n".into(),
+            code: Some(0),
         };
         assert!(FramaC.baseline_run_ok(&good));
         let partial = Run {
             ok: true,
             output: "[wp] Proved goals:   15 / 16\n".into(),
+            code: Some(0),
         };
         assert!(!FramaC.baseline_run_ok(&partial));
         let failed = Run {
             ok: false,
             output: good.output.clone(),
+            code: Some(1),
         };
         assert!(!FramaC.baseline_run_ok(&failed));
     }

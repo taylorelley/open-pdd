@@ -1,6 +1,6 @@
 //! `open-pdd init`: start a project with its standards profile chosen.
 //!
-//! The profile (see [`crate::config::PROFILES`]) is picked once, at project
+//! The profile (see [`crate::profile`]) is picked once, at project
 //! start, and written into `open-pdd.toml` explicitly, so a project never
 //! falls into a standard by accident. Agent commands (for example
 //! `/pdd-intent`) ask the person which profile applies and call this.
@@ -178,9 +178,9 @@ pub fn config_text(o: &InitOptions) -> Result<String, String> {
     ));
     t.push_str(&format!(
         "# Standards profile, chosen at project start: {}.\n",
-        prof.title
+        prof.profile.title
     ));
-    t.push_str(&format!("profile = {}\n", q(prof.name)));
+    t.push_str(&format!("profile = {}\n", q(prof.id())));
     if let Some(al) = &o.assurance_level {
         t.push_str(&format!("assurance_level = {}\n", q(al)));
     }
@@ -189,8 +189,9 @@ pub fn config_text(o: &InitOptions) -> Result<String, String> {
         q(language),
         q(&o.prover)
     ));
-    let signoff = prof.name == "do-278a"
-        && matches!(o.assurance_level.as_deref(), Some("AL1" | "AL2" | "AL3"));
+    let signoff = prof
+        .level_of(o.assurance_level.as_deref())
+        .is_some_and(|l| l.require_signoff);
     t.push_str(&format!(
         "\n[register]\nfile = \"trusted.md\"\nrequire_signoff = {signoff}\n"
     ));
@@ -280,7 +281,7 @@ pub fn init(dir: &Path, o: &InitOptions) -> Result<Vec<String>, String> {
             &format!(
                 "# Intent: {}\n\nStandards profile: {}.\n\n## Requirements\n\n<!-- One heading per requirement, then its text and one line:\n     Evidence: proved | tested | assumed -->\n",
                 o.name,
-                config::profile(&o.profile).map(|p| p.title).unwrap_or("")
+                config::profile(&o.profile).map(|p| p.profile.title.as_str()).unwrap_or("")
             ),
         )?;
         }
@@ -302,21 +303,53 @@ pub fn init(dir: &Path, o: &InitOptions) -> Result<Vec<String>, String> {
     Ok(written.iter().map(|p| p.display().to_string()).collect())
 }
 
-/// The profile list, as `open-pdd profiles` prints it.
+/// The profile list, as `open-pdd profiles` prints it: each profile's id,
+/// title, source edition, verification status and summary, and its levels.
 pub fn profiles_text() -> String {
     let mut o = String::new();
-    for p in config::PROFILES {
+    for p in crate::profile::all() {
+        let m = &p.profile;
         o.push_str(&format!(
-            "{}{}\n    {}\n    {}\n",
-            p.name,
-            if p.name == DEFAULT_PROFILE {
+            "{}{}\n    {}\n",
+            m.id,
+            if m.id == DEFAULT_PROFILE {
                 " (default)"
             } else {
                 ""
             },
-            p.title,
-            p.summary
+            m.title,
         ));
+        if let Some(std) = &m.standard {
+            o.push_str(&format!(
+                "    Source: {}{}\n",
+                std,
+                m.edition
+                    .as_deref()
+                    .map(|e| format!(", edition {e}"))
+                    .unwrap_or_default()
+            ));
+        }
+        o.push_str(&format!(
+            "    Profile data: version {}; {}\n",
+            m.version, m.status
+        ));
+        if !p.levels.is_empty() {
+            o.push_str(&format!(
+                "    Levels ({}{}): {}\n",
+                m.level_name.as_deref().unwrap_or("assurance level"),
+                if m.level_required { ", required" } else { "" },
+                p.levels
+                    .iter()
+                    .map(|l| if l.coverage == "none" {
+                        l.id.clone()
+                    } else {
+                        format!("{} ({})", l.id, l.coverage)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        o.push_str(&format!("    {}\n", m.summary));
     }
     o
 }

@@ -35,6 +35,26 @@ pub fn run(p: &Project) -> GateResult {
             format!("{id} is defined more than once"),
         );
     }
+    // A duplicated register identifier is ambiguous: an exclusion, a
+    // coverage entry or a sign-off naming it cannot tell which entry it
+    // means. The agent tools refuse proposals carrying duplicates; the
+    // gates must agree, so a register edited by hand fails here too.
+    {
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        for e in &p.register {
+            if let Some(first) = seen.get(e.id.as_str()) {
+                f.error(
+                    format!("{}:{}", cfg.register.file, e.line),
+                    format!(
+                        "{} is defined more than once in {} (first at line {first})",
+                        e.id, cfg.register.file
+                    ),
+                );
+            } else {
+                seen.insert(e.id.as_str(), e.line);
+            }
+        }
+    }
 
     let verified_cites: BTreeSet<String> = p
         .verified_sources()
@@ -84,6 +104,20 @@ pub fn run(p: &Project) -> GateResult {
         *counts
             .entry(LABELS.iter().find(|l| **l == label).unwrap())
             .or_default() += 1;
+        if let Some(level) = cfg.level() {
+            if !level.labels.is_empty() && !level.labels.iter().any(|l| l == label) {
+                f.error(
+                    loc.clone(),
+                    format!(
+                        "{}: profile {} at {} allows only {} evidence, not {label}",
+                        r.id,
+                        cfg.profile().id(),
+                        level.id,
+                        level.labels.join(", ")
+                    ),
+                );
+            }
+        }
         match label {
             "proved" if !verified_cites.contains(&r.id) && !bound.contains(r.id.as_str()) => {
                 f.error(loc, format!("{} is labelled proved but no verified file cites [{}] and no contract is bound to it", r.id, r.id))
