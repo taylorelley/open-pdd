@@ -16,6 +16,7 @@
     "opencode.json",
     "opencode.jsonc",
     ".opencode/plugins/**",
+    ".opencode/tui.json",
     ".opencode/commands/pdd-*",
     ".opencode/agents/pdd-*"
   ],

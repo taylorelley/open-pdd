@@ -16,11 +16,14 @@ it for each supported agent:
                                                   ones run their shell block)
                .claude/agents/pdd-*.md            subagents
                .claude/settings.json              PreToolUse hook -> pdd_guard.py
+               .claude/skills/pdd-panel/          the control panel (a mod: pane, band,
+                                                  status line; docs/agents.md section 3.4)
                CLAUDE.md                          imports AGENTS.md
   OpenCode     .opencode/commands/pdd-*.md        slash commands /pdd-*
                .opencode/agents/pdd-*.md          subagents
                .opencode/plugins/pdd-guard.ts     tool execute.before -> pdd_guard.py
                                                   (one file for the V1 and V2 plugin APIs)
+               .opencode/plugins/pdd-panel/       the control panel (a TUI plugin; 1.x via tui.json)
                opencode.json                      permission rules (V1 keys; V2 reads them too)
   All agents   AGENTS.md                          the rules (managed block)
                pdd-agent.json                     guard configuration (created once)
@@ -130,6 +133,14 @@ def render(target: pathlib.Path) -> dict[str, str]:
             f"---\nname: {meta['name']}\ndescription: {yaml_str(meta['description'])}\n"
             "tools: Glob\n---\n\n" + GENERATED.format(src=src) + "\n\n" + fill(body, p))
 
+    # The control panel, a mod (a plugin with a hooks module). Claude Code
+    # loads a plugin from a folder in the project's .claude/skills.
+    for f in panel_files(SRC / "adapters" / "claude-code" / "pdd-panel"):
+        rel = f.relative_to(SRC / "adapters" / "claude-code" / "pdd-panel").as_posix()
+        files[f".claude/skills/pdd-panel/{rel}"] = fill(f.read_text(encoding="utf-8"), p)
+    logic = (SRC / "adapters" / "panel-logic.ts").read_text(encoding="utf-8")
+    files[".claude/skills/pdd-panel/hooks/logic.ts"] = logic
+
     # ---- OpenCode ----
     for f, meta, body in steps:
         files[f".opencode/commands/{meta['name']}.md"] = opencode_command(
@@ -138,6 +149,15 @@ def render(target: pathlib.Path) -> dict[str, str]:
         files[f".opencode/agents/{meta['name']}.md"] = opencode_subagent(
             meta, f"agents/workflow/subagents/{f.name}", fill(body, p))
     files[".opencode/plugins/pdd-guard.ts"] = render_opencode_plugin(p, global_install=False)
+    # The control panel, a TUI plugin. OpenCode 2.x discovers plugins/<name>/tui.tsx;
+    # 1.x loads it from the `plugin` list in .opencode/tui.json (no discovery there).
+    # Its 1.x server-plugin scan reads only plugins/*.{ts,js}, so neither file is
+    # taken for a server plugin.
+    for f in panel_files(SRC / "adapters" / "opencode" / "pdd-panel"):
+        rel = f.relative_to(SRC / "adapters" / "opencode" / "pdd-panel").as_posix()
+        files[f".opencode/plugins/pdd-panel/{rel}"] = fill(f.read_text(encoding="utf-8"), p)
+    files[".opencode/plugins/pdd-panel/logic.ts"] = logic
+    files[".opencode/tui.json"] = merge_tui_json(target / ".opencode" / "tui.json")
 
     # ---- Shared and merged files ----
     rules = fill((SRC / "workflow" / "rules.md").read_text(encoding="utf-8"), p).strip()
@@ -154,6 +174,18 @@ def render(target: pathlib.Path) -> dict[str, str]:
             cfg["open_pdd_root"] = str(SRC.parent)
         files["pdd-agent.json"] = json.dumps(cfg, indent=2) + "\n"
     return files
+
+
+def panel_files(base: pathlib.Path) -> list[pathlib.Path]:
+    """A panel's source files, without what tools write beside them (engine types, node_modules)."""
+    skip = {"node_modules", "__pycache__"}
+    out = []
+    for f in sorted(base.rglob("*")):
+        parts = f.relative_to(base).parts
+        if f.is_file() and not skip.intersection(parts) and parts[:2] != (".claude-plugin", "types") \
+                and f.name not in ("tsconfig.json", ".gitignore"):
+            out.append(f)
+    return out
 
 
 def render_opencode_plugin(p: dict, global_install: bool) -> str:
@@ -205,6 +237,7 @@ def render_global() -> dict[str, str]:
                                                                fill(body, p))
     files["plugins/pdd-guard.ts"] = render_opencode_plugin(p, global_install=True)
     return files
+
 
 
 def shell_prefix(meta: dict, p: dict) -> str:
@@ -270,8 +303,68 @@ def merge_claude_settings(path: pathlib.Path, p: dict) -> str:
     return json.dumps(data, indent=2) + "\n"
 
 
+PANEL_SPEC = "./plugins/pdd-panel/tui.tsx"
+
+
+def load_jsonc(path: pathlib.Path) -> dict:
+    """Read an OpenCode config, which may be JSONC (comments and trailing commas).
+    Comments are not kept when the file is written back; settings are."""
+    if not path.exists():
+        return {}
+    text = path.read_text(encoding="utf-8")
+    out: list[str] = []
+    i, n = 0, len(text)
+
+    def skip_blank(j: int) -> int:
+        """Past whitespace and comments, from j."""
+        while j < n:
+            if text[j].isspace():
+                j += 1
+            elif text.startswith("//", j):
+                while j < n and text[j] != "\n":
+                    j += 1
+            elif text.startswith("/*", j):
+                end = text.find("*/", j + 2)
+                j = n if end < 0 else end + 2
+            else:
+                break
+        return j
+
+    while i < n:
+        c = text[i]
+        if c == '"':  # a string is copied as it is, commas and slashes included
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        elif text.startswith("//", i) or text.startswith("/*", i):
+            i = skip_blank(i)
+        elif c == "," and skip_blank(i + 1) < n and text[skip_blank(i + 1)] in "}]":
+            i += 1  # a trailing comma
+        else:
+            out.append(c)
+            i += 1
+    data = json.loads("".join(out))
+    if not isinstance(data, dict):
+        raise SystemExit(f"{path}: expected a JSON object")
+    return data
+
+
+def merge_tui_json(path: pathlib.Path) -> str:
+    """OpenCode 1.x TUI config: add the panel to its `plugin` list, keeping everything else."""
+    data = load_jsonc(path)
+    data.setdefault("$schema", "https://opencode.ai/tui.json")
+    plugins = data.get("plugin")
+    plugins = plugins if isinstance(plugins, list) else []
+    if not any((p[0] if isinstance(p, list) and p else p) == PANEL_SPEC for p in plugins):
+        plugins.append(PANEL_SPEC)
+    data["plugin"] = plugins
+    return json.dumps(data, indent=2) + "\n"
+
+
 def merge_opencode(path: pathlib.Path) -> str:
-    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    data = load_jsonc(path)
     data.setdefault("$schema", "https://opencode.ai/config.json")
     perm = data.setdefault("permission", {})
     if isinstance(perm, str):  # "permission": "ask" is shorthand for {"*": "ask"}
