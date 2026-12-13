@@ -872,6 +872,143 @@ command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
 min_line = 90.0
 '''
 
+[[case]]
+id = "KAT-COV-17"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/untested.rs is in scope but not in the coverage report"
+description = "A file gated only by a cfg that holds on this build (unix on the Linux runner) is live code: absent from the report it fails."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/untested.rs" = '''
+#[cfg(unix)]
+pub fn live_on_unix() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-18"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/untested.rs is in scope but not in the coverage report"
+description = "Braces inside a string in a cfg-gated item do not swallow the following ungated item: the file still has live code and fails when absent."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/untested.rs" = '''
+#[cfg(any())]
+pub fn disabled() {
+    let _ = "{";
+}
+pub fn live() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-19"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/real.rs is in scope but not in the coverage report"
+description = "A cfg attribute belongs to the declaration it precedes: cfg(test) on `mod tests;` does not exempt the following ordinary `pub mod real;`."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/lib.rs" = '''
+#[cfg(test)]
+mod tests;
+
+pub mod real;
+'''
+"src/real.rs" = '''
+pub fn undisclosed() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-20"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/lib.rs is in scope but not in the coverage report"
+description = "A crate root with implementation code of its own is not exempt when absent from the report: roots holding only declarations are."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/lib.rs" = '''
+pub mod verified;
+
+pub fn undisclosed() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-21"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/sub/common.rs is in scope but not in the coverage report"
+description = "Cfg-gated modules match by resolved path, not basename: cfg on `mod common;` for src/common.rs does not exempt src/sub/common.rs."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/lib.rs" = '''
+#[cfg(kani)]
+pub mod common;
+'''
+"src/sub/common.rs" = '''
+pub fn undisclosed() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
 # ---- mutate-tested (planted mutants against a stand-in test command) -------------
 
 [[case]]

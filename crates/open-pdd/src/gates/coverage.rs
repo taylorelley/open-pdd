@@ -207,65 +207,583 @@ fn collect_files(base: &Path, ext: &str, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// Whether a Rust file has no items outside `#[cfg(...)]`-gated ones, so
-/// in a build without those cfgs it contributes no lines to measure (a
-/// `cfg(kani)` harness file, for example). Comments do not count.
-fn compiled_out(text: &str) -> bool {
-    let mut rest = String::new();
-    let mut lines = text.lines();
-    while let Some(line) = lines.next() {
-        if line.trim_start().starts_with("#[cfg(") {
-            // Skip the gated item: through its `;`, or its balanced block.
-            let mut depth: i32 = 0;
-            let mut seen_brace = false;
-            let mut done = false;
-            for l in std::iter::once(line).chain(lines.by_ref()) {
-                for ch in l.chars() {
-                    match ch {
-                        '{' => {
-                            depth += 1;
-                            seen_brace = true;
-                        }
-                        '}' => depth -= 1,
-                        ';' if !seen_brace => done = true,
-                        _ => {}
+/// Three-valued cfg predicate evaluation for this build.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tri {
+    Active,
+    Inactive,
+    Unknown,
+}
+
+fn tri_of(active: bool) -> Tri {
+    if active {
+        Tri::Active
+    } else {
+        Tri::Inactive
+    }
+}
+
+fn combine_all(a: Option<Tri>, b: Option<Tri>) -> Option<Tri> {
+    match (a, b) {
+        (None, x) => x,
+        (x, None) => x,
+        (Some(Tri::Inactive), _) | (_, Some(Tri::Inactive)) => Some(Tri::Inactive),
+        (Some(Tri::Active), Some(Tri::Active)) => Some(Tri::Active),
+        _ => Some(Tri::Unknown),
+    }
+}
+
+/// Evaluate a cfg predicate (the inside of `#[cfg(...)]`) for the build
+/// that measured coverage. Known target predicates are evaluated;
+/// `feature = "..."` depends on the coverage build's feature selection
+/// and stays Unknown (never exempt). A bare custom cfg name (`kani`,
+/// say) is Inactive: a cargo test / llvm-cov build sets no custom cfgs
+/// unless RUSTFLAGS or config does, in which case the gated code is
+/// compiled and appears in the report anyway.
+fn cfg_eval(expr: &str) -> Tri {
+    let chars: Vec<char> = expr.chars().collect();
+    let mut pos = 0;
+    let v = parse_cfg(&chars, &mut pos);
+    skip_ws(&chars, &mut pos);
+    if pos != chars.len() {
+        Tri::Unknown
+    } else {
+        v
+    }
+}
+
+fn skip_ws(c: &[char], pos: &mut usize) {
+    while *pos < c.len() && c[*pos].is_whitespace() {
+        *pos += 1;
+    }
+}
+
+fn parse_cfg(c: &[char], pos: &mut usize) -> Tri {
+    skip_ws(c, pos);
+    let start = *pos;
+    while *pos < c.len() && (c[*pos].is_ascii_alphanumeric() || c[*pos] == '_') {
+        *pos += 1;
+    }
+    if start == *pos {
+        return Tri::Unknown;
+    }
+    let ident: String = c[start..*pos].iter().collect();
+    skip_ws(c, pos);
+    if *pos < c.len() && c[*pos] == '(' && (ident == "all" || ident == "any" || ident == "not") {
+        *pos += 1;
+        let mut args = Vec::new();
+        loop {
+            skip_ws(c, pos);
+            if *pos >= c.len() {
+                return Tri::Unknown;
+            }
+            if c[*pos] == ')' {
+                *pos += 1;
+                break;
+            }
+            args.push(parse_cfg(c, pos));
+            skip_ws(c, pos);
+            if *pos < c.len() && c[*pos] == ',' {
+                *pos += 1;
+            }
+        }
+        return match ident.as_str() {
+            "all" => {
+                if args.iter().any(|a| *a == Tri::Inactive) {
+                    Tri::Inactive
+                } else if args.iter().all(|a| *a == Tri::Active) {
+                    Tri::Active
+                } else {
+                    Tri::Unknown
+                }
+            }
+            "any" => {
+                if args.iter().any(|a| *a == Tri::Active) {
+                    Tri::Active
+                } else if args.iter().all(|a| *a == Tri::Inactive) {
+                    Tri::Inactive
+                } else {
+                    Tri::Unknown
+                }
+            }
+            _ => match args.as_slice() {
+                [Tri::Active] => Tri::Inactive,
+                [Tri::Inactive] => Tri::Active,
+                _ => Tri::Unknown,
+            },
+        };
+    }
+    if *pos < c.len() && c[*pos] == '=' {
+        *pos += 1;
+        skip_ws(c, pos);
+        if *pos >= c.len() || c[*pos] != '"' {
+            return Tri::Unknown;
+        }
+        *pos += 1;
+        let vstart = *pos;
+        while *pos < c.len() && c[*pos] != '"' {
+            *pos += 1;
+        }
+        let value: String = c[vstart..*pos].iter().collect();
+        if *pos < c.len() {
+            *pos += 1;
+        }
+        return cfg_key(&ident, &value);
+    }
+    cfg_ident(&ident)
+}
+
+fn cfg_ident(name: &str) -> Tri {
+    match name {
+        "unix" => tri_of(cfg!(unix)),
+        "windows" => tri_of(cfg!(windows)),
+        "test" => Tri::Active,
+        "debug_assertions" => tri_of(cfg!(debug_assertions)),
+        // Custom cfg: not set by a cargo test / llvm-cov build.
+        _ => Tri::Inactive,
+    }
+}
+
+fn cfg_key(key: &str, value: &str) -> Tri {
+    let known: Option<bool> = match key {
+        "target_os" => Some(value == std::env::consts::OS),
+        "target_arch" => Some(value == std::env::consts::ARCH),
+        "target_family" => Some(value == if cfg!(unix) { "unix" } else { "windows" }),
+        "target_env" => Some(value == option_env!("CARGO_CFG_TARGET_ENV").unwrap_or("")),
+        "target_pointer_width" => Some(value == (std::mem::size_of::<usize>() * 8).to_string()),
+        "target_endian" => Some(
+            value
+                == if cfg!(target_endian = "little") {
+                    "little"
+                } else {
+                    "big"
+                },
+        ),
+        "target_vendor" => Some(value == option_env!("CARGO_CFG_TARGET_VENDOR").unwrap_or("")),
+        "panic" => Some(
+            value
+                == if cfg!(panic = "unwind") {
+                    "unwind"
+                } else {
+                    "abort"
+                },
+        ),
+        _ => None,
+    };
+    match known {
+        Some(b) => tri_of(b),
+        None => Tri::Unknown,
+    }
+}
+
+/// The source with comments and string/char literal contents blanked
+/// (same length, newlines kept), so braces inside them cannot be
+/// mistaken for item boundaries. Lifetimes are not char literals.
+fn skeleton(text: &str) -> String {
+    let cs: Vec<char> = text.chars().collect();
+    let mut out = cs.clone();
+    let n = cs.len();
+    let blank = |out: &mut Vec<char>, from: usize, to: usize| {
+        for k in from..to.min(n) {
+            if out[k] != '\n' {
+                out[k] = ' ';
+            }
+        }
+    };
+    let raw_string_end = |cs: &[char], mut i: usize| -> Option<usize> {
+        if cs.get(i) == Some(&'b') {
+            i += 1;
+        }
+        if cs.get(i) != Some(&'r') {
+            return None;
+        }
+        i += 1;
+        let mut hashes = 0;
+        while cs.get(i) == Some(&'#') {
+            hashes += 1;
+            i += 1;
+        }
+        if cs.get(i) != Some(&'"') {
+            return None;
+        }
+        i += 1;
+        while i < cs.len() {
+            if cs[i] == '"' {
+                let mut h = 0;
+                while cs.get(i + 1 + h) == Some(&'#') {
+                    h += 1;
+                }
+                if h >= hashes {
+                    return Some(i + 1 + hashes);
+                }
+            }
+            i += 1;
+        }
+        Some(cs.len())
+    };
+    let mut i = 0;
+    while i < n {
+        if cs[i] == '/' && cs.get(i + 1) == Some(&'/') {
+            let mut j = i;
+            while j < n && cs[j] != '\n' {
+                j += 1;
+            }
+            blank(&mut out, i, j);
+            i = j;
+        } else if cs[i] == '/' && cs.get(i + 1) == Some(&'*') {
+            let mut depth = 1;
+            let mut j = i + 2;
+            while j < n && depth > 0 {
+                if cs[j] == '/' && cs.get(j + 1) == Some(&'*') {
+                    depth += 1;
+                    j += 2;
+                } else if cs[j] == '*' && cs.get(j + 1) == Some(&'/') {
+                    depth -= 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            blank(&mut out, i, j);
+            i = j;
+        } else if cs[i] == '"' {
+            let mut j = i + 1;
+            while j < n {
+                if cs[j] == '\\' {
+                    j += 2;
+                    continue;
+                }
+                if cs[j] == '"' {
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            blank(&mut out, i, j.min(n));
+            i = j;
+        } else if cs[i] == '\'' {
+            let end = if cs.get(i + 1) == Some(&'\\') {
+                let mut j = i + 2;
+                let mut found = None;
+                while j < n {
+                    if cs[j] == '\\' {
+                        j += 2;
+                        continue;
+                    }
+                    if cs[j] == '\'' {
+                        found = Some(j + 1);
+                        break;
+                    }
+                    if cs[j] == '\n' {
+                        break;
+                    }
+                    j += 1;
+                }
+                found
+            } else if i + 2 < n && cs[i + 2] == '\'' && cs[i + 1] != '\'' {
+                Some(i + 3)
+            } else {
+                None
+            };
+            match end {
+                Some(j) => {
+                    blank(&mut out, i, j);
+                    i = j;
+                }
+                None => i += 1,
+            }
+        } else if cs[i] == 'r' || cs[i] == 'b' {
+            match raw_string_end(&cs, i) {
+                Some(j) => {
+                    blank(&mut out, i, j);
+                    i = j;
+                }
+                None => i += 1,
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn find_sub(hay: &[char], needle: &str, from: usize) -> Option<usize> {
+    let nd: Vec<char> = needle.chars().collect();
+    if nd.is_empty() || hay.len() < nd.len() || from >= hay.len() {
+        return None;
+    }
+    (from..=hay.len() - nd.len()).find(|&i| hay[i..i + nd.len()] == nd[..])
+}
+
+/// Blank items gated by a cfg that is Inactive for this build: from the
+/// `#[cfg(...)]` through the item's `;` or balanced block (on the
+/// skeleton, so string/comment braces do not count).
+fn remove_inactive_cfg(skel: &str, orig: &str) -> String {
+    let mut out: Vec<char> = skel.chars().collect();
+    let origc: Vec<char> = orig.chars().collect();
+    let n = out.len();
+    let mut search = 0;
+    while let Some(start) = find_sub(&out, "#[cfg(", search) {
+        let open = start + 5;
+        let mut depth = 0i32;
+        let mut close = None;
+        for j in open..n {
+            match out[j] {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(j);
+                        break;
                     }
                 }
-                if done || (seen_brace && depth == 0) {
+                _ => {}
+            }
+        }
+        let Some(close) = close else { break };
+        let expr: String = origc[open + 1..close].iter().collect();
+        if cfg_eval(&expr) != Tri::Inactive {
+            search = close + 1;
+            continue;
+        }
+        let mut depth = 0i32;
+        let mut end = n;
+        for j in close + 1..n {
+            match out[j] {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = j + 1;
+                        break;
+                    }
+                }
+                ';' if depth == 0 => {
+                    end = j + 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        for k in start..end.min(n) {
+            if out[k] != '\n' {
+                out[k] = ' ';
+            }
+        }
+        search = end;
+    }
+    out.into_iter().collect()
+}
+
+/// Whether a Rust file has no code left once inactive-cfg items,
+/// comments, and literals are removed: in the measured build it
+/// contributes no lines (a `cfg(kani)` harness file, for example).
+fn compiled_out(text: &str) -> bool {
+    let skel = skeleton(text);
+    remove_inactive_cfg(&skel, text).trim().is_empty()
+}
+
+/// Whether a crate root still has implementation code after inactive
+/// cfg items, attributes, and `mod`/`use` declarations are removed.
+fn root_has_code(text: &str) -> bool {
+    let skel = skeleton(text);
+    let mut work: Vec<char> = remove_inactive_cfg(&skel, text).chars().collect();
+    let n = work.len();
+    // Strip remaining #[...] / #![...] attribute spans.
+    let mut search = 0;
+    let find_attr = |work: &[char], from: usize| -> Option<usize> {
+        (from..work.len()).find(|&i| {
+            work[i] == '#'
+                && (work.get(i + 1) == Some(&'[')
+                    || (work.get(i + 1) == Some(&'!') && work.get(i + 2) == Some(&'[')))
+        })
+    };
+    while let Some(start) = find_attr(&work, search) {
+        let mut depth = 0i32;
+        let mut end = n;
+        for j in start..n {
+            match work[j] {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = j + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for k in start..end.min(n) {
+            if work[k] != '\n' {
+                work[k] = ' ';
+            }
+        }
+        search = end;
+    }
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    for kw in ["mod", "use"] {
+        let mut i = 0;
+        while i < work.len() {
+            let hit = work[i..].starts_with(&kw.chars().collect::<Vec<_>>()[..])
+                && (i == 0 || !is_ident(work[i - 1]))
+                && work.get(i + kw.len()).is_none_or(|c| !is_ident(*c));
+            if !hit {
+                i += 1;
+                continue;
+            }
+            // Blank through the terminating `;` (for `mod`, only a
+            // declaration: an inline `mod x { ... }` keeps its body).
+            let mut j = i + kw.len();
+            let mut end = None;
+            while j < work.len() {
+                if work[j] == ';' {
+                    end = Some(j + 1);
+                    break;
+                }
+                if work[j] == '{' && kw == "mod" {
+                    break;
+                }
+                j += 1;
+            }
+            match end {
+                Some(e) => {
+                    // Include a preceding `pub` / `pub(...)` so visibility
+                    // alone does not count as code.
+                    let mut start = i;
+                    let mut k = i;
+                    while k > 0 && work[k - 1] == ' ' {
+                        k -= 1;
+                    }
+                    if k >= 3
+                        && work[k - 3..k] == ['p', 'u', 'b']
+                        && (k == 3 || !is_ident(work[k - 4]))
+                    {
+                        start = k - 3;
+                    } else if k > 0 && work[k - 1] == ')' {
+                        let mut depth = 0i32;
+                        let mut m = k;
+                        let mut open = None;
+                        while m > 0 {
+                            m -= 1;
+                            match work[m] {
+                                ')' => depth += 1,
+                                '(' => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        open = Some(m);
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(o) = open {
+                            let mut b = o;
+                            while b > 0 && work[b - 1] == ' ' {
+                                b -= 1;
+                            }
+                            if b >= 3 && work[b - 3..b] == ['p', 'u', 'b'] {
+                                start = b - 3;
+                            }
+                        }
+                    }
+                    for k in start..e {
+                        if work[k] != '\n' {
+                            work[k] = ' ';
+                        }
+                    }
+                    i = e;
+                }
+                None => i += kw.len(),
+            }
+        }
+    }
+    !work.iter().collect::<String>().trim().is_empty()
+}
+
+/// Module paths declared under an inactive cfg, resolved against the
+/// declaring file: `dir/name.rs` and `dir/name/mod.rs`. An attribute
+/// belongs to the first item that follows it.
+fn cfg_declared_paths(
+    text: &str,
+    declaring_rel: &str,
+    into: &mut std::collections::BTreeSet<String>,
+) {
+    let skel = skeleton(text);
+    let mut pending: Option<Tri> = None;
+    for (sline, oline) in skel.lines().zip(text.lines()) {
+        // cfg attributes on this line (positions from the skeleton,
+        // predicate text from the original).
+        let sc: Vec<char> = sline.chars().collect();
+        let oc: Vec<char> = oline.chars().collect();
+        let mut line_tri: Option<Tri> = None;
+        let mut search = 0;
+        while let Some(at) = find_sub(&sc, "#[cfg(", search) {
+            let open = at + 5;
+            let mut depth = 0i32;
+            let mut close = None;
+            for j in open..sc.len() {
+                match sc[j] {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(j);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            match close {
+                Some(cl) => {
+                    let expr: String = oc[open + 1..cl].iter().collect();
+                    line_tri = combine_all(line_tri, Some(cfg_eval(&expr)));
+                    search = cl + 1;
+                }
+                None => {
+                    line_tri = combine_all(line_tri, Some(Tri::Unknown));
                     break;
                 }
             }
-            continue;
         }
-        rest.push_str(line);
-        rest.push('\n');
-    }
-    let cleaned: Vec<&str> = rest
-        .lines()
-        .map(|l| l.split("//").next().unwrap_or(""))
-        .collect();
-    cleaned.join("\n").trim().is_empty()
-}
-
-/// Names of modules declared under a `#[cfg(...)]` attribute (on the
-/// declaration line or within three lines above it): those modules are
-/// compiled out unless the cfg holds in this build.
-fn cfg_declared_modules(text: &str, into: &mut std::collections::BTreeSet<String>) {
-    let lines: Vec<&str> = text.lines().collect();
-    for (i, line) in lines.iter().enumerate() {
-        let mut words = line.split_whitespace();
-        while let Some(w) = words.next() {
-            if w == "mod" {
-                if let Some(name) = words.next() {
-                    let name = name.trim_end_matches([';', '{', '(', '}']);
-                    let above = &lines[i.saturating_sub(3)..i];
-                    if line.contains("#[cfg(")
-                        || above.iter().any(|l| l.trim_start().starts_with("#[cfg("))
-                    {
-                        into.insert(name.to_string());
-                    }
-                }
+        let tokens: Vec<String> = sline
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|t| !t.is_empty())
+            .map(String::from)
+            .collect();
+        let module = tokens
+            .windows(2)
+            .find(|w| w[0] == "mod")
+            .map(|w| w[1].clone());
+        let item = module.is_some()
+            || tokens.iter().any(|t| {
+                matches!(
+                    t.as_str(),
+                    "fn" | "struct"
+                        | "enum"
+                        | "trait"
+                        | "impl"
+                        | "const"
+                        | "static"
+                        | "type"
+                        | "use"
+                )
+            });
+        if item {
+            let pred = combine_all(pending, line_tri);
+            if let (Some(name), Some(Tri::Inactive)) = (&module, pred) {
+                let dir = declaring_rel
+                    .rsplit_once('/')
+                    .map(|(d, _)| format!("{d}/"))
+                    .unwrap_or_default();
+                into.insert(format!("{dir}{name}.rs"));
+                into.insert(format!("{dir}{name}/mod.rs"));
             }
+            pending = None;
+        } else if line_tri.is_some() {
+            pending = combine_all(pending, line_tri);
         }
     }
 }
@@ -525,11 +1043,13 @@ pub fn evaluate(
     // measured runs at all (for example a C file the coverage script does
     // not compile), so counting only reported files would overstate the
     // figures. Fail unless each such file is excluded with a register
-    // entry. Rust files compiled out of this build are exempt: their
-    // module declaration carries a cfg, or every item in the file does
-    // (say a cfg(kani) harness file), so they have no lines to measure
-    // here. An ordinary declared module is not exempt: declared or not,
-    // its lines belong in the figures. Crate roots are exempt.
+    // entry. Rust files compiled out of this build are exempt: the cfg
+    // on their module declaration (matched by resolved path) or on
+    // every item in the file (say a cfg(kani) harness file) is false
+    // for this build, so they have no lines to measure here. An
+    // ordinary declared module is not exempt: declared or not, its
+    // lines belong in the figures. Crate roots are exempt only when
+    // they hold no implementation code beyond declarations.
     {
         let ext = if cfg.backend.language == "c" {
             "c"
@@ -564,13 +1084,11 @@ pub fn evaluate(
             String::new()
         };
         let cfg_declared: std::collections::BTreeSet<String> = if ext == "rs" {
-            let mut names = std::collections::BTreeSet::new();
-            for abs in &on_disk {
-                if let Ok(text) = std::fs::read_to_string(abs) {
-                    cfg_declared_modules(&text, &mut names);
-                }
+            let mut paths = std::collections::BTreeSet::new();
+            for rel in &rels {
+                cfg_declared_paths(&text_of(rel), rel, &mut paths);
             }
-            names
+            paths
         } else {
             std::collections::BTreeSet::new()
         };
@@ -596,14 +1114,13 @@ pub fn evaluate(
             }
             if ext == "rs" {
                 let base = rel.rsplit('/').next().unwrap_or(rel);
-                let module = if base == "mod.rs" {
-                    rel.rsplit('/').nth(1).unwrap_or("").to_string()
-                } else {
-                    base.trim_end_matches(".rs").to_string()
-                };
-                if base == "lib.rs"
-                    || base == "main.rs"
-                    || cfg_declared.contains(&module)
+                if base == "lib.rs" || base == "main.rs" {
+                    // A crate root is exempt only when it holds no
+                    // implementation code of its own.
+                    if !root_has_code(&text_of(rel)) {
+                        continue;
+                    }
+                } else if cfg_declared.contains(rel.as_str())
                     || compiled_out_files.contains(rel.as_str())
                 {
                     continue;
@@ -753,4 +1270,87 @@ pub fn evaluate(
             "excluded": excluded,
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cfg_predicates_evaluate_for_this_build() {
+        assert_eq!(cfg_eval("unix"), tri_of(cfg!(unix)));
+        assert_eq!(cfg_eval("windows"), tri_of(cfg!(windows)));
+        assert_eq!(cfg_eval("not(unix)"), tri_of(!cfg!(unix)));
+        assert_eq!(cfg_eval("any()"), Tri::Inactive);
+        assert_eq!(cfg_eval("all()"), Tri::Active);
+        assert_eq!(cfg_eval("kani"), Tri::Inactive);
+        assert_eq!(cfg_eval("feature = \"x\""), Tri::Unknown);
+        assert_eq!(
+            cfg_eval("target_os = \"linux\""),
+            tri_of(std::env::consts::OS == "linux")
+        );
+        assert_eq!(
+            cfg_eval("all(unix, feature = \"x\")"),
+            if cfg!(unix) {
+                Tri::Unknown
+            } else {
+                Tri::Inactive
+            }
+        );
+        assert_eq!(cfg_eval("any(kani, windows)"), tri_of(cfg!(windows)));
+    }
+
+    #[test]
+    fn compiled_out_respects_predicates_strings_and_lifetimes() {
+        // Every item cfg-gated off (custom cfg): compiled out.
+        assert!(compiled_out("#[cfg(kani)]\nmod v { pub fn f() {} }\n"));
+        // Active cfg (unix on unix, windows on windows): live code.
+        assert!(!compiled_out("pub fn live() {}\n"));
+        if cfg!(unix) {
+            assert!(!compiled_out("#[cfg(unix)]\nfn x() {}\n"));
+        }
+        // Braces in strings do not swallow the following live item.
+        assert!(!compiled_out(
+            "#[cfg(any())]\npub fn disabled() { let _ = \"{\"; }\npub fn live() {}\n"
+        ));
+        // Braces in comments and char literals likewise.
+        assert!(!compiled_out(
+            "#[cfg(any())]\nfn d() { let _ = '}'; } // }\npub fn live() {}\n"
+        ));
+        // A lifetime is not a char literal ending the scan early.
+        assert!(!compiled_out(
+            "#[cfg(any())]\nfn d(x: &'static str) -> &'static str { x }\npub fn live() {}\n"
+        ));
+        // Raw strings with hashes.
+        assert!(!compiled_out(
+            "#[cfg(any())]\nfn d() { let _ = r#\"}\"#; }\npub fn live() {}\n"
+        ));
+    }
+
+    #[test]
+    fn cfg_declared_paths_associate_and_resolve() {
+        let text = "#[cfg(test)]\nmod tests;\npub mod real;\n\n#[cfg(kani)]\npub mod sub;\n";
+        let mut into = std::collections::BTreeSet::new();
+        cfg_declared_paths(text, "src/lib.rs", &mut into);
+        // cfg(test) is active in a test build, and in any case belongs
+        // to `tests`, not to the following `real` declaration.
+        assert!(!into.contains("src/real.rs"));
+        assert!(into.contains("src/sub.rs"));
+        assert!(into.contains("src/sub/mod.rs"));
+        // Resolved against the declaring file's directory.
+        let mut into2 = std::collections::BTreeSet::new();
+        cfg_declared_paths("#[cfg(kani)]\npub mod common;\n", "src/a/b.rs", &mut into2);
+        assert!(into2.contains("src/a/common.rs"));
+        assert!(!into2.contains("src/common.rs"));
+    }
+
+    #[test]
+    fn crate_roots_without_code_are_exempt_only() {
+        assert!(!root_has_code("pub mod ring;\npub mod spec;\n"));
+        assert!(!root_has_code(
+            "#![allow(dead_code)]\nuse std::fmt;\npub mod x;\n#[cfg(kani)]\nfn proof() {}\n"
+        ));
+        assert!(root_has_code("pub mod ring;\npub fn live() {}\n"));
+        assert!(root_has_code("pub struct S;\n"));
+    }
 }
