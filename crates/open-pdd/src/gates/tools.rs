@@ -15,6 +15,8 @@ use std::sync::OnceLock;
 pub struct Run {
     pub ok: bool,
     pub output: String,
+    /// Exit code, or None when the command was killed by a signal.
+    pub code: Option<i32>,
 }
 
 pub fn run_command(cmd: &[String], cwd: &Path) -> Result<Run, String> {
@@ -29,6 +31,7 @@ pub fn run_command(cmd: &[String], cwd: &Path) -> Result<Run, String> {
     Ok(Run {
         ok: out.status.success(),
         output: strip_ansi(&text),
+        code: out.status.code(),
     })
 }
 

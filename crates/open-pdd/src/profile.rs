@@ -101,6 +101,8 @@ pub struct Level {
     #[serde(default)]
     pub min_line: Option<f64>,
     #[serde(default)]
+    pub min_region: Option<f64>,
+    #[serde(default)]
     pub min_branch: Option<f64>,
     #[serde(default)]
     pub min_mcdc: Option<f64>,
@@ -216,7 +218,10 @@ impl Profile {
                     CRITERIA.join(", ")
                 ));
             }
-            for v in [l.min_line, l.min_branch, l.min_mcdc].into_iter().flatten() {
+            for v in [l.min_line, l.min_region, l.min_branch, l.min_mcdc]
+                .into_iter()
+                .flatten()
+            {
                 if !(0.0..=100.0).contains(&v) {
                     return Err(format!(
                         "profile {id}: level {}: coverage floor {v} is not a percentage",

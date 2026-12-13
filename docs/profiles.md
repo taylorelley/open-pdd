@@ -59,6 +59,7 @@ summary = "..."
 require_signoff = true         # [register] require_signoff must be true
 coverage = "mcdc"              # none | statement | decision | mcdc
 min_line = 100.0               # optional floors, percent
+min_region = 100.0
 min_branch = 100.0
 min_mcdc = 100.0
 min_mutants_caught = 0.9       # optional floor for the mutate-tested gate (0 to 1)
@@ -79,7 +80,7 @@ What each level field does:
 | Field | Effect |
 |---|---|
 | `require_signoff` | Loading the configuration fails unless `[register] require_signoff = true`. `open-pdd init` writes it for that level. |
-| `coverage` | The `coverage` gate must measure that metric (`statement`: lines, `decision`: branches, `mcdc`: MC/DC), and needs 100% of it unless a `min_*` floor is set. A `[coverage]` threshold above the floor wins. If `[coverage]` is missing, the gate fails. |
+| `coverage` | The `coverage` gate must measure that metric (`statement`: regions and lines - a line counts as covered when any region on it ran, which alone would overstate statement coverage; `decision`: branches; `mcdc`: MC/DC), and needs 100% of it unless a `min_*` floor is set. A `[coverage]` threshold above the floor wins. If `[coverage]` is missing, the gate fails. LLVM branch coverage counts the true and false outcome of each condition, which is usually stricter than decision coverage but not identical (for example how `switch` cases are counted) **[verify]**. |
 | `min_*` | Floors for the `coverage` gate. |
 | `min_mutants_caught` | Floor for the `mutate-tested` gate's share caught. |
 | `labels` | The `trace` gate fails a requirement whose evidence label is not listed. |
@@ -88,6 +89,24 @@ What each level field does:
 `signed_approvals` is enforced by `agents/tools/pdd_approve.py`, which keeps
 its own list (`SIGNED_PROFILES`); a test fails if that list and the profile
 files differ.
+
+A crate whose existing approvals were recorded unsigned cannot switch to a
+signed profile by change request: the approvals check would reject every
+unsigned record in force, and re-approving cannot clear them because records
+only append. The proposal is refused before anything is applied. The
+migration is to keep the old `approvals.json` in git history, start a fresh
+one, re-record the signed approvals and register sign-offs in it, and propose
+the profile switch again. Crates that start with a signed profile keep the
+full enforcement.
+
+**Behaviour change for existing `do-278a` crates.** Before profiles were
+data, the coded `do-278a` rules set no coverage gate, so `--all` passed with
+no `[coverage]` section. At AL1 to AL3 (and the equivalent levels of the
+other signed profiles) `--all` now fails the `coverage` gate until a
+`[coverage]` section is configured: Rust needs none beyond the section
+itself (the default command is `cargo llvm-cov`), C needs a `command` that
+writes the LLVM export. The profile's other coded rules are unchanged; this
+is a gate-set change to plan for at upgrade, not a silent pass.
 
 ## 3. The objective matrix
 

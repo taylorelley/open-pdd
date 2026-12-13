@@ -58,7 +58,7 @@ Gates:
 | `evidence` | Every external evidence record cited in `[[evidence]]` exists inside the workspace, still has the cited SHA-256, and is cited for a requirement the intent defines. open-pdd does not read the record. See [evidence.md](evidence.md). | No |
 | `verify` | Runs the configured Verus command. Passes if it exits 0 and reports `0 errors`. Keeps Verus's output in the results directory. | Yes |
 | `test` | Runs the configured test command (default `cargo test -p <package>`). Passes if it exits 0. Records the pass count. | No (stable Rust) |
-| `coverage` | Runs the coverage command, reads its LLVM coverage JSON export, and checks line, region, branch and MC/DC figures for the files in scope against the thresholds: `[coverage]` values, raised to the profile level's floor. Every exclusion must name a register entry. Not configured: passes with a warning, unless the profile level sets a coverage criterion. | No (cargo-llvm-cov or clang) |
+| `coverage` | Runs the coverage command, reads its LLVM coverage JSON export, and checks line, region, branch and MC/DC figures for the files in scope against the thresholds: `[coverage]` values, raised to the profile level's floor. Every exclusion must name a register entry. A source file in scope that the report never mentions (the measured runs never built it) fails unless excluded. Not configured: passes with a warning, unless the profile level sets a coverage criterion. | No (cargo-llvm-cov or clang) |
 | `mutate` | Applies each planted bug from the mutants file to a copy of the workspace and runs Verus. Every mutant must be rejected by a verification error. A mutant that verifies means the spec is too weak to notice it. The unmutated baseline must verify first. Also warns about proved requirements with no mutant. | Yes |
 | `mutate-tested` | Mutation testing of code whose requirements are labelled **tested**: cargo-mutants (Rust), or the planted mutants for tested requirements run against the `[test] command` (any language). Fails if the share caught is below `[mutate.tested] min_caught` (or the profile level's floor). Lists surviving mutants. Not configured: passes, warning if any requirement is labelled tested. | No |
 
@@ -220,10 +220,22 @@ add. `open-pdd profiles` lists them.
 A level's coverage criterion means the `coverage` gate must measure that
 metric and, unless the profile sets its own floor, reach 100% of it: each
 gap is either covered or excluded with a register entry that says why. A
-`[coverage]` threshold above the profile floor wins. Every statement about
+`[coverage]` threshold above the profile floor wins. The metrics map as
+follows: `statement` is checked on regions as well as lines (a line counts
+as covered when any region on it ran, which alone overstates statement
+coverage); `decision` is checked on LLVM branches, which count the true
+and false outcome of each condition - usually stricter than decision
+coverage, but not identical (for example how `switch` cases are counted)
+**[verify]**; `mcdc` on LLVM MC/DC counts. Every statement about
 what a standard requires is our reading, marked **[verify]** in the
 profile data, and needs checking against the purchased text by someone
 competent in software assurance.
+
+Existing `do-278a` crates (AL1 to AL3, and the equivalent levels of the
+other signed profiles) should note the gate-set change: `--all` now fails
+the `coverage` gate until a `[coverage]` section is configured, where the
+previously coded profile had no coverage gate. See the migration note in
+[profiles.md](profiles.md).
 
 If `profile` is not set, the generic profile applies, the `trace` gate
 warns that no profile was chosen, and the receipt says the default was
@@ -252,6 +264,7 @@ tool = "cargo-mutants"   # or "planted"
 files = ["src/ring.rs"]  # cargo-mutants: files to mutate; default [sources] core
 command = []             # cargo-mutants: override the command
 min_caught = 0.9         # share of viable mutants the tests must catch
+timeouts_caught = true   # cargo-mutants: count timeouts as caught (default true)
 
 [[evidence]]             # one per cited record; see evidence.md
 req = "RB-002"
@@ -263,9 +276,10 @@ producer = "example-diff-tool"
 ```
 
 - Spec files are never measured. Files outside the crate directory (dependencies, the standard library) are ignored. Each file in the report must carry line and region counts; a missing or invalid count fails the gate. Tool versions the command prints (lines containing " version ") are kept for the receipt.
+- Every implementation file under the scope paths (`.rs` or `.c`) must either appear in the report or be excluded with a register entry: a file the measured runs never built is not 0% coverage the figures can absorb, it is unmeasured code the figures would silently omit. Rust files declared as modules (and crate roots `lib.rs`/`main.rs`) are exempt when absent, since a module compiled out in this build (for example a `cfg(kani)` harness file) has no lines to measure here.
 - LLVM counts MC/DC only for decisions with two or more conditions. A report with none cannot show whether the build was instrumented for it (`clang -fcoverage-mcdc`), so where MC/DC is required the gate fails unless `[coverage] mcdc_none_entry` names a register entry recording that a person checked no such decision exists. Rust: branch coverage needs nightly (`cargo llvm-cov --branch`); rustc's MC/DC instrumentation status should be checked before relying on it **[verify]**.
-- cargo-mutants: a timeout counts as caught and is reported separately; unviable mutants (that do not build) are left out of the share. The report must be complete (`end_time` set, every planned mutant reported) and the exit status must match it (0 all caught, 2 some missed, 3 some timed out); otherwise the gate fails.
-- `planted` uses the implementation mutants in the mutants file whose requirement is labelled tested, so the same planted bugs that the prover must reject are also checked against the tests. A mutant counts as caught only if the test command fails and its output reports a failed test (`test result: ... N failed` with N above 0, as cargo test and the C examples print); a failure with no such line (a build or harness error) is unviable, left out of the share and warned about.
+- cargo-mutants: a timeout counts as caught unless `[mutate.tested] timeouts_caught = false`, in which case it stays viable but uncaught; either way timeouts are reported separately. Unviable mutants (that do not build) are left out of the share. The report must be complete (`end_time` set, every planned mutant reported) and the exit status must match it (0 all caught, 2 some missed, 3 some timed out); otherwise the gate fails.
+- `planted` uses the implementation mutants in the mutants file whose requirement is labelled tested, so the same planted bugs that the prover must reject are also checked against the tests. A mutant counts as caught if the test command fails and its output reports a failed test (`test result: ... N failed` with N above 0, as cargo test and the C examples print), or if it fails with no failed-test line and no build diagnostics (the mutant crashed the test run, for example a segfault in a C test binary): crashed mutants count as caught and are reported separately. A failure with build diagnostics is unviable, left out of the share and warned about. The build-versus-crash line is drawn from the output text (compiler and linker `error` diagnostics), since the `[test]` command is one opaque command that builds and runs; a harness that prints `error:` after a crash stays unviable, the safe direction.
 
 ### Kani backend
 
@@ -424,7 +438,7 @@ Any other text in the entry is for people.
 - `status` is `pass` or `fail`, for the whole run and for each gate. Warnings do not fail a gate.
 - A gate may add a `data` object with counts (for example `verify` gives `results`, `verus_version`; `test` gives `passed`, `failed`; `mutate` gives `mutants`). Treat its fields as informative; they may grow. These are stable for this version:
   - `coverage`: `command`, `tool` (`export_version`, `cargo_llvm_cov`), `criterion` (the profile level's, or null), `totals` (`lines`, `regions`, `branches`, `mcdc`, each `count` and `covered`), `thresholds` (each `metric`, `min`, `source`, `measured` in percent or null when not measured, `covered`, `count`, `ok`), `files` (the measured files with their counts) and `excluded` (`file`, `entry`). `coverage-output.txt` keeps the command's output.
-  - `mutate-tested`: `tool`, `command`, `caught`, `missed`, `timeout`, `unviable`, `min_caught`, `min_source` and `survived` (one line per surviving mutant). The `planted` tool also writes `mutate-tested-mutants.json`.
+  - `mutate-tested`: `tool`, `command`, `caught`, `missed`, `timeout`, `timeouts_caught`, `crashed`, `unviable`, `min_caught`, `min_source` and `survived` (one line per surviving mutant). The `planted` tool also writes `mutate-tested-mutants.json`, whose entries carry status `caught`, `crashed`, `survived` or `unviable`.
   - `evidence`: `cited`, one entry per citation with `req`, `kind`, `id`, `path`, `producer`, `sha256` and `status` (`ok`, `missing`, `outside`, `unreadable` or `changed`).
 - `severity` is `error` or `warning`. `location` is a path relative to the config directory, optionally with `:line`, or empty.
 - Each gate result carries `config_sha256`, the SHA-256 of the `open-pdd.toml` it ran under. `receipt --with-results` shows a result from another configuration as `stale` and does not credit it.

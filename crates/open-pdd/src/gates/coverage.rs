@@ -14,7 +14,7 @@ use crate::project::{rel_path, Project};
 use crate::report::{Findings, GateResult};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Coverage counts for one metric.
 #[derive(Debug, Default, Clone, Copy, Serialize, PartialEq)]
@@ -146,7 +146,16 @@ pub fn thresholds(p: &Project, c: Option<&Coverage>) -> (Vec<Threshold>, Option<
         level.and_then(|l| l.min_line),
         rank >= 1,
     );
-    put("region", c.and_then(|c| c.min_region), None, false);
+    // Statement coverage is measured on regions, not lines: a line counts as
+    // covered when any region on it ran, which overstates statement coverage
+    // (an untaken branch on a covered line still passes). A `statement`
+    // criterion therefore requires regions as well as lines.
+    put(
+        "region",
+        c.and_then(|c| c.min_region),
+        level.and_then(|l| l.min_region),
+        rank >= 1,
+    );
     put(
         "branch",
         c.and_then(|c| c.min_branch),
@@ -161,6 +170,41 @@ pub fn thresholds(p: &Project, c: Option<&Coverage>) -> (Vec<Threshold>, Option<
     );
     let required = (rank > 0).then(|| criterion.to_string());
     (out, required)
+}
+
+/// Implementation files with extension `ext` at or under `base` (itself a
+/// file or a directory), recursively. Symlinked directories are not followed.
+fn collect_files(base: &Path, ext: &str, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(md) = std::fs::metadata(base) else {
+        return;
+    };
+    let has_ext = base.extension().is_some_and(|e| e == ext);
+    if md.is_file() {
+        if has_ext {
+            out.push(base.to_path_buf());
+        }
+        return;
+    }
+    if !md.is_dir() {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(base) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => collect_files(&p, ext, out),
+            Ok(t) if t.is_file() => {
+                if p.extension().is_some_and(|e| e == ext) {
+                    out.push(p);
+                }
+            }
+            // A link to a file still counts as the file.
+            _ if p.is_file() && p.extension().is_some_and(|e| e == ext) => out.push(p),
+            _ => {}
+        }
+    }
 }
 
 fn under(rel: &str, scope: &str) -> bool {
@@ -269,6 +313,7 @@ pub fn run(p: &Project) -> GateResult {
                 String::from_utf8_lossy(&o.stdout),
                 String::from_utf8_lossy(&o.stderr)
             ),
+            code: o.status.code(),
         },
         Err(e) => {
             f.error(
@@ -414,6 +459,88 @@ pub fn evaluate(
             file: rel,
             ..r.clone()
         });
+    }
+    // Files in scope that the report never mentions were not built into the
+    // measured runs at all (for example a C file the coverage script does
+    // not compile), so counting only reported files would overstate the
+    // figures. Fail unless each such file is excluded with a register
+    // entry. Rust files declared as modules, and crate roots, are exempt:
+    // a module whose items are compiled out in this build (say a
+    // cfg(kani) harness file) has no lines to measure here.
+    {
+        let ext = if cfg.backend.language == "c" {
+            "c"
+        } else {
+            "rs"
+        };
+        let mut on_disk: Vec<PathBuf> = Vec::new();
+        for s in &scope {
+            collect_files(&dir.join(s), ext, &mut on_disk);
+        }
+        let mut rels: Vec<String> = Vec::new();
+        for abs in &on_disk {
+            let abs = abs.canonicalize().unwrap_or_else(|_| abs.clone());
+            if let Ok(inside) = abs.strip_prefix(&dir) {
+                let rel = rel_path(Path::new(""), inside);
+                if scope.iter().any(|s| under(&rel, s)) && !spec.contains(&rel) {
+                    rels.push(rel);
+                }
+            }
+        }
+        rels.sort();
+        rels.dedup();
+        let declared: std::collections::BTreeSet<String> = if ext == "rs" {
+            let mut names = std::collections::BTreeSet::new();
+            for abs in &on_disk {
+                if let Ok(text) = std::fs::read_to_string(abs) {
+                    let mut words = text.split_whitespace();
+                    while let Some(w) = words.next() {
+                        if w == "mod" {
+                            if let Some(name) = words.next() {
+                                names.insert(
+                                    name.trim_end_matches([';', '{', '(', '}']).to_string(),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            names
+        } else {
+            std::collections::BTreeSet::new()
+        };
+        let reported: std::collections::BTreeSet<&str> =
+            measured.iter().map(|r| r.file.as_str()).collect();
+        for rel in &rels {
+            if let Some(e) = c.exclude.iter().find(|e| under(rel, &e.path)) {
+                used_exclusions.insert(e.path.clone());
+                continue;
+            }
+            if reported.contains(rel.as_str())
+                || excluded.iter().any(|e| e["file"].as_str() == Some(rel))
+            {
+                continue;
+            }
+            if ext == "rs" {
+                let base = rel.rsplit('/').next().unwrap_or(rel);
+                let module = if base == "mod.rs" {
+                    rel.rsplit('/').nth(1).unwrap_or("").to_string()
+                } else {
+                    base.trim_end_matches(".rs").to_string()
+                };
+                if base == "lib.rs" || base == "main.rs" || declared.contains(&module) {
+                    continue;
+                }
+            }
+            f.error(
+                rel,
+                format!(
+                    "{rel} is in scope but not in the coverage report and not excluded; \
+                     build it into the measured runs or exclude it with a register entry \
+                     ([coverage] exclude)"
+                ),
+            );
+        }
     }
     for e in &c.exclude {
         if !used_exclusions.contains(&e.path) {

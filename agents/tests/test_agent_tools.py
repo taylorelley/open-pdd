@@ -1140,6 +1140,48 @@ class SignatureTests(Base):
         self.assertEqual(v.returncode, 1)
         self.assertIn("not signed", v.stdout)
 
+    def propose_config_switch(self, to_profile):
+        (self.crate / "change-requests").mkdir(exist_ok=True)
+        (self.crate / "change-requests" / "CR-001.md").write_text(CR_MD)
+        draft = self.root / "draft-config.toml"
+        draft.write_text(CONFIG.replace('package = "demo"',
+                                         f'package = "demo"\nprofile = "{to_profile}"'))
+        return run([sys.executable, str(CHANGE), "propose", "examples/demo", "CR-001",
+                    f"open-pdd.toml={draft}", "--author", AUTHOR],
+                   self.root, env={"CLAUDECODE": "1"})
+
+    def test_switch_to_a_signed_profile_with_unsigned_history_is_refused_at_accept(self):
+        # A generic crate with an unsigned approval in force cannot switch
+        # profiles: the approvals check would then reject the old record
+        # for ever, and re-approving cannot clear it. The proposal may be
+        # drafted, but accepting it is refused before anything is applied,
+        # with or without a signing key.
+        (self.crate / "open-pdd.toml").write_text(CONFIG)
+        self.assertEqual(self.approve("R1").returncode, 0)
+        r = self.propose_config_switch("ed-153")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("needs signed approvals", self.tui("CR-001", "accept").stdout)
+        refused = self.tui("CR-001", "accept", f"sign={self.key}")
+        self.assertIn("fresh approvals.json", refused.stdout)
+        self.assertIn("RESULT: NOTHING RECORDED", refused.stdout)
+        self.assertNotIn("ed-153", (self.crate / "open-pdd.toml").read_text())
+        self.assertIn("- **Status:** open", (self.crate / "change-requests" / "CR-001.md").read_text())
+
+    def test_switch_to_a_signed_profile_without_history_is_allowed(self):
+        (self.crate / "open-pdd.toml").write_text(CONFIG)
+        r = self.propose_config_switch("ed-153")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_signed_to_signed_switch_with_unsigned_history_is_allowed(self):
+        # Born-signed enforcement is unchanged: the refusal is only for
+        # crossing from unsigned history into a signed profile.
+        data = {"approvals": [{"review": "R1", "approver": "Rae", "approver_email": "rae@example.org",
+                               "author": "Ari", "author_email": "ari@example.org", "date": "2026-12-12",
+                               "files": {"intent.md": hashlib.sha256((self.crate / "intent.md").read_bytes()).hexdigest()}}]}
+        (self.crate / "approvals.json").write_text(json.dumps(data))
+        r = self.propose_config_switch("ed-153")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_unlisted_key_does_not_verify(self):
         other = self.root / "other"
         run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(other)], self.root)

@@ -35,6 +35,26 @@ pub fn run(p: &Project) -> GateResult {
             format!("{id} is defined more than once"),
         );
     }
+    // A duplicated register identifier is ambiguous: an exclusion, a
+    // coverage entry or a sign-off naming it cannot tell which entry it
+    // means. The agent tools refuse proposals carrying duplicates; the
+    // gates must agree, so a register edited by hand fails here too.
+    {
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        for e in &p.register {
+            if let Some(first) = seen.get(e.id.as_str()) {
+                f.error(
+                    format!("{}:{}", cfg.register.file, e.line),
+                    format!(
+                        "{} is defined more than once in {} (first at line {first})",
+                        e.id, cfg.register.file
+                    ),
+                );
+            } else {
+                seen.insert(e.id.as_str(), e.line);
+            }
+        }
+    }
 
     let verified_cites: BTreeSet<String> = p
         .verified_sources()

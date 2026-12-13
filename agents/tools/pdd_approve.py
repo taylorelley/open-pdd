@@ -995,6 +995,10 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
                 need = signatures_required(crate, prop["files"]["open-pdd.toml"]["content"])
                 if need:
                     raise Refuse(f"this change needs signed approvals ({need}): give sign=<path to your SSH key>.")
+            if "open-pdd.toml" in prop["files"]:
+                problem = signed_switch_problem(crate, prop["files"]["open-pdd.toml"]["content"])
+                if problem:
+                    raise Refuse(problem)
             if has_lock:
                 problem = drift_problem(crate, set(prop["files"]))
                 if problem:
@@ -1128,6 +1132,38 @@ def proposal_problem(crate: pathlib.Path, prop: dict) -> str | None:
             if problem:
                 return "the proposed " + problem
     return None
+
+
+def signed_switch_problem(crate: pathlib.Path, proposed_config: str) -> str | None:
+    """Why a proposal switching to a signed profile cannot be accepted, or None.
+
+    Switching with unsigned approval history in force would leave every old
+    record failing the approvals check, with no way to clear it by
+    re-approving (records only append). Refuse the switch before applying
+    it and name the migration: start a fresh approvals.json, re-record
+    signed approvals and sign-offs there, then propose the switch again.
+    Checked at accept time, not at propose time: a proposal may be drafted
+    freely, and this is the point where applying it is refused. Crates that
+    start with a signed profile are unaffected.
+    """
+    proposed = profile_of(proposed_config)
+    if proposed not in SIGNED_PROFILES:
+        return None
+    current_cfg = crate / "open-pdd.toml"
+    current = profile_of(current_cfg.read_text()) if current_cfg.exists() else None
+    if current in SIGNED_PROFILES:
+        return None
+    unsigned = [label for label, rec in evidence_records(load(crate))
+                if "signature" not in rec and not rec.get("simulated")]
+    if not unsigned:
+        return None
+    return (f"the proposal switches the profile to \"{proposed}\", which requires "
+            f"signed approvals, but {len(unsigned)} existing approval record(s) are "
+            f"unsigned (first: {unsigned[0]}); after the switch the approvals check "
+            "would reject them all, and re-approving cannot clear them because records "
+            "only append. Migration: keep the old approvals.json in git history, start "
+            "a fresh approvals.json, re-record the signed approvals and register "
+            "sign-offs in it, and propose the profile switch again.")
 
 
 def apply_files(crate: pathlib.Path, writes: dict[str, str]) -> None:

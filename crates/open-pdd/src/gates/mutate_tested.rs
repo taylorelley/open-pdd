@@ -26,23 +26,48 @@ pub struct Counts {
     pub caught: u64,
     pub missed: u64,
     pub timeout: u64,
+    /// Planted mutants whose test run failed without reporting a failed
+    /// test and without a build error: the mutant crashed the test run.
+    /// Counted as caught (the tests exercised the mutant and it broke
+    /// the run), but reported separately from ordinary catches.
+    pub crashed: u64,
     pub unviable: u64,
 }
 
 impl Counts {
     pub fn viable(&self) -> u64 {
-        self.caught + self.missed + self.timeout
+        self.caught + self.missed + self.timeout + self.crashed
     }
 
-    /// Share caught. A timeout counts as caught: the tests stopped the
-    /// mutant, if slowly. The receipt lists timeouts separately.
-    pub fn ratio(&self) -> f64 {
+    /// Share caught. By default a timeout counts as caught: the tests
+    /// stopped the mutant, if slowly. With `timeouts_caught` false a
+    /// timeout stays viable but does not count. Crashes count as caught.
+    /// Timeouts and crashes are listed separately in the gate result.
+    pub fn ratio(&self, timeouts_caught: bool) -> f64 {
         if self.viable() == 0 {
             0.0
         } else {
-            (self.caught + self.timeout) as f64 / self.viable() as f64
+            let timeouts = if timeouts_caught { self.timeout } else { 0 };
+            (self.caught + self.crashed + timeouts) as f64 / self.viable() as f64
         }
     }
+}
+
+/// Whether failed output looks like a build failure rather than a test
+/// run that broke: compiler and linker diagnostics carry `error` lines
+/// (`error:`, `error[E…]:`, `error C…`, undefined references). A crash
+/// (a segfault in a C test binary, a signal death) prints none of these,
+/// though a test harness may print `error: test failed` after a crash,
+/// which stays unviable here - the safe direction.
+pub fn build_error(output: &str) -> bool {
+    let text = output.to_lowercase();
+    text.contains("error:")
+        || text.contains("error[")
+        || text.contains("error c")
+        || text.contains("syntax error")
+        || text.contains("undefined reference")
+        || text.contains("cannot find ")
+        || text.contains("undeclared")
 }
 
 /// The counts and missed-mutant names in a cargo-mutants `outcomes.json`.
@@ -131,17 +156,18 @@ pub fn run(p: &Project) -> GateResult {
     let Some((counts, missed, cmd)) = outcome else {
         return f.into_result("mutate-tested", "not run", json!(null));
     };
+    let ratio = counts.ratio(t.timeouts_caught);
     if counts.viable() == 0 {
         f.error(
             "",
             "no viable mutants: nothing shows the tests would notice a bug",
         );
-    } else if counts.ratio() + 1e-9 < min {
+    } else if ratio + 1e-9 < min {
         f.error(
             "",
             format!(
                 "tests caught {:.1}% of mutants, below {:.1}% ({source})",
-                counts.ratio() * 100.0,
+                ratio * 100.0,
                 min * 100.0
             ),
         );
@@ -149,17 +175,26 @@ pub fn run(p: &Project) -> GateResult {
     for m in &missed {
         f.warn("", format!("survived: {m}"));
     }
-    let summary = format!(
-        "{} of {} mutants caught by the tests ({:.1}%), {} survived{}",
-        counts.caught + counts.timeout,
-        counts.viable(),
-        counts.ratio() * 100.0,
-        counts.missed,
-        if counts.timeout > 0 {
+    let caught_total =
+        counts.caught + counts.crashed + if t.timeouts_caught { counts.timeout } else { 0 };
+    let mut extra = String::new();
+    if counts.timeout > 0 {
+        extra.push_str(&if t.timeouts_caught {
             format!(", {} by timeout", counts.timeout)
         } else {
-            String::new()
-        }
+            format!(", {} timed out (not counted as caught)", counts.timeout)
+        });
+    }
+    if counts.crashed > 0 {
+        extra.push_str(&format!(", {} crashed the test run", counts.crashed));
+    }
+    let summary = format!(
+        "{} of {} mutants caught by the tests ({:.1}%), {} survived{}",
+        caught_total,
+        counts.viable(),
+        ratio * 100.0,
+        counts.missed,
+        extra
     );
     f.into_result(
         "mutate-tested",
@@ -170,6 +205,8 @@ pub fn run(p: &Project) -> GateResult {
             "caught": counts.caught,
             "missed": counts.missed,
             "timeout": counts.timeout,
+            "timeouts_caught": t.timeouts_caught,
+            "crashed": counts.crashed,
             "unviable": counts.unviable,
             "min_caught": min,
             "min_source": source,
@@ -441,10 +478,14 @@ fn planted(p: &Project, f: &mut Findings) -> Outcome {
             std::fs::write(&target, original.replacen(&m.from, &m.to, 1))
                 .map_err(|e| e.to_string())?;
             let r = run_command(&cmd, &work)?;
-            // Caught only if the tests ran and reported a failure. A run
-            // that fails without a failing-test count (the mutant broke the
-            // build or the harness) is unviable: it shows nothing about the
-            // tests, so it is left out of the share.
+            // Caught if the tests ran and reported a failure, or if the
+            // run broke without a build error (the mutant crashed the
+            // test binary): the baseline built and ran, so a failure
+            // with no compiler diagnostics is the tests meeting the
+            // mutant. A run that fails with build diagnostics is
+            // unviable: it shows nothing about the tests, so it is left
+            // out of the share.
+            let crashed = r.code.is_none() || !build_error(&r.output);
             let status = if r.ok {
                 c.missed += 1;
                 missed.push(format!("{} [{}] {}", m.id, m.req, m.what));
@@ -453,6 +494,17 @@ fn planted(p: &Project, f: &mut Findings) -> Outcome {
                 c.caught += 1;
                 save(l, &format!("mutate-tested-{}-output.txt", m.id), &r.output);
                 "caught"
+            } else if crashed {
+                c.crashed += 1;
+                save(l, &format!("mutate-tested-{}-output.txt", m.id), &r.output);
+                f.warn(
+                    mfile,
+                    format!(
+                        "{} [{}] {}: the test command failed without reporting a failed test and without a build error, so the mutant counts as caught by crashing the test run; see {}/mutate-tested-{}-output.txt",
+                        m.id, m.req, m.what, l.cfg.results.dir, m.id
+                    ),
+                );
+                "crashed"
             } else {
                 c.unviable += 1;
                 save(l, &format!("mutate-tested-{}-output.txt", m.id), &r.output);
@@ -516,6 +568,47 @@ fn run_with_code(cmd: &[String], cwd: &Path) -> Result<CodedRun, String> {
             String::from_utf8_lossy(&out.stderr)
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeouts_count_caught_only_when_configured() {
+        let c = Counts {
+            caught: 1,
+            missed: 1,
+            timeout: 2,
+            crashed: 0,
+            unviable: 3,
+        };
+        assert_eq!(c.viable(), 4);
+        assert_eq!(c.ratio(true), 0.75);
+        assert_eq!(c.ratio(false), 0.25);
+    }
+
+    #[test]
+    fn crashes_count_as_caught() {
+        let c = Counts {
+            caught: 0,
+            missed: 0,
+            timeout: 0,
+            crashed: 1,
+            unviable: 0,
+        };
+        assert_eq!(c.ratio(true), 1.0);
+        assert_eq!(c.ratio(false), 1.0);
+    }
+
+    #[test]
+    fn build_failures_look_like_build_failures() {
+        assert!(build_error("error[E0425]: cannot find value\n"));
+        assert!(build_error("rb.c:10:5: error: 'x' undeclared\n"));
+        assert!(build_error("undefined reference to `f'\n"));
+        assert!(!build_error("Segmentation fault (core dumped)\n"));
+        assert!(!build_error(""));
+    }
 }
 
 /// A temporary directory path no other run in this or another process uses.

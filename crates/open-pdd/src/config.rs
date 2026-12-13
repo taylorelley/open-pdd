@@ -398,6 +398,16 @@ pub struct MutateTested {
     pub files: Vec<String>,
     /// Minimum share of viable mutants the tests must catch (0 to 1).
     pub min_caught: f64,
+    /// Count cargo-mutants timeouts as caught (default true: a timeout
+    /// means the tests stopped the mutant, if slowly). Set false to keep
+    /// timeouts viable but uncaught, so a stricter programme does not
+    /// credit them; they are still reported separately.
+    #[serde(default = "default_true")]
+    pub timeouts_caught: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Mutate {
