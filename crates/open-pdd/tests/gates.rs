@@ -134,7 +134,7 @@ fn json_output_and_result_files() {
     assert_eq!(code, 0, "{out}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["status"], "pass");
-    assert_eq!(v["gates"].as_array().unwrap().len(), 4);
+    assert_eq!(v["gates"].as_array().unwrap().len(), 5);
     let trace: serde_json::Value = serde_json::from_str(&f.read("pdd/results/trace.json")).unwrap();
     assert_eq!(trace["gate"], "trace");
     assert_eq!(trace["data"]["proved"], 6);

@@ -1,6 +1,7 @@
 //! `open-pdd.toml`: the per-crate gate configuration. See docs/cli.md section 3.
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 pub const CONFIG_FILE: &str = "open-pdd.toml";
@@ -33,6 +34,70 @@ pub struct Config {
     pub backend: Backend,
     #[serde(default, rename = "contract")]
     pub contracts: Vec<Contract>,
+    /// Structural coverage thresholds for the `coverage` gate. Unset: the
+    /// gate passes with a warning, unless the profile level sets a criterion.
+    #[serde(default)]
+    pub coverage: Option<Coverage>,
+    /// External evidence (differential runs, analysis runs, imported
+    /// proofs) cited per requirement and checked by hash by the `evidence`
+    /// gate. See docs/evidence.md.
+    #[serde(default, rename = "evidence")]
+    pub evidence: Vec<EvidenceCite>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coverage {
+    /// Command that writes an LLVM coverage JSON export (`llvm-cov export`
+    /// or `cargo llvm-cov --json`) to the path in OPEN_PDD_COVERAGE_REPORT
+    /// (`<results dir>/coverage-llvm.json`). Runs in the workspace root.
+    /// Default (Rust): `cargo llvm-cov -p <package> --json --summary-only`.
+    #[serde(default)]
+    pub command: Vec<String>,
+    /// Add `--branch` to the default Rust command (needs a nightly toolchain).
+    #[serde(default)]
+    pub branch: bool,
+    #[serde(default)]
+    pub min_line: Option<f64>,
+    #[serde(default)]
+    pub min_region: Option<f64>,
+    #[serde(default)]
+    pub min_branch: Option<f64>,
+    #[serde(default)]
+    pub min_mcdc: Option<f64>,
+    /// Files or directories (relative to this file) measured. Default: the
+    /// `[sources] src` directory. Spec files are never measured.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// A register entry recording that a person checked the measured code
+    /// has no decision with two or more conditions, so an MC/DC count of zero
+    /// is accepted. Without it, a required MC/DC metric with no conditions
+    /// in the report fails (uninstrumented builds look the same).
+    #[serde(default)]
+    pub mcdc_none_entry: Option<String>,
+    /// Files left out of the figures. Each names the trusted-register entry
+    /// that says why.
+    #[serde(default)]
+    pub exclude: Vec<CoverageExclude>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageExclude {
+    pub path: String,
+    pub entry: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceCite {
+    pub req: String,
+    pub kind: String,
+    pub id: String,
+    /// The run record, relative to this file.
+    pub path: String,
+    pub sha256: String,
+    pub producer: String,
 }
 
 /// Which language and prover a crate is verified with. Defaults keep every
@@ -76,88 +141,114 @@ impl Backend {
     }
 }
 
-/// A standards profile: the compliance standard a project is developed
-/// against, chosen once at project start (`open-pdd init --profile`, or
-/// `profile` in `[project]`). The gates are the same under every profile;
-/// a profile adds configuration rules and is named in the receipt.
-pub struct Profile {
-    pub name: &'static str,
-    pub title: &'static str,
-    pub summary: &'static str,
-}
+pub use crate::profile::{Profile, DEFAULT_PROFILE};
 
-/// The default profile when `[project] profile` is not set.
-pub const DEFAULT_PROFILE: &str = "generic";
-
-/// Every profile this version implements. Add a profile here, with its
-/// rules in [`Config::validate`] and a section in docs/cli.md.
-pub const PROFILES: &[Profile] = &[
-    Profile {
-        name: "generic",
-        title: "Generic (no compliance standard)",
-        summary: "The default. No domain standard; the gates and evidence labels apply as documented. assurance_level, if set, is informative.",
-    },
-    Profile {
-        name: "do-278a",
-        title: "DO-278A (CNS/ATM ground software)",
-        summary: "Requires assurance_level AL1 to AL6. AL1 to AL3 also require register.require_signoff = true. See docs/architecture.md; its standards statements are marked [verify].",
-    },
-];
-
+/// A built-in standards profile by id (see [`crate::profile`]).
 pub fn profile(name: &str) -> Option<&'static Profile> {
-    PROFILES.iter().find(|p| p.name == name)
+    crate::profile::get(name)
 }
 
-fn profile_names() -> String {
-    PROFILES
-        .iter()
-        .map(|p| format!("{:?}", p.name))
-        .collect::<Vec<_>>()
-        .join(", ")
+/// Kinds of external evidence a `[[evidence]]` entry may cite.
+pub const EVIDENCE_KINDS: &[&str] = &["diff-run", "analysis-run", "proof-import"];
+
+/// Tools the `mutate-tested` gate can read.
+pub const MUTATION_TOOLS: &[&str] = &["cargo-mutants", "planted"];
+
+fn percent(what: &str, v: Option<f64>) -> Result<(), String> {
+    match v {
+        Some(x) if !(0.0..=100.0).contains(&x) => {
+            Err(format!("{what} = {x} is not a percentage (0 to 100)"))
+        }
+        _ => Ok(()),
+    }
 }
 
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
         self.backend.validate()?;
-        match self.project.profile.as_deref() {
-            None | Some("generic") => Ok(()),
-            Some("do-278a") => {
-                let Some(al) = self.project.assurance_level.as_deref() else {
-                    return Err(
-                        "profile \"do-278a\" requires project.assurance_level (AL1 to AL6)".into(),
-                    );
-                };
-                let n = match al {
-                    "AL1" => 1,
-                    "AL2" => 2,
-                    "AL3" => 3,
-                    "AL4" => 4,
-                    "AL5" => 5,
-                    "AL6" => 6,
-                    other => {
-                        return Err(format!(
-                        "profile \"do-278a\": assurance_level {other:?} is not one of AL1 to AL6"
-                    ))
-                    }
-                };
-                if n <= 3 && !self.register.require_signoff {
-                    return Err(format!(
-                        "profile \"do-278a\" at {al} requires [register] require_signoff = true"
-                    ));
+        let name = self.project.profile.as_deref().unwrap_or(DEFAULT_PROFILE);
+        let prof = profile(name).ok_or_else(|| {
+            format!(
+                "unknown project profile {name:?}; expected one of {}",
+                crate::profile::names()
+            )
+        })?;
+        prof.check_config(
+            self.project.assurance_level.as_deref(),
+            self.register.require_signoff,
+        )?;
+        if let Some(c) = &self.coverage {
+            percent("coverage.min_line", c.min_line)?;
+            percent("coverage.min_region", c.min_region)?;
+            percent("coverage.min_branch", c.min_branch)?;
+            percent("coverage.min_mcdc", c.min_mcdc)?;
+            for e in &c.exclude {
+                if e.path.trim().is_empty() || e.entry.trim().is_empty() {
+                    return Err("each [[coverage.exclude]] needs a path and the register entry that explains it".into());
                 }
-                Ok(())
             }
-            Some(other) => Err(format!(
-                "unknown project profile {other:?}; expected one of {}",
-                profile_names()
-            )),
         }
+        if let Some(t) = &self.mutate.tested {
+            if !MUTATION_TOOLS.contains(&t.tool.as_str()) {
+                return Err(format!(
+                    "mutate.tested.tool {:?} is not one of {}",
+                    t.tool,
+                    MUTATION_TOOLS.join(", ")
+                ));
+            }
+            if !(0.0..=1.0).contains(&t.min_caught) {
+                return Err(format!(
+                    "mutate.tested.min_caught = {} is not between 0 and 1",
+                    t.min_caught
+                ));
+            }
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        for e in &self.evidence {
+            if !EVIDENCE_KINDS.contains(&e.kind.as_str()) {
+                return Err(format!(
+                    "[[evidence]] {}: kind {:?} is not one of {}",
+                    e.id,
+                    e.kind,
+                    EVIDENCE_KINDS.join(", ")
+                ));
+            }
+            if e.sha256.len() != 64
+                || !e
+                    .sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                return Err(format!(
+                    "[[evidence]] {}: sha256 must be 64 lowercase hex digits",
+                    e.id
+                ));
+            }
+            if e.id.trim().is_empty() || e.path.trim().is_empty() || e.producer.trim().is_empty() {
+                return Err(
+                    "each [[evidence]] needs req, kind, id, path, sha256 and producer".into(),
+                );
+            }
+            if !ids.insert((e.req.as_str(), e.id.as_str())) {
+                return Err(format!(
+                    "[[evidence]] {} is cited twice for {}",
+                    e.id, e.req
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The profile in force: the one set in `[project]`, or the default.
     pub fn profile(&self) -> &'static Profile {
         profile(self.project.profile.as_deref().unwrap_or(DEFAULT_PROFILE))
             .expect("validate() accepts only known profiles")
+    }
+
+    /// The profile level the configuration selects, if the profile has levels.
+    pub fn level(&self) -> Option<&'static crate::profile::Level> {
+        self.profile()
+            .level_of(self.project.assurance_level.as_deref())
     }
 }
 
@@ -170,7 +261,7 @@ pub struct Project {
     pub workspace: String,
     #[serde(default)]
     pub assurance_level: Option<String>,
-    /// The standards profile, one of [`PROFILES`]. Unset means
+    /// The standards profile, a built-in profile id. Unset means
     /// [`DEFAULT_PROFILE`] ("generic"); `open-pdd init` always writes it
     /// so the choice is explicit from project start.
     #[serde(default)]
@@ -286,6 +377,38 @@ pub struct Command {
 pub struct Mutate {
     pub file: String,
     pub command: Vec<String>,
+    /// Mutation testing of code whose requirements are labelled `tested`
+    /// (the `mutate-tested` gate).
+    pub tested: Option<MutateTested>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MutateTested {
+    /// "cargo-mutants" (Rust) or "planted" (the implementation mutants in
+    /// the mutants file whose requirement is labelled tested, each run
+    /// against the `[test] command`; works for any language).
+    pub tool: String,
+    /// cargo-mutants only: the command. Default:
+    /// `cargo mutants -p <package> --no-shuffle -o <results dir> --file <f>...`.
+    #[serde(default)]
+    pub command: Vec<String>,
+    /// cargo-mutants only: files to mutate, relative to this file. Default:
+    /// the core files.
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Minimum share of viable mutants the tests must catch (0 to 1).
+    pub min_caught: f64,
+    /// Count cargo-mutants timeouts as caught (default true: a timeout
+    /// means the tests stopped the mutant, if slowly). Set false to keep
+    /// timeouts viable but uncaught, so a stricter programme does not
+    /// credit them; they are still reported separately.
+    #[serde(default = "default_true")]
+    pub timeouts_caught: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Mutate {
@@ -293,6 +416,7 @@ impl Default for Mutate {
         Self {
             file: "mutants.json".into(),
             command: vec![],
+            tested: None,
         }
     }
 }
@@ -318,6 +442,10 @@ pub struct Loaded {
     pub cfg: Config,
     pub dir: PathBuf,
     pub path: PathBuf,
+    /// SHA-256 of the configuration bytes as loaded, so a gate result is
+    /// stamped with the configuration it actually ran under even if the
+    /// file changes while the gate runs.
+    pub config_sha256: String,
 }
 
 impl Loaded {
@@ -328,6 +456,10 @@ impl Loaded {
         }
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let config_sha256: String = Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let cfg: Config =
             toml::from_str(&text).map_err(|e| format!("invalid {}: {e}", path.display()))?;
         cfg.validate()
@@ -338,7 +470,12 @@ impl Loaded {
         } else {
             dir
         };
-        Ok(Self { cfg, dir, path })
+        Ok(Self {
+            cfg,
+            dir,
+            path,
+            config_sha256,
+        })
     }
 
     pub fn resolve(&self, rel: &str) -> PathBuf {
@@ -463,7 +600,7 @@ assurance_level = "AL4"
         )
         .unwrap();
         cfg.validate().unwrap();
-        assert_eq!(cfg.profile().name, "do-278a");
+        assert_eq!(cfg.profile().id(), "do-278a");
     }
 
     #[test]
@@ -472,7 +609,10 @@ assurance_level = "AL4"
             "[project]\nname = \"t\"\npackage = \"t\"\nprofile = \"do-278a\"\nassurance_level = \"DAL-B\"\n",
         )
         .unwrap();
-        assert!(bad.validate().unwrap_err().contains("AL1 to AL6"));
+        assert!(bad
+            .validate()
+            .unwrap_err()
+            .contains("AL1, AL2, AL3, AL4, AL5, AL6"));
         let al3 = "[project]\nname = \"t\"\npackage = \"t\"\nprofile = \"do-278a\"\nassurance_level = \"AL3\"\n";
         let err = parse(al3).unwrap().validate().unwrap_err();
         assert!(err.contains("require_signoff"), "{err}");
@@ -483,7 +623,7 @@ assurance_level = "AL4"
     #[test]
     fn unset_profile_means_generic() {
         let cfg = parse(MINIMAL).unwrap();
-        assert_eq!(cfg.profile().name, DEFAULT_PROFILE);
+        assert_eq!(cfg.profile().id(), DEFAULT_PROFILE);
         assert_eq!(DEFAULT_PROFILE, "generic");
     }
 

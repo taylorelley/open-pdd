@@ -359,3 +359,189 @@ fn a_harness_in_an_automatic_binary_target_is_reached() {
     let (code, out) = check(&dir, &["check", "--gate", "contract"]);
     assert_eq!(code, 0, "{out}");
 }
+
+// ---- external evidence (docs/evidence.md) ------------------------------------
+
+#[test]
+fn cited_evidence_passes_and_tampering_with_either_record_fails() {
+    let dir = fixture();
+    let (code, out) = check(&dir, &["check", "--gate", "evidence"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("2 of 2 cited records present and unchanged"),
+        "{out}"
+    );
+    for rec in ["evidence/DIFF-0001.json", "evidence/RUN-0001.json"] {
+        let dir = fixture();
+        let p = dir.join(rec);
+        let text = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(
+            &p,
+            text.replacen("\"synthetic\": true", "\"synthetic\": false", 1),
+        )
+        .unwrap();
+        let (code, out) = check(&dir, &["check", "--gate", "evidence"]);
+        assert_eq!(code, 1, "{rec}: {out}");
+        assert!(out.contains("has changed since it was cited"), "{out}");
+    }
+    let dir = fixture();
+    std::fs::remove_file(dir.join("evidence/RUN-0001.json")).unwrap();
+    let (code, out) = check(&dir, &["check", "--gate", "evidence"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("not found"), "{out}");
+}
+
+#[test]
+fn the_receipt_lists_cited_evidence_per_requirement() {
+    let dir = fixture();
+    let r = std::fs::read_to_string(dir.join("receipt.md")).unwrap();
+    assert!(r.contains("## External evidence"), "{r}");
+    assert!(r.contains("diff-run DIFF-0001 (example-diff-tool"), "{r}");
+    assert!(
+        r.contains("analysis-run RUN-0001 (example-analysis-tool"),
+        "{r}"
+    );
+}
+
+#[test]
+fn cite_prints_an_entry_with_the_records_hash() {
+    let dir = fixture();
+    let (code, out) = check(
+        &dir,
+        &[
+            "cite",
+            "--req",
+            "RB-002",
+            "--kind",
+            "diff-run",
+            "--id",
+            "DIFF-0001",
+            "--path",
+            "evidence/DIFF-0001.json",
+            "--producer",
+            "example-diff-tool",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let cfg = std::fs::read_to_string(dir.join("open-pdd.toml")).unwrap();
+    // The printed entry is the one in the example's configuration.
+    assert!(cfg.contains(out.trim()), "{out}");
+    let (code, out) = check(
+        &dir,
+        &[
+            "cite",
+            "--req",
+            "RB-002",
+            "--kind",
+            "hunch",
+            "--id",
+            "X",
+            "--path",
+            "evidence/DIFF-0001.json",
+            "--producer",
+            "p",
+        ],
+    );
+    assert_eq!(code, 2, "{out}");
+}
+
+// ---- standards profiles as data (docs/profiles.md) -------------------------
+
+fn set_profile(dir: &Path, profile: &str, level: &str) {
+    let p = dir.join("open-pdd.toml");
+    let t = std::fs::read_to_string(&p).unwrap();
+    let t = t
+        .replacen(
+            "profile = \"generic\"",
+            &format!("profile = \"{profile}\"\nassurance_level = \"{level}\""),
+            1,
+        )
+        .replacen("require_signoff = false", "require_signoff = true", 1);
+    std::fs::write(&p, t).unwrap();
+}
+
+#[test]
+fn do178c_receipt_prints_the_objective_matrix_for_the_level() {
+    let dir = fixture();
+    set_profile(&dir, "do-178c", "DAL-C");
+    let (code, out) = check(&dir, &["receipt", "--out", "r.md"]);
+    assert_eq!(code, 0, "{out}");
+    let r = std::fs::read_to_string(dir.join("r.md")).unwrap();
+    assert!(r.contains("## Objectives (do-178c)"), "{r}");
+    assert!(r.contains("Profile data: version 1; draft"), "{r}");
+    assert!(
+        r.contains("Profile rules at DAL-C: structural coverage criterion statement"),
+        "{r}"
+    );
+    // MC/DC applies at DAL-A only.
+    assert!(r.contains("| A-7.5 | Structural coverage (modified condition/decision) is achieved | gate `coverage` | n/a | applies at DAL-A only; this project is at DAL-C |"), "{r}");
+    assert!(
+        r.contains(
+            "| A-7.7 | Structural coverage (statement) is achieved | gate `coverage` | by gates |"
+        ),
+        "{r}"
+    );
+    assert!(
+        r.contains("| A-2.1 | High-level requirements are developed | `intent.md` | met |"),
+        "{r}"
+    );
+    assert!(r.contains("| A-9.1 |"), "{r}");
+    assert!(
+        r.contains("software quality assurance is the applicant's process"),
+        "{r}"
+    );
+}
+
+#[test]
+fn ed153_receipt_and_level_rules() {
+    let dir = fixture();
+    set_profile(&dir, "ed-153", "SWAL2");
+    let (code, out) = check(&dir, &["receipt", "--out", "r.md"]);
+    assert_eq!(code, 0, "{out}");
+    let r = std::fs::read_to_string(dir.join("r.md")).unwrap();
+    assert!(r.contains("## Objectives (ed-153)"), "{r}");
+    assert!(r.contains("| ED153-VER-COV |"), "{r}");
+    // ED-153 sets no coverage criterion in this profile, so the gate uses
+    // the example's own thresholds and still passes the static check.
+    assert!(!r.contains("structural coverage criterion"), "{r}");
+    let dir = fixture();
+    set_profile(&dir, "ed-153", "SWAL5");
+    let (code, out) = check(&dir, &["check", "--gate", "trace"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("SWAL1, SWAL2, SWAL3, SWAL4"), "{out}");
+}
+
+#[test]
+fn an_unknown_gate_is_a_usage_error_not_a_pass() {
+    let dir = fixture();
+    let (code, out) = check(&dir, &["check", "--gate", "coverag"]);
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("unknown gate coverag"), "{out}");
+    let loaded = open_pdd::Loaded::load(Some(dir.to_str().unwrap())).unwrap();
+    let e = open_pdd::check(loaded, &["mutate-tsted"], false, None).unwrap_err();
+    assert!(e.contains("unknown gate"), "{e}");
+}
+
+#[test]
+fn objectives_need_current_results_and_nothing_left_outside() {
+    let dir = fixture();
+    set_profile(&dir, "do-178c", "DAL-C");
+    let (code, out) = check(&dir, &["check", "--gate", "trace"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = check(&dir, &["receipt", "--with-results", "--out", "r.md"]);
+    assert_eq!(code, 0, "{out}");
+    let r = std::fs::read_to_string(dir.join("r.md")).unwrap();
+    assert!(r.contains("| A-5.5 | Source code is traceable to low-level requirements | gate `trace` | met | gates passed |"), "{r}");
+    // A-7.3 passes its gate but has a part outside open-pdd: never met.
+    assert!(r.contains("| A-7.3 | Test coverage of high-level requirements is achieved | gate `trace` | open | gates passed; still open:"), "{r}");
+    // A gate with no result keeps its objective open.
+    assert!(r.contains("| A-7.7 | Structural coverage (statement) is achieved | gate `coverage` | open | `coverage` not run |"), "{r}");
+    // A result from an earlier configuration is stale, not evidence.
+    let cfg = dir.join("open-pdd.toml");
+    let t = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, format!("{t}\n# changed\n")).unwrap();
+    let (code, out) = check(&dir, &["receipt", "--with-results", "--out", "r.md"]);
+    assert_eq!(code, 0, "{out}");
+    let r = std::fs::read_to_string(dir.join("r.md")).unwrap();
+    assert!(r.contains("| A-5.5 | Source code is traceable to low-level requirements | gate `trace` | open | `trace` stale |"), "{r}");
+}

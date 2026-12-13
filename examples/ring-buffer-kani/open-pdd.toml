@@ -49,6 +49,23 @@ command = ["cargo", "test"]
 [mutate]
 file = "mutants.json"
 
+# Mutation testing of the code under test (RB-001 to RB-003 are labelled
+# tested): cargo-mutants mutates src/ring.rs and the tests must catch the
+# mutants. The `mutate-tested` gate fails below the share set here.
+[mutate.tested]
+tool = "cargo-mutants"
+files = ["src/ring.rs"]
+min_caught = 0.9
+
+# Structural coverage of the code under test (the `coverage` gate), measured
+# with cargo llvm-cov. These are a programme floor; a standards profile level
+# can raise them, never lower them. Spec files are not measured. Branch
+# coverage needs a nightly toolchain (`branch = true`), so this example sets
+# line and region floors only.
+[coverage]
+min_line = 90.0
+min_region = 90.0
+
 # Contract bindings: each public core function's proof harness asserts
 # exactly these clauses (calls to spec functions in src/spec.rs).
 
@@ -78,3 +95,24 @@ ensures = [
 fn = "count"
 req = "RB-001"
 ensures = ["rb_count_in_range(r.count())"]
+
+# External evidence (docs/evidence.md). The `evidence` gate checks each
+# record exists and still has the SHA-256 written here; open-pdd does not
+# read the record. These two records are synthetic, hand-written examples of
+# a differential run and an analysis run. Write entries with `open-pdd cite`.
+
+[[evidence]]
+req = "RB-002"
+kind = "diff-run"
+id = "DIFF-0001"
+path = "evidence/DIFF-0001.json"
+sha256 = "e4f5121047095899a846521cbf3768d6cd88072d47477354d42d22c07e2b0a40"
+producer = "example-diff-tool"
+
+[[evidence]]
+req = "RB-003"
+kind = "analysis-run"
+id = "RUN-0001"
+path = "evidence/RUN-0001.json"
+sha256 = "b02015597fe518d06c348913d98755a2fd3ebe63ada24912e1df9a46cfc306e4"
+producer = "example-analysis-tool"

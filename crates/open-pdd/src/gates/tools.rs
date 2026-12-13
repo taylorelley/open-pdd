@@ -15,6 +15,8 @@ use std::sync::OnceLock;
 pub struct Run {
     pub ok: bool,
     pub output: String,
+    /// Exit code, or None when the command was killed by a signal.
+    pub code: Option<i32>,
 }
 
 pub fn run_command(cmd: &[String], cwd: &Path) -> Result<Run, String> {
@@ -29,6 +31,7 @@ pub fn run_command(cmd: &[String], cwd: &Path) -> Result<Run, String> {
     Ok(Run {
         ok: out.status.success(),
         output: strip_ansi(&text),
+        code: out.status.code(),
     })
 }
 
@@ -39,11 +42,11 @@ fn strip_ansi(s: &str) -> String {
         .into_owned()
 }
 
-fn save(l: &Loaded, name: &str, text: &str) {
+pub(crate) fn save(l: &Loaded, name: &str, text: &str) {
     let _ = try_save(l, name, text);
 }
 
-fn try_save(l: &Loaded, name: &str, text: &str) -> Result<(), String> {
+pub(crate) fn try_save(l: &Loaded, name: &str, text: &str) -> Result<(), String> {
     let dir = l.results_dir();
     let path = dir.join(name);
     std::fs::create_dir_all(&dir)
@@ -312,14 +315,12 @@ pub fn mutate(p: &Project) -> GateResult {
             return f.into_result("mutate", "no mutants", json!(null));
         }
     };
-    let same_file = |a: &str, b: &str| {
-        let (pa, pb) = (l.resolve(a), l.resolve(b));
-        match (pa.canonicalize(), pb.canonicalize()) {
-            (Ok(x), Ok(y)) => x == y,
-            _ => lexical(&pa) == lexical(&pb),
-        }
-    };
-    if l.cfg.sources.spec.iter().any(|s| same_file(s, &spec.file)) {
+    if l.cfg
+        .sources
+        .spec
+        .iter()
+        .any(|s| same_file(l, s, &spec.file))
+    {
         f.error(
             mfile,
             format!(
@@ -394,7 +395,7 @@ pub fn mutate(p: &Project) -> GateResult {
                 format!("{} names {}, which is not a requirement", m.id, m.req),
             );
         }
-        if !l.cfg.sources.spec.iter().any(|s| same_file(s, &m.file)) {
+        if !l.cfg.sources.spec.iter().any(|s| same_file(l, s, &m.file)) {
             f.error(
                 mfile,
                 format!(
@@ -588,8 +589,11 @@ pub fn mutate(p: &Project) -> GateResult {
                                 .collect(),
                         );
                     } else if p.backend.locates_functions() {
-                        failed_in =
-                            Some(p.backend.failing_functions(&r.output, &mutated, &core_suffix));
+                        failed_in = Some(p.backend.failing_functions(
+                            &r.output,
+                            &mutated,
+                            &core_suffix,
+                        ));
                     }
                     "caught"
                 }
@@ -737,7 +741,7 @@ pub fn mutate(p: &Project) -> GateResult {
 
 const SKIP: &[&str] = &["target", ".verus", ".git"];
 
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
         let e = e?;
@@ -760,7 +764,7 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Remove the temporary workspace copy. A copy that is already gone is fine.
-fn remove_copy(work: &Path) -> Result<(), String> {
+pub(crate) fn remove_copy(work: &Path) -> Result<(), String> {
     match std::fs::remove_dir_all(work) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -772,9 +776,20 @@ fn remove_copy(work: &Path) -> Result<(), String> {
 }
 
 /// Remove the copy after a run, warning (not failing the gate) if it stays.
-fn clean_up(work: &Path, f: &mut Findings) {
+pub(crate) fn clean_up(work: &Path, f: &mut Findings) {
     if let Err(e) = remove_copy(work) {
         f.warn("", format!("{e}; remove it by hand"));
+    }
+}
+
+/// Whether two config-relative paths name the same file: canonical paths
+/// when both exist, lexical comparison (`src/./spec.rs` equals
+/// `src/spec.rs`) otherwise.
+pub(crate) fn same_file(l: &Loaded, a: &str, b: &str) -> bool {
+    let (pa, pb) = (l.resolve(a), l.resolve(b));
+    match (pa.canonicalize(), pb.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => lexical(&pa) == lexical(&pb),
     }
 }
 
