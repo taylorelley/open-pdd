@@ -48,7 +48,7 @@ The workflow is packaged as nine `/pdd-*` commands: intent, spec, spec check, tr
 python3 scripts/pdd_agents.py install /path/to/your/project
 ```
 
-The commands currently target Rust crates verified with Verus.
+For OpenCode (V1 or V2) the commands, subagent and guard can also be installed once for every project with `install --global`; see docs/agents.md section 1. The commands currently target Rust crates verified with Verus.
 
 ## Examples
 
