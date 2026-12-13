@@ -1304,6 +1304,8 @@ mod tests {
     fn compiled_out_respects_predicates_strings_and_lifetimes() {
         // Every item cfg-gated off (custom cfg): compiled out.
         assert!(compiled_out("#[cfg(kani)]\nmod v { pub fn f() {} }\n"));
+        // Always-true cfg: live code, never compiled out.
+        assert!(!compiled_out("#[cfg(all())]\npub fn live() {}\n"));
         // Active cfg (unix on unix, windows on windows): live code.
         assert!(!compiled_out("pub fn live() {}\n"));
         if cfg!(unix) {
@@ -1342,6 +1344,14 @@ mod tests {
         cfg_declared_paths("#[cfg(kani)]\npub mod common;\n", "src/a/b.rs", &mut into2);
         assert!(into2.contains("src/a/common.rs"));
         assert!(!into2.contains("src/common.rs"));
+        // An always-true cfg on the declaration is not an exemption.
+        let mut into3 = std::collections::BTreeSet::new();
+        cfg_declared_paths(
+            "#[cfg(all())]\npub mod untested;\n",
+            "src/lib.rs",
+            &mut into3,
+        );
+        assert!(!into3.contains("src/untested.rs"));
     }
 
     #[test]

@@ -1009,6 +1009,34 @@ command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
 min_line = 90.0
 '''
 
+[[case]]
+id = "KAT-COV-22"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/untested.rs is in scope but not in the coverage report"
+description = "An always-true cfg on a module declaration (all()) is active code, not a compiled-out exemption: absent from the report it fails."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/lib.rs" = '''
+#[cfg(all())]
+pub mod untested;
+'''
+"src/untested.rs" = '''
+pub fn never_compiled_into_the_measured_runs() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
 # ---- mutate-tested (planted mutants against a stand-in test command) -------------
 
 [[case]]
