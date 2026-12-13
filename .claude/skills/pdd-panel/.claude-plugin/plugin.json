@@ -1,0 +1,8 @@
+{
+  "name": "pdd-panel",
+  "version": "0.1.0",
+  "author": { "name": "open-pdd contributors" },
+  "license": "Apache-2.0",
+  "description": "open-pdd control panel: crate status, gates, reviews, trusted register, change requests and receipt, with human-only approval buttons",
+  "types": "./types/index.d.ts"
+}
