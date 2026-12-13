@@ -45,6 +45,6 @@ pub fn run_one(
         "mutate-tested" => mutate_tested::run(project),
         _ => return None,
     };
-    r.config_sha256 = spec_lock::sha256_file(&project.loaded.path).ok();
+    r.config_sha256 = Some(project.loaded.config_sha256.clone());
     Some(r)
 }

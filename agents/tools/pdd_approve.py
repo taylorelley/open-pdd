@@ -1040,6 +1040,13 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
     def unchanged() -> None:
         if md.read_text() != text or load_proposal(crate, cr)[1] != raw:
             raise Refuse(f"{cr} or its proposal changed after the code was confirmed; nothing recorded.")
+        if decision == "accept" and prop and "open-pdd.toml" in prop["files"]:
+            # The ledger runs this check again under the lock, so an unsigned
+            # approval recorded while acceptance waited for signing is caught
+            # here too, not only at preview time.
+            problem = signed_switch_problem(crate, prop["files"]["open-pdd.toml"]["content"])
+            if problem:
+                raise Refuse(problem)
         for f, h in base_hashes.items():
             p = crate / f
             if (sha256(p) if p.is_file() else None) != h:

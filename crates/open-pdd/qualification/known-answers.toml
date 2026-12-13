@@ -794,6 +794,84 @@ require_signoff = true
 command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
 '''
 
+[[case]]
+id = "KAT-COV-14"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "not a regular file"
+description = "A coverage report path that is not a regular file fails without being read (reading a link to a pipe would block)."
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "mkdir -p \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-15"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "fail"
+finding = "src/untested.rs is in scope but not in the coverage report"
+description = "A declared ordinary module absent from the report still fails: declaration alone does not prove it was compiled out."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/lib.rs" = '''
+pub mod untested;
+'''
+"src/untested.rs" = '''
+pub fn never_compiled_into_the_measured_runs() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
+[[case]]
+id = "KAT-COV-16"
+tor = "TOR-COV-01"
+gate = "coverage"
+expect = "pass"
+description = "Files compiled out of this build are exempt when absent: a module declared under cfg, and a file whose every item is cfg-gated."
+[case.files]
+"cov.json" = '''
+{"type": "llvm.coverage.json.export", "version": "2.0.1", "data": [{"files": [
+ {"filename": "src/verified.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}},
+ {"filename": "src/shell.rs", "summary": {"lines": {"count": 10, "covered": 10}, "regions": {"count": 4, "covered": 4}, "branches": {"count": 0, "covered": 0}, "mcdc": {"count": 0, "covered": 0}}}
+]}]}
+'''
+"src/lib.rs" = '''
+pub mod cfgonly;
+
+#[cfg(kani)]
+pub mod cfgmod;
+'''
+"src/cfgonly.rs" = '''
+//! Items exist only under kani.
+
+#[cfg(kani)]
+mod verification {
+    pub fn proof_only() {}
+}
+'''
+"src/cfgmod.rs" = '''
+pub fn proof_only() {}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[coverage]
+command = ["sh", "-c", "cp cov.json \"$OPEN_PDD_COVERAGE_REPORT\""]
+min_line = 90.0
+'''
+
 # ---- mutate-tested (planted mutants against a stand-in test command) -------------
 
 [[case]]
@@ -882,6 +960,31 @@ description = "A mutant whose test run fails with no failed-test line and no bui
 '''
 [case.edit]
 "open-pdd.toml" = [["echo 'test result: ok. 2 passed; 0 failed'", "if grep -q '^    s$' src/shell.rs; then echo 'test result: ok. 1 passed; 0 failed'; else echo 'Segmentation fault (core dumped)'; exit 139; fi"]]
+[case.append]
+"open-pdd.toml" = '''
+[mutate]
+file = "mutants.json"
+
+[mutate.tested]
+tool = "planted"
+min_caught = 1.0
+'''
+
+[[case]]
+id = "KAT-MUT-05"
+tor = "TOR-MUT-01"
+gate = "mutate-tested"
+expect = "fail"
+finding = "no viable mutants"
+description = "A build failure followed by a signal death is unviable, not crashed: build diagnostics win over the termination form."
+[case.files]
+"mutants.json" = '''
+{"file": "src/shell.rs", "mutants": [
+ {"id": "M1", "req": "KAT-02", "what": "does not compile, then dies", "from": "    s\n", "to": "    s s\n"}
+]}
+'''
+[case.edit]
+"open-pdd.toml" = [["echo 'test result: ok. 2 passed; 0 failed'", "if grep -q '^    s$' src/shell.rs; then echo 'test result: ok. 1 passed; 0 failed'; else echo 'error: build failed'; kill -9 $$; fi"]]
 [case.append]
 "open-pdd.toml" = '''
 [mutate]

@@ -1167,6 +1167,20 @@ class SignatureTests(Base):
         self.assertNotIn("ed-153", (self.crate / "open-pdd.toml").read_text())
         self.assertIn("- **Status:** open", (self.crate / "change-requests" / "CR-001.md").read_text())
 
+    def test_unsigned_history_recorded_after_the_preview_still_refuses_at_apply(self):
+        # The switch check runs again inside the ledger lock: an unsigned
+        # approval recorded between the preview and the confirmed run is
+        # caught before anything is applied.
+        (self.crate / "open-pdd.toml").write_text(CONFIG)
+        self.assertEqual(self.propose_config_switch("ed-153").returncode, 0)
+        prev = self.tui("CR-001", "accept", f"sign={self.key}")
+        code = self.code(prev)
+        self.assertEqual(self.approve("R1").returncode, 0)
+        refused = self.tui("CR-001", "accept", f"sign={self.key}", f"code={code}")
+        self.assertIn("fresh approvals.json", refused.stdout)
+        self.assertIn("RESULT: NOTHING RECORDED", refused.stdout)
+        self.assertNotIn("ed-153", (self.crate / "open-pdd.toml").read_text())
+
     def test_switch_to_a_signed_profile_without_history_is_allowed(self):
         (self.crate / "open-pdd.toml").write_text(CONFIG)
         r = self.propose_config_switch("ed-153")

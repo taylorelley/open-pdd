@@ -315,14 +315,12 @@ pub fn mutate(p: &Project) -> GateResult {
             return f.into_result("mutate", "no mutants", json!(null));
         }
     };
-    let same_file = |a: &str, b: &str| {
-        let (pa, pb) = (l.resolve(a), l.resolve(b));
-        match (pa.canonicalize(), pb.canonicalize()) {
-            (Ok(x), Ok(y)) => x == y,
-            _ => lexical(&pa) == lexical(&pb),
-        }
-    };
-    if l.cfg.sources.spec.iter().any(|s| same_file(s, &spec.file)) {
+    if l.cfg
+        .sources
+        .spec
+        .iter()
+        .any(|s| same_file(l, s, &spec.file))
+    {
         f.error(
             mfile,
             format!(
@@ -397,7 +395,7 @@ pub fn mutate(p: &Project) -> GateResult {
                 format!("{} names {}, which is not a requirement", m.id, m.req),
             );
         }
-        if !l.cfg.sources.spec.iter().any(|s| same_file(s, &m.file)) {
+        if !l.cfg.sources.spec.iter().any(|s| same_file(l, s, &m.file)) {
             f.error(
                 mfile,
                 format!(
@@ -781,6 +779,17 @@ pub(crate) fn remove_copy(work: &Path) -> Result<(), String> {
 pub(crate) fn clean_up(work: &Path, f: &mut Findings) {
     if let Err(e) = remove_copy(work) {
         f.warn("", format!("{e}; remove it by hand"));
+    }
+}
+
+/// Whether two config-relative paths name the same file: canonical paths
+/// when both exist, lexical comparison (`src/./spec.rs` equals
+/// `src/spec.rs`) otherwise.
+pub(crate) fn same_file(l: &Loaded, a: &str, b: &str) -> bool {
+    let (pa, pb) = (l.resolve(a), l.resolve(b));
+    match (pa.canonicalize(), pb.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => lexical(&pa) == lexical(&pb),
     }
 }
 

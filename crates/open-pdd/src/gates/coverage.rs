@@ -207,6 +207,69 @@ fn collect_files(base: &Path, ext: &str, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// Whether a Rust file has no items outside `#[cfg(...)]`-gated ones, so
+/// in a build without those cfgs it contributes no lines to measure (a
+/// `cfg(kani)` harness file, for example). Comments do not count.
+fn compiled_out(text: &str) -> bool {
+    let mut rest = String::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if line.trim_start().starts_with("#[cfg(") {
+            // Skip the gated item: through its `;`, or its balanced block.
+            let mut depth: i32 = 0;
+            let mut seen_brace = false;
+            let mut done = false;
+            for l in std::iter::once(line).chain(lines.by_ref()) {
+                for ch in l.chars() {
+                    match ch {
+                        '{' => {
+                            depth += 1;
+                            seen_brace = true;
+                        }
+                        '}' => depth -= 1,
+                        ';' if !seen_brace => done = true,
+                        _ => {}
+                    }
+                }
+                if done || (seen_brace && depth == 0) {
+                    break;
+                }
+            }
+            continue;
+        }
+        rest.push_str(line);
+        rest.push('\n');
+    }
+    let cleaned: Vec<&str> = rest
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(""))
+        .collect();
+    cleaned.join("\n").trim().is_empty()
+}
+
+/// Names of modules declared under a `#[cfg(...)]` attribute (on the
+/// declaration line or within three lines above it): those modules are
+/// compiled out unless the cfg holds in this build.
+fn cfg_declared_modules(text: &str, into: &mut std::collections::BTreeSet<String>) {
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let mut words = line.split_whitespace();
+        while let Some(w) = words.next() {
+            if w == "mod" {
+                if let Some(name) = words.next() {
+                    let name = name.trim_end_matches([';', '{', '(', '}']);
+                    let above = &lines[i.saturating_sub(3)..i];
+                    if line.contains("#[cfg(")
+                        || above.iter().any(|l| l.trim_start().starts_with("#[cfg("))
+                    {
+                        into.insert(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn under(rel: &str, scope: &str) -> bool {
     let scope = scope.trim_start_matches("./").trim_end_matches('/');
     scope.is_empty() || scope == "." || rel == scope || rel.starts_with(&format!("{scope}/"))
@@ -339,16 +402,14 @@ pub fn run(p: &Project) -> GateResult {
         );
         return f.into_result("coverage", "coverage run failed", json!({"command": cmd}));
     }
+    // Check before reading: reading a link to a pipe would block instead of
+    // reporting the bad report.
     let is_file = std::fs::symlink_metadata(&report).is_ok_and(|m| m.file_type().is_file());
-    let text = match std::fs::read_to_string(&report)
-        .map_err(|e| e.to_string())
-        .and_then(|t| {
-            if is_file {
-                Ok(t)
-            } else {
-                Err("not a regular file".into())
-            }
-        }) {
+    let text = match if is_file {
+        std::fs::read_to_string(&report).map_err(|e| e.to_string())
+    } else {
+        Err("not a regular file".into())
+    } {
         Ok(t) => t,
         Err(e) => {
             f.error(
@@ -464,9 +525,11 @@ pub fn evaluate(
     // measured runs at all (for example a C file the coverage script does
     // not compile), so counting only reported files would overstate the
     // figures. Fail unless each such file is excluded with a register
-    // entry. Rust files declared as modules, and crate roots, are exempt:
-    // a module whose items are compiled out in this build (say a
-    // cfg(kani) harness file) has no lines to measure here.
+    // entry. Rust files compiled out of this build are exempt: their
+    // module declaration carries a cfg, or every item in the file does
+    // (say a cfg(kani) harness file), so they have no lines to measure
+    // here. An ordinary declared module is not exempt: declared or not,
+    // its lines belong in the figures. Crate roots are exempt.
     {
         let ext = if cfg.backend.language == "c" {
             "c"
@@ -489,23 +552,33 @@ pub fn evaluate(
         }
         rels.sort();
         rels.dedup();
-        let declared: std::collections::BTreeSet<String> = if ext == "rs" {
-            let mut names = std::collections::BTreeSet::new();
+        let text_of = |rel: &str| -> String {
             for abs in &on_disk {
-                if let Ok(text) = std::fs::read_to_string(abs) {
-                    let mut words = text.split_whitespace();
-                    while let Some(w) = words.next() {
-                        if w == "mod" {
-                            if let Some(name) = words.next() {
-                                names.insert(
-                                    name.trim_end_matches([';', '{', '(', '}']).to_string(),
-                                );
-                            }
-                        }
+                let abs = abs.canonicalize().unwrap_or_else(|_| abs.clone());
+                if let Ok(inside) = abs.strip_prefix(&dir) {
+                    if rel_path(Path::new(""), inside) == rel {
+                        return std::fs::read_to_string(&abs).unwrap_or_default();
                     }
                 }
             }
+            String::new()
+        };
+        let cfg_declared: std::collections::BTreeSet<String> = if ext == "rs" {
+            let mut names = std::collections::BTreeSet::new();
+            for abs in &on_disk {
+                if let Ok(text) = std::fs::read_to_string(abs) {
+                    cfg_declared_modules(&text, &mut names);
+                }
+            }
             names
+        } else {
+            std::collections::BTreeSet::new()
+        };
+        let compiled_out_files: std::collections::BTreeSet<String> = if ext == "rs" {
+            rels.iter()
+                .filter(|rel| compiled_out(&text_of(rel)))
+                .cloned()
+                .collect()
         } else {
             std::collections::BTreeSet::new()
         };
@@ -528,7 +601,11 @@ pub fn evaluate(
                 } else {
                     base.trim_end_matches(".rs").to_string()
                 };
-                if base == "lib.rs" || base == "main.rs" || declared.contains(&module) {
+                if base == "lib.rs"
+                    || base == "main.rs"
+                    || cfg_declared.contains(&module)
+                    || compiled_out_files.contains(rel.as_str())
+                {
                     continue;
                 }
             }

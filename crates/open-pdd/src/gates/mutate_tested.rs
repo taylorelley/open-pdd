@@ -13,7 +13,7 @@
 
 use crate::config::MutateTested;
 use crate::gates::tools::{
-    clean_up, copy_tree, load_mutants, remove_copy, run_command, save, try_save,
+    clean_up, copy_tree, load_mutants, remove_copy, run_command, same_file, save, try_save,
 };
 use crate::project::{rel_path, Project};
 use crate::report::{Findings, GateResult};
@@ -414,7 +414,7 @@ fn planted(p: &Project, f: &mut Findings) -> Outcome {
         .sources
         .spec
         .iter()
-        .any(|s| s.trim_start_matches("./") == spec.file.trim_start_matches("./"))
+        .any(|s| same_file(l, s, &spec.file))
     {
         f.error(mfile, format!("mutants change {}, a spec file", spec.file));
     }
@@ -485,7 +485,9 @@ fn planted(p: &Project, f: &mut Findings) -> Outcome {
             // mutant. A run that fails with build diagnostics is
             // unviable: it shows nothing about the tests, so it is left
             // out of the share.
-            let crashed = r.code.is_none() || !build_error(&r.output);
+            // A signal death with build diagnostics is still a failed build:
+            // diagnostics win over the termination form.
+            let crashed = !build_error(&r.output);
             let status = if r.ok {
                 c.missed += 1;
                 missed.push(format!("{} [{}] {}", m.id, m.req, m.what));

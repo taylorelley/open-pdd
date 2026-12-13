@@ -1,6 +1,7 @@
 //! `open-pdd.toml`: the per-crate gate configuration. See docs/cli.md section 3.
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 pub const CONFIG_FILE: &str = "open-pdd.toml";
@@ -441,6 +442,10 @@ pub struct Loaded {
     pub cfg: Config,
     pub dir: PathBuf,
     pub path: PathBuf,
+    /// SHA-256 of the configuration bytes as loaded, so a gate result is
+    /// stamped with the configuration it actually ran under even if the
+    /// file changes while the gate runs.
+    pub config_sha256: String,
 }
 
 impl Loaded {
@@ -451,6 +456,10 @@ impl Loaded {
         }
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let config_sha256: String = Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let cfg: Config =
             toml::from_str(&text).map_err(|e| format!("invalid {}: {e}", path.display()))?;
         cfg.validate()
@@ -461,7 +470,12 @@ impl Loaded {
         } else {
             dir
         };
-        Ok(Self { cfg, dir, path })
+        Ok(Self {
+            cfg,
+            dir,
+            path,
+            config_sha256,
+        })
     }
 
     pub fn resolve(&self, rel: &str) -> PathBuf {
