@@ -183,6 +183,10 @@ def locked_paths(root: pathlib.Path) -> dict[str, str]:
     return out
 
 
+def lock_reason(source: str) -> str:
+    return "it is listed in pdd.lock" if source == "pdd.lock" else f"it was approved at review {source}"
+
+
 def rel_path(path: str, cwd: pathlib.Path, root: pathlib.Path) -> str | None:
     p = pathlib.Path(path)
     if not p.is_absolute():
@@ -268,7 +272,7 @@ def check_write(tool: str, args: dict, path: str, cwd: pathlib.Path, root: pathl
         return
     locks = locked_paths(root)
     if rel in locks:
-        deny(f"{rel} is locked: it was approved at review {locks[rel]} and agents may not change it.")
+        deny(f"{rel} is locked: {lock_reason(locks[rel])}, and agents may not change it.")
     pat = matches(rel, cfg["protected"])
     if pat:
         deny(f"{rel} is protected (pattern '{pat}' in pdd-agent.json): agents may not change it.")
@@ -317,7 +321,29 @@ def check_bash(command: str, cwd: pathlib.Path, root: pathlib.Path, cfg: dict) -
         tree_wide = bool(TREE_CMD.search(text)) or "-delete" in words
         # A quoted '>' is a redirection inside a nested command (bash -c "...").
         writes = tree_wide or bool(WRITE_CMD.search(text)) or any(">" in w for w in words)
-        check_targets(redirect_targets + (words if writes else []), dirs, root, cfg, locks, tree_wide)
+        check_targets(redirect_targets + (written_words(words) if writes else []), dirs, root, cfg, locks,
+                      tree_wide)
+
+
+# Commands that write only their destination (the last argument, or the
+# directory given with -t): copying *from* a locked file is a read.
+COPY_CMDS = {"cp", "rsync", "install", "ln"}
+WRAPPERS = {"sudo", "doas", "env", "command", "nohup", "time", "nice", "exec"}
+
+
+def written_words(words: list[str]) -> list[str]:
+    """The words of a write segment that may name a file it writes."""
+    i = 0
+    while i < len(words) and (words[i] in WRAPPERS or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[i])):
+        i += 1
+    rest = words[i:]
+    if not rest or os.path.basename(rest[0]) not in COPY_CMDS:
+        return words
+    # A nested command, a target-directory option or anything unusual: stay strict.
+    if any(w.startswith(("-t", "--target-directory")) or ">" in w or " " in w for w in rest[1:]):
+        return words
+    positional = [w for w in rest[1:] if not w.startswith("-")]
+    return positional[-1:] if len(positional) >= 2 else words
 
 
 SEGMENT_OPS = {"|", "||", "&&", ";", "&", "|&", ";;", "(", ")", ";&", ";;&"}
@@ -412,7 +438,7 @@ def check_target(piece: str, cwd: pathlib.Path, root: pathlib.Path, cfg: dict, l
     if rel is None:
         return
     if rel in locks:
-        deny(f"this command may write {rel}, which is locked (approved at {locks[rel]}).")
+        deny(f"this command may write {rel}, which is locked ({lock_reason(locks[rel])}).")
     pat = matches(rel, cfg["protected"])
     if pat:
         deny(f"this command may write {rel}, which is protected (pattern '{pat}').")
@@ -456,7 +482,7 @@ def main() -> int:
         else:
             tool, args, cwd = event.get("tool", ""), event.get("args", {}) or {}, event.get("cwd") or os.getcwd()
         tool = tool.lower()
-        cwdp = pathlib.Path(cwd)
+        cwdp = pathlib.Path(cwd).resolve()  # a relative cwd would put every path "outside the project"
         root = pathlib.Path(event["root"]).resolve() if event.get("root") and "--claude" not in sys.argv \
             else find_root(cwdp)
         cfg = load_config(root)

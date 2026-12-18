@@ -1,6 +1,14 @@
 # Research: an open source proof-driven development kit in Lean 4
 
-Status: draft, 8 December 2026 (NZDT). Updated with Taylor's decisions (section 6.1). **Superseded in part:** the verifier is now Verus, with Aeneas + Lean as an optional back end; see [verifier-choice.md](verifier-choice.md). Every figure below is the source's own claim and has not been reproduced by us. Items marked **[verify]** need checking before we rely on them.
+> **Historical record.** This is the background research that started open-pdd, kept as written on 8 December 2026 because other documents cite its sections. Its recommended direction is **not** what was built:
+>
+> - **Verifier:** it recommends Lean 4 via Aeneas. open-pdd uses Verus as the primary back end, with Kani, Frama-C/WP and CBMC as alternatives and Aeneas + Lean as a possible later back end ([verifier-choice.md](verifier-choice.md)).
+> - **Target:** it aims at Rust web apps. The first target became DO-278A ground software, with standards as opt-in profiles ([profiles.md](profiles.md)).
+> - **Current design:** see [architecture.md](architecture.md) and [workflow.md](workflow.md).
+>
+> The survey of PDD Kit, Lean tooling and agent proof benchmarks (sections 2 to 4) is still useful background.
+
+Status: draft, 8 December 2026 (NZDT). Updated with Taylor's decisions (section 6.1). Every figure below is the source's own claim and has not been reproduced by us. Items marked **[verify]** need checking before we rely on them.
 
 ## 1. Summary
 

@@ -213,7 +213,10 @@ class GuardTests(Base):
                     "sed -n 1,5p examples/demo/intent.md 2>&1",
                     "cd examples/demo && cat src/spec.rs >/dev/null",
                     "python3 - <<'EOF'\n# the crate's pdd-agent.json; rm examples/demo/src/spec.rs\nprint(1)\nEOF",
-                    "cat > /tmp/notes.txt <<EOF\ncp x examples/demo/src/spec.rs\nEOF"):
+                    "cat > /tmp/notes.txt <<EOF\ncp x examples/demo/src/spec.rs\nEOF",
+                    "cp -r examples/demo /tmp/demo-copy",
+                    "cp examples/demo/src/spec.rs examples/demo/approvals.json /tmp/",
+                    "rsync -a examples/demo/ /tmp/demo-copy/"):
             r = self.guard("bash", {"command": cmd})
             self.assertEqual(r.returncode, 0, f"{cmd}: {r.stderr}")
 
@@ -229,8 +232,21 @@ class GuardTests(Base):
                     "echo x 2>examples/demo/src/spec.rs",
                     "cat /tmp/x > pdd-agent.json",
                     "bash <<'EOF'\nrm examples/demo/src/spec.rs\nEOF",
-                    "cat > examples/demo/src/spec.rs <<'EOF'\nfn x() {}\nEOF"):
+                    "cat > examples/demo/src/spec.rs <<'EOF'\nfn x() {}\nEOF",
+                    "cp -t examples/demo/src /tmp/spec.rs",
+                    "sudo cp /tmp/spec.rs examples/demo/src/spec.rs",
+                    "mv examples/demo/src/spec.rs /tmp/",
+                    "cp /tmp/x examples/demo"):
             self.assertEqual(self.guard("bash", {"command": cmd}).returncode, 2, cmd)
+
+    def test_relative_cwd_still_guards(self):
+        self.approve("R2")
+        for event in ({"tool": "edit", "args": {"filePath": "examples/demo/src/spec.rs", "oldString": "100",
+                                                "newString": "101"}, "cwd": "."},
+                      {"tool": "bash", "args": {"command": "printf x > examples/demo/src/spec.rs"}, "cwd": "."}):
+            r = run([sys.executable, str(GUARD)], self.root, json.dumps(event))
+            self.assertEqual(r.returncode, 2, event)
+            self.assertIn("approved at review R2", r.stderr)
 
     def test_bash_workdir_is_where_relative_paths_resolve(self):
         self.approve("R2")
