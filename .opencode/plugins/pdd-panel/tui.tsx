@@ -258,7 +258,7 @@ async function crateMenu(host: Host, path: string) {
 /** A person's approval, sign-off or decision: details, full preview, then the typed code. */
 async function approve(host: Host, c: any, action: any) {
   const author = await host.prompt(`${action.label}: author`,
-    "Name <email> of the person who directed the agent (the author). The approver must be someone else.", "Name <email>")
+    "Name <email> of the person who directed the agent (the author). Under a standards profile the approver must be someone else.", "Name <email>")
   if (author === undefined) return
   const approver = await host.prompt(`${action.label}: approver`, "Blank: your git user.name and user.email.", "")
   if (approver === undefined) return

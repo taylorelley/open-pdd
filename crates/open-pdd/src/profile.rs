@@ -114,8 +114,9 @@ pub struct Level {
     #[serde(default)]
     pub labels: Vec<String>,
     /// Reviews (R1, R2, R3) the standard expects to be independent at this
-    /// level. Informative: pdd_approve.py already refuses an approver who is
-    /// the author, at every level.
+    /// level. Printed in the receipt. pdd_approve.py refuses an approver who
+    /// is the author under any profile that lists independent reviews; under
+    /// generic it records the approval as self-approved.
     #[serde(default)]
     pub independent_reviews: Vec<String>,
 }

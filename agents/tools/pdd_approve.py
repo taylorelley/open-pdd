@@ -54,9 +54,17 @@ pdd-agent.json sets "require_signed_approvals": true; then `verify` fails on
 any unsigned approval, sign-off or decision. Use a key an agent cannot use
 on its own, such as a FIDO2 security key (ed25519-sk), which needs a touch.
 
+Independence: where the crate's profile is a standards profile (do-278a,
+ed-109a, ed-153, do-178c: INDEPENDENT_PROFILES below), or pdd-agent.json sets
+"require_independent_approvals": true, the approver must be someone other
+than the author. Otherwise (the generic profile) a person may approve their
+own work; the record is then marked "self_approved" and `verify` and `status`
+report it.
+
 `verify` fails (exit 1) if any recorded file is missing or differs from its
 approved hash, if an approval record names the same person as author and
-approver, if the crate has moved past a review with no record of it, if a
+approver where independence is required (or without marking it
+self_approved where it is not), if the crate has moved past a review with no record of it, if a
 file's latest approval was recorded at the wrong review (intent.md at R1,
 src/spec.rs and open-pdd.toml at R2, trusted.md at R3), or if a signature is
 missing where required or does not verify.
@@ -312,6 +320,38 @@ def signatures_required(crate: pathlib.Path, proposed_config: str | None = None)
     return None
 
 
+# Profiles whose reviews must be independent (the approver is not the author).
+# Every regulated profile lists independent reviews at each level
+# (crates/open-pdd/profiles/*.toml, independent_reviews); a test keeps this
+# list and the profile files in step. Under the generic profile a person may
+# approve their own work: the record is marked self_approved and `verify` and
+# `status` say so.
+INDEPENDENT_PROFILES = SIGNED_PROFILES
+
+
+def independence_required(crate: pathlib.Path, proposed_config: str | None = None) -> str | None:
+    """Why approvals for this crate must come from someone other than the
+    author, or None. With proposed_config, a pending configuration counts too."""
+    cfg = crate / "open-pdd.toml"
+    current = profile_of(cfg.read_text()) if cfg.exists() else None
+    if current in INDEPENDENT_PROFILES:
+        return f'the crate\'s profile is "{current}"'
+    proposed = profile_of(proposed_config) if proposed_config is not None else None
+    if proposed in INDEPENDENT_PROFILES:
+        return f'the proposed open-pdd.toml sets profile "{proposed}"'
+    agent_cfg = project_root(crate) / "pdd-agent.json"
+    if agent_cfg.exists():
+        try:
+            conf = json.loads(agent_cfg.read_text())
+        except ValueError as exc:
+            raise ConfigError(f"pdd-agent.json is not valid JSON ({exc})")
+        if not isinstance(conf, dict):
+            raise ConfigError("pdd-agent.json must hold a JSON object")
+        if conf.get("require_independent_approvals") is True:
+            return "pdd-agent.json sets require_independent_approvals"
+    return None
+
+
 def payload(rec: dict) -> bytes:
     """The signed bytes: the whole record except its signature, in one canonical form."""
     body = {k: v for k, v in rec.items() if k != "signature"}
@@ -414,17 +454,30 @@ INDEPENDENCE = ("the approver and the author (the person who directed the agent)
                 "the approver must be someone else.")
 
 
-def people_problem(approver: tuple[str, str | None], author: tuple[str, str | None]) -> str | None:
-    """Why these two cannot be approver and author of a real approval, or None."""
+def independence_text(why: str) -> str:
+    return f"{INDEPENDENCE[:-1]} because {why}."
+
+
+def people_problem(approver: tuple[str, str | None], author: tuple[str, str | None],
+                   independent: str | None = "independence is required") -> str | None:
+    """Why these two cannot be approver and author of a real approval, or None.
+    `independent` is why the approver must differ from the author (see
+    independence_required), or None when self-approval is allowed."""
     if not approver[1]:
         return ("no approver email: set git config user.email, or give the approver as \"Name <email>\". "
                 "People are identified by email, not by name alone.")
     if not author[1]:
         return ("give the author (the person who directed the agent) with their email, as \"Name <email>\". "
                 "People are identified by email, not by name alone.")
-    if same_person(approver, author):
-        return INDEPENDENCE
+    if independent and same_person(approver, author):
+        return independence_text(independent)
     return None
+
+
+def self_approval(approver: tuple[str, str | None], author: tuple[str, str | None]) -> dict:
+    """The marker for a record whose approver is its author (allowed only
+    where independence is not required)."""
+    return {"self_approved": True} if same_person(approver, author) else {}
 
 
 def person_fields(role: str, who: tuple[str, str | None]) -> dict:
@@ -465,7 +518,12 @@ def cmd_approve(args) -> int:
     approver, author = parse_person(args.approver), parse_person(args.author)
     if not args.simulated:
         approver = (approver[0], approver[1] or git_config(crate, "user.email").lower() or None)
-        problem = people_problem(approver, author)
+        try:
+            indep = independence_required(crate)
+        except ConfigError as exc:
+            print(f"Refusing: {exc}", file=sys.stderr)
+            return 2
+        problem = people_problem(approver, author, indep)
         if problem:
             print(f"Refusing: {problem}", file=sys.stderr)
             return 2
@@ -482,7 +540,8 @@ def cmd_approve(args) -> int:
     if problem:
         print(f"Refusing: {problem}", file=sys.stderr)
         return 2
-    record = new_record(args.review, approver, author, hashes, via="shell")
+    record = new_record(args.review, approver, author, hashes, via="shell",
+                        **(self_approval(approver, author) if not args.simulated else {}))
     if args.simulated:
         record["simulated"] = True
         record["note"] = "Stand-in approval for a demo or workflow test. Not a review and not evidence."
@@ -797,7 +856,7 @@ def tui_review(crate: pathlib.Path, review: str, opts: dict, who: dict):
     if not files:
         raise Refuse(f"none of the {review} files ({', '.join(DEFAULT_FILES[review])}) exist yet.")
     author = parse_person(opts.get("author", ""))
-    problem = people_problem(who["person"], author)
+    problem = people_problem(who["person"], author, independence_required(crate))
     if problem:
         raise Refuse(problem)
     if review == "R1":
@@ -844,7 +903,8 @@ def tui_review(crate: pathlib.Path, review: str, opts: dict, who: dict):
     def apply(code: str) -> list[str]:
         unchanged()
         rec = new_record(review, who["person"], author, hashes, via=who["via"], code=code,
-                         note=opts.get("note"), repeat=True if not changed else None)
+                         note=opts.get("note"), repeat=True if not changed else None,
+                         **self_approval(who["person"], author))
         sign_or_refuse(crate, rec, who)
         with ledger(crate, check=unchanged) as d:
             d["approvals"].append(rec)
@@ -880,7 +940,7 @@ def tui_signoff(crate: pathlib.Path, entry: str, opts: dict, who: dict):
         if lock_drift(crate, set()) and "trusted.md" in lock_drift(crate, set()):
             raise Refuse("trusted.md does not match pdd.lock; settle that first (change request).")
         author = parse_person(opts["author"]) if opts.get("author") else latest_author(data, "R3")
-        problem = people_problem(who["person"], author)
+        problem = people_problem(who["person"], author, independence_required(crate))
         if problem:
             raise Refuse(problem + " (signing a locked register also records a new R3 approval; give the "
                          "register's author with author=\"Name <email>\" if it is not recorded)")
@@ -923,7 +983,7 @@ def tui_signoff(crate: pathlib.Path, entry: str, opts: dict, who: dict):
         if locked:
             r3 = new_record("R3", who["person"], author,
                             {"trusted.md": hashlib.sha256(new_text.encode()).hexdigest()},
-                            via=who["via"], code=code, signoff=entry)
+                            via=who["via"], code=code, signoff=entry, **self_approval(who["person"], author))
             sign_or_refuse(crate, r3, who)
         with ledger(crate, {"trusted.md": new_text}, unchanged) as d:
             d.setdefault("signoffs", []).append(rec)
@@ -956,12 +1016,15 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
         raise Refuse(f"the proposal records its author as {show(recorded)}; the author cannot be replaced here. "
                      "If it is wrong, the agent proposes again with the right author.")
     author = recorded if (recorded[0] or recorded[1]) else (given or ("", None))
+    proposed_cfg = ((prop or {}).get("files", {}).get("open-pdd.toml") or {}).get("content") \
+        if isinstance((prop or {}).get("files"), dict) else None
+    indep = independence_required(crate, proposed_cfg if isinstance(proposed_cfg, str) else None)
     if decision == "accept" and prop:
-        problem = people_problem(who["person"], author)
+        problem = people_problem(who["person"], author, indep)
         if problem:
             raise Refuse(problem)
-    elif (author[0] or author[1]) and same_person(who["person"], author):
-        raise Refuse(INDEPENDENCE)
+    elif indep and (author[0] or author[1]) and same_person(who["person"], author):
+        raise Refuse(independence_text(indep))
     title = next((l for l in text.splitlines() if l.startswith("# ")), f"# {cr}")[2:]
     out = [f"Change request {cr}: {title}", f"Status: {status}    Decision: {decision.upper()}",
            f"Decided by: {who['approver']}" + (f"    Author: {show(author)}" if author[0] or author[1] else ""), ""]
@@ -1068,6 +1131,7 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
                "date": today, "via": who["via"], "code": code}
         if author[0] or author[1]:
             rec.update(person_fields("author", author))
+            rec.update(self_approval(who["person"], author))
         if raw:
             rec["proposal_sha256"] = hashlib.sha256(raw).hexdigest()
         if opts.get("note"):
@@ -1093,7 +1157,7 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
             for review, fs in sorted(by_review.items()):
                 hashes = {f: hashlib.sha256(writes[f].encode()).hexdigest() for f in fs}
                 a = new_record(review, who["person"], author, hashes, via=who["via"], code=code,
-                               change_request=cr, note=opts.get("note"))
+                               change_request=cr, note=opts.get("note"), **self_approval(who["person"], author))
                 sign_or_refuse(crate, a, who)
                 approvals.append(a)
         notes = (f"{who['via']}, code {code}" + (f"; {opts['note']}" if opts.get("note") else "")).replace("|", "/")
@@ -1324,11 +1388,25 @@ def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str]
     if sims and not allow_simulated:
         errors.append(f"simulated approvals ({', '.join(sims)}) are not evidence; a person must review and "
                       "approve (or pass --allow-simulated for a demo)")
+    indep = independence_required(crate)
+    selfs = []
     for label, rec in evidence_records(data):
         appr, auth = record_people(rec)
-        if (auth[0] or auth[1]) and same_person(appr, auth):
+        if not ((auth[0] or auth[1]) and same_person(appr, auth)):
+            continue
+        if indep:
             errors.append(f"{label}: approver and author look like the same person "
-                          f"({appr[0] or appr[1]} / {auth[0] or auth[1]})")
+                          f"({appr[0] or appr[1]} / {auth[0] or auth[1]}), but independent approvals are "
+                          f"required ({indep})")
+        elif not rec.get("self_approved"):
+            errors.append(f"{label}: approver and author look like the same person "
+                          f"({appr[0] or appr[1]} / {auth[0] or auth[1]}), but the record is not marked "
+                          "self_approved")
+        else:
+            selfs.append(label)
+    if selfs:
+        lines.append(f"SELF-APPROVED (approver is the author; allowed because no profile requires "
+                     f"independence): {'; '.join(selfs)}")
     need = signatures_required(crate)
     allowed = project_root(crate) / ALLOWED_SIGNERS
     for label, rec in evidence_records(data):
@@ -1422,6 +1500,9 @@ def cmd_verify(args) -> int:
         return 1
     n = len(locked_files(load(pathlib.Path(args.crate))))
     print(f"Approvals check passed: {n} locked files unchanged since approval.")
+    for line in lines:
+        if line.startswith("SELF-APPROVED"):
+            print(f"  note: {line}")
     return 0
 
 

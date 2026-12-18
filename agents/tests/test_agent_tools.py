@@ -127,6 +127,10 @@ class Base(unittest.TestCase):
         assert m, result.stdout
         return m.group(1)
 
+    def require_independence(self):
+        """Approver and author must differ, as under a standards profile."""
+        (self.root / "pdd-agent.json").write_text(json.dumps({"require_independent_approvals": True}))
+
     def approve(self, review, approver=REVIEWER, author=AUTHOR):
         return run([sys.executable, str(APPROVE), "approve", "examples/demo", "--review", review,
                     "--approver", approver, "--author", author], self.root)
@@ -199,6 +203,34 @@ class GuardTests(Base):
         for cmd in ("rm -rf examples/other", "cargo test -p demo 2>&1 | tee /tmp/out.txt",
                     "echo x >examples/demo/src/verified.rs"):
             self.assertEqual(self.guard("bash", {"command": cmd}).returncode, 0, cmd)
+
+    def test_reads_of_locked_files_allowed_beside_redirections(self):
+        self.approve("R2")
+        for cmd in ("cat examples/demo/src/spec.rs 2>/dev/null | head",
+                    "git log --oneline -- examples/demo/src/spec.rs 2>&1 | head",
+                    "grep -rn spec . | head; git checkout -q -b topic",
+                    "cat pdd-agent.json examples/demo/approvals.json > /tmp/out.txt",
+                    "sed -n 1,5p examples/demo/intent.md 2>&1",
+                    "cd examples/demo && cat src/spec.rs >/dev/null",
+                    "python3 - <<'EOF'\n# the crate's pdd-agent.json; rm examples/demo/src/spec.rs\nprint(1)\nEOF",
+                    "cat > /tmp/notes.txt <<EOF\ncp x examples/demo/src/spec.rs\nEOF"):
+            r = self.guard("bash", {"command": cmd})
+            self.assertEqual(r.returncode, 0, f"{cmd}: {r.stderr}")
+
+    def test_writes_found_in_any_segment(self):
+        self.approve("R2")
+        for cmd in ("ls; cp /tmp/x examples/demo/src/spec.rs",
+                    "cat /tmp/x | tee examples/demo/src/spec.rs",
+                    "cd examples/demo && sed -i s/a/b/ src/spec.rs",
+                    "cd examples/demo\nprintf x > src/spec.rs",
+                    "bash -c \"echo x > examples/demo/src/spec.rs\"",
+                    "sh -c 'sed -i s/a/b/ examples/demo/src/spec.rs'",
+                    "find examples/demo -name '*.rs' -delete",
+                    "echo x 2>examples/demo/src/spec.rs",
+                    "cat /tmp/x > pdd-agent.json",
+                    "bash <<'EOF'\nrm examples/demo/src/spec.rs\nEOF",
+                    "cat > examples/demo/src/spec.rs <<'EOF'\nfn x() {}\nEOF"):
+            self.assertEqual(self.guard("bash", {"command": cmd}).returncode, 2, cmd)
 
     def test_bash_workdir_is_where_relative_paths_resolve(self):
         self.approve("R2")
@@ -273,6 +305,7 @@ class ApproveTests(Base):
         self.assertEqual(r.returncode, 2)
 
     def test_refuses_self_approval(self):
+        self.require_independence()
         self.assertEqual(self.approve("R1", approver="Sam <sam@example.org>", author="sam <sam@example.org>").returncode, 2)
 
     def test_verify_fails_when_a_required_review_is_missing(self):
@@ -645,6 +678,7 @@ class IdentityAndR1Tests(Base):
     """Review fixes: independence by identity, open questions block R1, stub register."""
 
     def test_name_variants_of_one_person_are_refused(self):
+        self.require_independence()
         for approver, author in (("Taylor <t@example.org>", "Taylor Elley <te@example.net>"),
                                  ("Taylor Elley <a@example.org>", "taylor <b@example.org>"),
                                  ("Dana Smith <same@example.org>", "D. Jones <SAME@example.org>"),
@@ -763,6 +797,7 @@ class TuiTests(Base):
         self.assertEqual(v.returncode, 0, v.stdout)
 
     def test_tui_refuses_self_approval_and_missing_author(self):
+        self.require_independence()
         r = self.tui("R1", "author=Rae <rae@example.org>")
         self.assertIn("same person", r.stdout)
         r = self.tui("R1")
@@ -950,6 +985,7 @@ class TuiTests(Base):
 
     def test_accept_refused_when_decider_wrote_the_proposal(self):
         self.approve("R1")
+        self.require_independence()
         draft = self.write_cr()
         self.propose(f"intent.md={draft}", author="Rae <rae@example.org>")
         self.assertIn("same person", self.tui("CR-001", "accept").stdout)
@@ -1169,6 +1205,7 @@ class LedgerTests(unittest.TestCase):
         os.close(fd)
 
 
+@unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen is not installed (needed to sign approvals)")
 class SignatureTests(Base):
     def setUp(self):
         super().setUp()
@@ -1375,6 +1412,76 @@ class ProfileDataTests(unittest.TestCase):
                 want.add(meta["id"])
         self.assertTrue(want)
         self.assertEqual(set(pdd_approve.SIGNED_PROFILES), want)
+
+    def test_independent_profiles_match_the_profile_files(self):
+        import tomllib
+        tools = str(AGENTS / "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import pdd_approve
+        profiles = AGENTS.parent / "crates" / "open-pdd" / "profiles"
+        want = set()
+        for f in profiles.glob("*.toml"):
+            data = tomllib.loads(f.read_text())
+            if any(level.get("independent_reviews") for level in data.get("level", [])):
+                want.add(data["profile"]["id"])
+        self.assertTrue(want)
+        self.assertEqual(set(pdd_approve.INDEPENDENT_PROFILES), want)
+
+
+class SelfApprovalTests(Base):
+    """Independence is a profile setting: the generic profile lets a person
+    approve their own work, and the record says so."""
+
+    SAME = "Sam Solo <sam@example.org>"
+
+    def verify(self):
+        return run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+
+    def test_generic_profile_records_self_approval(self):
+        r = self.approve("R1", approver=self.SAME, author=self.SAME)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rec = json.loads((self.crate / "approvals.json").read_text())["approvals"][0]
+        self.assertTrue(rec["self_approved"])
+        v = self.verify()
+        self.assertEqual(v.returncode, 0, v.stdout)
+        self.assertIn("SELF-APPROVED", v.stdout)
+
+    def test_independent_approval_is_not_marked(self):
+        self.assertEqual(self.approve("R1").returncode, 0)
+        rec = json.loads((self.crate / "approvals.json").read_text())["approvals"][0]
+        self.assertNotIn("self_approved", rec)
+        self.assertNotIn("SELF-APPROVED", self.verify().stdout)
+
+    def test_tui_records_self_approval_under_generic(self):
+        code = self.code(self.tui("R1", "author=Rae <rae@example.org>"))
+        r = self.tui("R1", "author=Rae <rae@example.org>", f"code={code}")
+        self.assertNotIn("NOTHING RECORDED", r.stdout)
+        rec = json.loads((self.crate / "approvals.json").read_text())["approvals"][0]
+        self.assertTrue(rec["self_approved"])
+
+    def test_unmarked_same_person_record_fails_verify(self):
+        self.approve("R1", approver=self.SAME, author=self.SAME)
+        data = json.loads((self.crate / "approvals.json").read_text())
+        data["approvals"][0].pop("self_approved")
+        (self.crate / "approvals.json").write_text(json.dumps(data))
+        v = self.verify()
+        self.assertEqual(v.returncode, 1)
+        self.assertIn("not marked self_approved", v.stdout)
+
+    def test_standards_profile_refuses_self_approval(self):
+        (self.crate / "open-pdd.toml").write_text(
+            CONFIG.replace('package = "demo"', 'package = "demo"\nprofile = "do-278a"'))
+        r = self.approve("R1", approver=self.SAME, author=self.SAME)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("do-278a", r.stderr)
+
+    def test_self_approval_fails_verify_once_independence_is_required(self):
+        self.approve("R1", approver=self.SAME, author=self.SAME)
+        self.require_independence()
+        v = self.verify()
+        self.assertEqual(v.returncode, 1)
+        self.assertIn("independent approvals are required", v.stdout)
 
 
 if __name__ == "__main__":

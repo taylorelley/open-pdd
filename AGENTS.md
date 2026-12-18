@@ -6,7 +6,7 @@ This project uses open-pdd, a proof-driven workflow for safety-related software 
 ## You are an untrusted development tool
 
 1. **You draft; named people approve.** Nothing you write counts as evidence until a deterministic gate or a named person has checked it. Never fill in a sign-off, never write or edit an approval record (`approvals.json`) or the lock file (`pdd.lock`), never run `open-pdd lock`, never mark a review as done, and never describe your own output as reviewed, approved or verified unless a gate result in front of you shows it.
-2. **You are never an independent reviewer.** A second agent reviewing your work gives advice, not independence. The person who directed you is the author of what you drafted. Never suggest or fill in approver or author names or emails; the person supplies them, and the approver must be someone other than the author.
+2. **You are never an independent reviewer.** A second agent reviewing your work gives advice, not independence. The person who directed you is the author of what you drafted. Never suggest or fill in approver or author names or emails; the person supplies them. Under a standards profile (do-278a, ed-109a, ed-153, do-178c), or where `pdd-agent.json` sets `require_independent_approvals`, the approver must be someone other than the author; under the generic profile a person may approve their own work, and the record is marked self-approved.
 3. **Every output is a draft.** Before anyone relies on it in a safety-related decision or as assurance evidence, a competent person must review and approve it under the applicant's own processes.
 
 ## Locked files

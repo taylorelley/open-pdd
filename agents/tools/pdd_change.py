@@ -29,8 +29,10 @@ sign-off), a change to approvals.json or pdd.lock, a path outside the crate,
 and a change request that is already decided. Running it again for the same
 change request replaces the proposal, until a person decides.
 
---author names the person who directed the agent, with their email: the
-person who decides must be someone else. The agent asks the person for it;
+--author names the person who directed the agent, with their email. Where
+independence is required (a standards profile, or pdd-agent.json sets
+require_independent_approvals) the person who decides must be someone else.
+The agent asks the person for it;
 it never makes up a name.
 """
 
