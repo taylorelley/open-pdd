@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Private security or soundness report
+    url: https://github.com/taylorelley/open-pdd/security/advisories/new
+    about: For a problem that could let unreviewed or unproved work pass as approved. See SECURITY.md.

@@ -1,0 +1,22 @@
+name: Bug
+description: Something does not work as documented (CLI, agent commands, panel, installer, docs).
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Steps, commands and output. Use synthetic data only.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "OS, open-pdd commit, agent (Claude Code / OpenCode) and version, prover"

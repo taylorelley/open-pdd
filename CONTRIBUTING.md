@@ -1,0 +1,55 @@
+# Contributing to open-pdd
+
+Thanks for your interest. open-pdd is early and in draft, so issues that point out an unclear step, a wrong claim or a gate that accepts something it should not are as valuable as code.
+
+## Ways to help
+
+- **Report a soundness problem**, meaning a gate that passes when it should fail: an escape hatch it misses, a locked file it lets change, a receipt that overclaims. Use the *Soundness problem* issue form. If the problem could let someone pass off unreviewed work as approved in a real project, report it privately instead (see [SECURITY.md](SECURITY.md)).
+- **Try the workflow** on a small example of your own and tell us where it got in the way.
+- **Check our reading of the standards.** Statements about DO-278A, DO-178C, DO-330, DO-333, ED-109A and ED-153 are marked **[verify]** where they matter. If you have the standard, corrections with a clause reference are very welcome.
+- **Code:** new backends, gates, profiles, agent adapters, or fixes.
+
+## Development setup
+
+You need Rust (stable) and Python 3.11 or later. The provers are optional for most work.
+
+```sh
+cargo build -p open-pdd
+cargo test -p open-pdd                              # the CLI's own tests
+python3 -m unittest discover -s agents/tests        # guard, approvals, spec helper, panel
+python3 scripts/pdd_agents.py check .               # generated adapters are current
+cargo run -q -p open-pdd -- --config examples/flight-plan-validator check   # static gates
+```
+
+To run the provers locally:
+
+- **Verus:** `bash scripts/setup-verus.sh`, then put `.verus/verus-x86-linux` on `PATH`.
+- **Kani and the C tools:** use the versions pinned in `toolchain/`.
+
+CI (`.github/workflows/verify.yml`) runs all of the above, then every prover, on each push and pull request.
+
+## Ground rules
+
+- **Synthetic data only.** No operational data, recordings, credentials, customer data or personal information in specs, tests or examples.
+- **Edit the sources, not the generated files.** The agent commands are written once in `agents/workflow/` and rendered into `.claude/`, `.opencode/` and the managed block of `AGENTS.md`. After changing a source, run `python3 scripts/pdd_agents.py install .` and commit the result. CI fails if they differ.
+- **Locked files in the examples follow the workflow.** Files listed in an example's `approvals.json` or `pdd.lock` change only through a change request (`change-requests/CR-nnn.md`) that a person accepts with `/pdd-approve`. A pull request that changes a locked file fails the `spec-lock --baseline` step until a maintainer has reviewed it and added the `pdd-change-approved` label. Example approvals that are only demonstrations are recorded as **simulated** and never count as evidence.
+- **Do not weaken a spec to get a green build.** If a proof will not go through, open a change request that explains why.
+- **Keep claims honest.** Say what was checked and what was not. Mark uncertain statements about the standards with **[verify]**.
+
+## Using a coding agent
+
+Agent-assisted contributions are welcome. Your agent works under the rules in [AGENTS.md](AGENTS.md), with the guard hook installed by `scripts/pdd_agents.py`. You are the author of what your agent drafts. Review it yourself before you open a pull request, and say in the description that an agent helped.
+
+## Pull requests
+
+- Keep each pull request to one change, and include tests for behaviour changes.
+- Make sure the commands under *Development setup* pass.
+- Add a line to the *Unreleased* section of [CHANGELOG.md](CHANGELOG.md) for anything a user would notice.
+
+## Licence
+
+open-pdd is licensed under Apache-2.0. By contributing, you agree that your contribution is licensed under the same terms (section 5 of the licence).
+
+## Conduct
+
+This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).

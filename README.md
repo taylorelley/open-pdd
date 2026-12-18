@@ -1,6 +1,52 @@
 # open-pdd
 
+[![verify](https://github.com/taylorelley/open-pdd/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/taylorelley/open-pdd/actions/workflows/verify.yml)
+
 An open source toolkit for proof-driven development. Coding agents write the code; the important logic is formally verified against a locked, human-reviewed specification; deterministic gates and named people, never the agent, decide what counts as evidence.
+
+## Why
+
+Coding agents write code faster than anyone can review it, and their tests tend to check what was built rather than what was asked for. open-pdd moves review to where people add the most: you agree on **what** the code must do, as plain-English requirements and a short formal spec. A prover then checks that the agent's code meets that spec for every input, not just the ones a test tried. The spec is locked once you approve it. If the agent cannot make a proof go through, it has to ask you, because it is not allowed to quietly weaken the spec. Hooks and CI gates make that rule hard to break, and the receipt shows anything that got through.
+
+It is useful at two levels:
+
+- **For anyone building with agents:** a lightweight loop of intent, locked spec, proof and receipt for the logic that really matters. You can approve your own work under the default `generic` profile; the record says it was self-approved.
+- **For safety-related and regulated work:** the same gates with a standards profile (`do-278a`, `ed-109a`, `ed-153`, `do-178c`). That adds independent and signed reviews, coverage floors and a per-objective matrix in the receipt.
+
+## Try it in five minutes (no prover needed)
+
+The static gates need only Rust:
+
+```sh
+git clone https://github.com/taylorelley/open-pdd && cd open-pdd
+cargo run -q -p open-pdd -- --config examples/flight-plan-validator check
+#   PASS  spec-lock     6 of 6 locked files match pdd.lock
+#   PASS  trace         7 requirements: 6 proved, 1 tested, 0 assumed
+#   ...
+#   Result: PASS (5 gates)
+```
+
+Now play the agent that "fixes" a proof by editing the approved spec:
+
+```sh
+echo "// an unreviewed change" >> examples/flight-plan-validator/src/spec.rs
+cargo run -q -p open-pdd -- --config examples/flight-plan-validator check
+#   FAIL  spec-lock     5 of 6 locked files match pdd.lock
+#         error: src/spec.rs: changed since it was locked: this needs a change request and re-review, not a code change
+git restore examples/flight-plan-validator/src/spec.rs
+```
+
+An agent working under the guard hook is stopped before it can make that edit at all:
+
+```sh
+printf '{"tool":"edit","args":{"filePath":"examples/flight-plan-validator/src/spec.rs","oldString":"a","newString":"b"},"cwd":"%s"}' "$PWD" \
+  | python3 agents/hooks/pdd_guard.py
+# open-pdd guard: examples/flight-plan-validator/src/spec.rs is locked: it is listed in pdd.lock, and agents may not change it.
+```
+
+To run the real loop with an agent, install the commands into your project (`python3 scripts/pdd_agents.py install /path/to/project`), then start with `/pdd-intent` (see [Agent commands](#agent-commands-claude-code-opencode)). Proofs need Verus: `bash scripts/setup-verus.sh`.
+
+## What's in it
 
 - **Languages and provers.** Rust with [Verus](https://github.com/verus-lang/verus) (the primary back end) or [Kani](https://github.com/model-checking/kani), and C with [Frama-C/WP](https://frama-c.com/) or [CBMC](https://www.cprover.org/cbmc/). Aeneas + Lean is a possible later back end for small high-assurance cores ([docs/verifier-choice.md](docs/verifier-choice.md)).
 - **Standards profiles.** Each project chooses its profile once, at start (`open-pdd init --profile`): `generic` by default, or `do-278a`, `ed-109a`, `ed-153` or `do-178c`. Profiles are data files (levels, coverage criteria, objectives); the gates are the same under every profile, and a profile can only make the rules stricter. The receipt prints a per-objective matrix. See [docs/profiles.md](docs/profiles.md).
@@ -90,6 +136,10 @@ On a pull request, any change to a locked file fails the change-control step. Wh
 | [docs/agents.md](docs/agents.md) | The agent commands, guard hook and review records |
 | [docs/verifier-choice.md](docs/verifier-choice.md) | Why Verus is the primary back end |
 | [docs/verus-findings.md](docs/verus-findings.md) | What the walking skeleton taught us about Verus |
-| [docs/research.md](docs/research.md) | Background research on PDD Kit and proving agent-written code (partly superseded) |
+| [docs/research.md](docs/research.md) | Historical: the background research that started the project (its Lean direction was replaced by Verus) |
+
+## Contributing
+
+Issues and pull requests are welcome, especially reports of a gate that accepts something it should not. See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup and ground rules, [SECURITY.md](SECURITY.md) for private soundness reports, and [CHANGELOG.md](CHANGELOG.md) for what has changed.
 
 Licence: Apache-2.0.
