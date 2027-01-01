@@ -11,6 +11,8 @@ disable-model-invocation: true
 
 Arguments: `$ARGUMENTS` (the crate directory).
 
+**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `agents/workflow/modes.md` wherever it says to ask, wait for or hand over to a person.
+
 ## Preconditions
 
 `src/spec.rs` is approved at R2 (`python3 agents/tools/pdd_approve.py status <crate>`). If not, stop.

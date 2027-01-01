@@ -66,7 +66,7 @@ export function mark(state: string): string {
   const s = state.toLowerCase()
   if (['passed', 'approved', 'match', 'current', 'pass', 'accepted'].includes(s)) return 'ok '
   if (['failed', 'changed', 'missing', 'stale', 'fail'].includes(s)) return 'XX '
-  if (['skipped', 'unknown', 'simulated'].includes(s)) return '-- '
+  if (['skipped', 'unknown', 'simulated', 'agent-approved'].includes(s)) return '-- '
   return '.. '
 }
 

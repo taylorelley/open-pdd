@@ -11,6 +11,8 @@ disable-model-invocation: true
 
 Arguments: `$ARGUMENTS`. The first word is the crate directory (for example `examples/transition-level`). The rest is the request, in the person's own words. If either is missing, ask for it.
 
+**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `agents/workflow/modes.md` wherever it says to ask, wait for or hand over to a person.
+
 ## What to produce
 
 `<crate>/intent.md`, following `agents/workflow/templates/intent.md`. If the crate does not exist yet, create the directory, a `Cargo.toml` following `agents/workflow/templates/Cargo.toml`, a `src/lib.rs` holding only a one-line inner doc comment (`//! ...`) (so the workspace still builds) and an empty `tests/`, and add the crate to the workspace `members` in the root `Cargo.toml`. Do not change any other line of the root `Cargo.toml`. Then run `cargo update --workspace` so `Cargo.lock` gains the new package (CI builds with `--locked`, which fails if the lock file is missing a member), and commit `Cargo.lock` with the crate.

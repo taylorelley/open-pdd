@@ -91,8 +91,8 @@ WRITE_CMD = re.compile(
     r"git\s+(checkout|restore|mv|rm|apply|stash|reset)|patch)(?=[\s>]|$)")
 # Commands that can delete, move or overwrite everything under a directory.
 TREE_CMD = re.compile(r"(^|[\s;&|('\"`])(rm|mv|cp|rsync|git\s+(checkout|restore|reset|stash|clean|rm|mv))(?=\s|$)")
-LOCK_HINT = ("If the change is needed, raise a change request (/pdd-change-request) and let a person "
-             "decide; see the rules in AGENTS.md.")
+LOCK_HINT = ("If the change is needed, raise a change request (/pdd-change-request). A person decides it, or in "
+             "autonomous mode you do, with pdd_auto.py; see the rules in AGENTS.md.")
 
 
 def deny(msg: str) -> None:
@@ -296,6 +296,8 @@ def check_bash(command: str, cwd: pathlib.Path, root: pathlib.Path, cfg: dict) -
              "files with pdd_change.py.")
     if re.search(r"\bopen-pdd\b[^|;&]*\slock\b", command):
         deny("writing the lock file (open-pdd lock) is the approver's action, not an agent's.")
+    if re.search(r"\bpdd_agents\.py\b[^|;&]*\s--mode\b", command):
+        deny("only a person chooses the mode (human or autonomous).")
     if re.search(r"\bgit\b[^|;&]*\s--no-verify\b", command):
         deny("skipping git hooks is not allowed.")
     if re.search(r"\bgit\s+push\b[^|;&]*\s(--force\b|--force-with-lease\b|-f\b)", command):

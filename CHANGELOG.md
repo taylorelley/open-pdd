@@ -6,6 +6,7 @@ All notable changes to open-pdd are listed here. The project has not yet had a s
 
 ### Changed
 
+- **Two modes: human and autonomous.** Human stays the default. In autonomous mode the agent runs the whole workflow (`/pdd-auto`) and records the review decisions as its own with `pdd_auto.py`; the gates are unchanged, and the records, panels and receipt say that no person has reviewed the work. A person sets the mode in `pdd-agent.json` or when installing. Standards profiles always need people.
 - **Independence of approvals follows the profile.** Under the standards profiles (`do-278a`, `ed-109a`, `ed-153`, `do-178c`), or with `"require_independent_approvals": true` in `pdd-agent.json`, the approver must still be someone other than the author. Under the default `generic` profile a person may approve their own work: the record is marked `self_approved`, and `pdd_approve.py verify` and `status` report it. `verify` fails on an unmarked same-person record, and on any self-approval once independence is required.
 - **The guard hook judges each part of a shell command on its own.**
   - Reading a locked file (`cat`, `git log`, `grep`, `sed -n`, or copying it somewhere else) is no longer refused because another part of the line redirects output.

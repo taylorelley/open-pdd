@@ -27,6 +27,10 @@ pub struct Receipt {
     /// The profile's objectives and how each is met at the configured level.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub objectives: Vec<ObjectiveRow>,
+    /// Reviews and sign-offs in force that an agent recorded for itself in
+    /// autonomous mode (agents/tools/pdd_auto.py): no person has made them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub agent_approved: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<RunInfo>,
 }
@@ -230,8 +234,43 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
         evidence,
         coverage_exclusions,
         objectives,
+        agent_approved: agent_approved(&p.loaded.dir),
         run,
     }
+}
+
+/// What approvals.json says only an agent has approved: the latest record for
+/// each file and each register entry decides. An unreadable file is reported
+/// rather than passed over.
+fn agent_approved(dir: &std::path::Path) -> Vec<String> {
+    let text = match std::fs::read_to_string(dir.join("approvals.json")) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => return vec!["unknown: approvals.json cannot be read".into()],
+    };
+    let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return vec!["unknown: approvals.json is not valid JSON".into()];
+    };
+    let records = |key: &str| data[key].as_array().cloned().unwrap_or_default();
+    let mut latest = std::collections::BTreeMap::new();
+    for rec in records("approvals") {
+        let agent = rec["autonomous"] == true;
+        let review = rec["review"].as_str().unwrap_or("?");
+        for file in rec["files"].as_object().into_iter().flat_map(|m| m.keys()) {
+            latest.insert(file.clone(), (agent, format!("{review} (`{file}`)")));
+        }
+    }
+    for rec in records("signoffs") {
+        let entry = rec["entry"].as_str().unwrap_or("?");
+        let label = format!("{entry} sign-off");
+        latest.insert(label.clone(), (rec["autonomous"] == true, label));
+    }
+    let mut out: Vec<String> = latest
+        .into_values()
+        .filter_map(|(agent, label)| agent.then_some(label))
+        .collect();
+    out.sort();
+    out
 }
 
 /// The path or paths a work product name stands for in this crate.
@@ -483,6 +522,12 @@ pub fn markdown(r: &Receipt, p: &Project) -> String {
         cfg.register.file,
         p.loaded.config_rel()
     ));
+    if !r.agent_approved.is_empty() {
+        o.push_str(&format!(
+            "> **Autonomous mode: no person has reviewed this.** An agent approved its own work for: {}. A proof shows that the code meets the specification, not that the specification says what was wanted.\n\n",
+            cell(&r.agent_approved.join(", "))
+        ));
+    }
     let prof = cfg.profile();
     o.push_str(&format!(
         "Standards profile: {} (`{}`{}).\n\n",

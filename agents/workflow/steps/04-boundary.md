@@ -9,6 +9,8 @@ model-invocable: false
 
 Arguments: `$ARGUMENTS` (the crate directory).
 
+**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `{{WORKFLOW}}/modes.md` wherever it says to ask, wait for or hand over to a person.
+
 ## Preconditions
 
 `src/spec.rs` is approved at R2 (`python3 {{TOOLS}}/pdd_approve.py status <crate>`). If not, stop.

@@ -150,7 +150,7 @@ function overview(c: any): string {
     "",
     "Reviews:",
     ...c.reviews.map((r: any) => `  ${mark(r.state)}${r.review} ${r.state}: ` +
-      r.files.map((f: any) => `${f.file} ${f.state}${f.approver ? ` by ${f.approver} ${f.date}` : ""}${f.via && f.via !== "shell" ? ` via ${f.via}` : ""}${f.signed ? ", signed" : ""}${f.simulated ? ", SIMULATED" : ""}`).join("; ")),
+      r.files.map((f: any) => `${f.file} ${f.state}${f.approver ? ` by ${f.approver} ${f.date}` : ""}${f.via && f.via !== "shell" ? ` via ${f.via}` : ""}${f.signed ? ", signed" : ""}${f.simulated ? ", SIMULATED" : ""}${f.autonomous ? ", AGENT (not a person's review)" : ""}`).join("; ")),
     `Lock (pdd.lock): ${c.lock.present ? "present" : "not written yet"}`,
     ...c.lock.files.filter((f: any) => f.state !== "match").map((f: any) => `  XX ${f.file} ${f.state}`),
     "",

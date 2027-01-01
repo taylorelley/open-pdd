@@ -218,7 +218,7 @@ def reviews(crate: pathlib.Path) -> tuple[list[dict], dict]:
             else:
                 state = "approved"
             rows.append({"file": f, "state": state, "exists": now is not None, "recorded": rec is not None,
-                         **({k: rec[k] for k in ("approver", "date", "via", "simulated")} if rec else {}),
+                         **({k: rec[k] for k in ("approver", "date", "via", "simulated", "autonomous")} if rec else {}),
                          "signed": signed.get(f, False)})
         # A file that was approved and has since gone counts as changed: the review
         # no longer holds, so it needs a change request and re-review.
@@ -226,7 +226,8 @@ def reviews(crate: pathlib.Path) -> tuple[list[dict], dict]:
         if any(r["state"] == "changed" or (r["state"] == "missing" and r["recorded"]) for r in rows):
             state = "changed"
         elif present and all(r["state"] == "approved" for r in present):
-            state = "simulated" if any(r.get("simulated") for r in present) else "approved"
+            state = ("simulated" if any(r.get("simulated") for r in present) else
+                     "agent-approved" if any(r.get("autonomous") for r in present) else "approved")
         elif not any(r["exists"] for r in rows):
             state = "not started"
         else:
@@ -292,7 +293,7 @@ def flagged_mutants(cache: dict | None) -> int:
 
 
 def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], lock: dict,
-          cache: dict | None, receipt: dict) -> dict:
+          cache: dict | None, receipt: dict, autonomous: bool = False) -> dict:
     """The /pdd-status table (agents/workflow/steps/09-status.md), in code."""
     have = gates.stage_files(crate)
     rv = {r["review"]: r for r in revs}
@@ -302,7 +303,11 @@ def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], loc
     changed += [f["file"] for f in lock["files"] if f["state"] != "match" and f["file"] not in changed]
     open_crs = [c["id"] for c in crs if c["open"]]
 
+    settled = ("approved", "simulated") + (("agent-approved",) if autonomous else ())
+
     def st(sid, label, nxt, who="agent", blocked=False):
+        if autonomous and sid in ("decision", "R1", "R2", "R3", "lock", "blocked"):
+            nxt, who = "the agent decides with pdd_auto.py (/pdd-auto)", "agent"
         return {"id": sid, "label": label, "next": nxt, "who": who, "blocked": blocked}
 
     if changed:
@@ -316,19 +321,19 @@ def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], loc
     qs = approvals.open_questions(crate)
     if qs:
         return st("1", f"Stage 1: intent.md has {len(qs)} open question(s)", "answer them, then /pdd-intent")
-    if rv["R1"]["state"] not in ("approved", "simulated"):
+    if rv["R1"]["state"] not in settled:
         return st("R1", "Waiting on review R1 (requirements)", f"a person reviews and approves R1 for {name}",
                   who="person")
     if not have["src/spec.rs"]:
         return st("2", "Stage 2: no spec yet", "/pdd-spec")
     if not (crate / "spec-review.md").exists():
         return st("2a", "Stage 2a: spec not checked", "/pdd-spec-check")
-    if rv["R2"]["state"] not in ("approved", "simulated"):
+    if rv["R2"]["state"] not in settled:
         return st("R2", "Waiting on review R2 (spec)", f"a person reviews and approves R2 for {name}",
                   who="person")
     if not approvals.stage_reached(crate, "trusted.md"):
         return st("3", "Stage 3: no trusted register yet", "/pdd-boundary")
-    if rv["R3"]["state"] not in ("approved", "simulated"):
+    if rv["R3"]["state"] not in settled:
         return st("R3", "Waiting on review R3 (trusted register)", f"a person reviews and approves R3 for {name}",
                   who="person")
     if not lock["present"]:
@@ -415,12 +420,14 @@ def crate_status(crate: pathlib.Path, root: pathlib.Path, with_receipt: bool = T
         _, problems = approvals.check(crate, allow_simulated=True)
     rel = os.path.relpath(crate, root)
     project = cfg.get("project", {})
+    autonomous = approvals.human_mode_reason(crate) is None
     return {
+        "mode": "autonomous" if autonomous else "human",
         "path": rel,
         "name": project.get("name") or crate.name,
         "profile": project.get("profile") or "generic (default)",
         "signed_approvals_required": approvals.signatures_required(crate),
-        "stage": stage(crate, cfg, revs, crs, lock, cache, receipt),
+        "stage": stage(crate, cfg, revs, crs, lock, cache, receipt, autonomous),
         "reviews": revs,
         "lock": lock,
         "requirements": requirements(crate, cfg),

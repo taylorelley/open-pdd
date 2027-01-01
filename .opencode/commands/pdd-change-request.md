@@ -8,6 +8,8 @@ description: "open-pdd: raise a change request when a locked artefact (requireme
 
 Arguments: `$ARGUMENTS`. The first word is the crate directory; the rest says what is wrong.
 
+**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `agents/workflow/modes.md` wherever it says to ask, wait for or hand over to a person.
+
 Use this whenever a locked file would have to change, a hook blocked an edit, or a proof will not go through. Changing an approved artefact is a controlled change: it goes back through the review that approved it, and every spec clause that traces to a changed requirement is re-approved at R2.
 
 ## Steps

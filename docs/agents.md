@@ -43,6 +43,18 @@ This writes the nine commands, the back-translator subagent and the guard plugin
 
 **CI.** Each crate needs a CI job that runs its gates, `receipt --check`, and keeps a `receipt --with-results` artefact (see the `verify` and `example-in-progress` jobs in `.github/workflows/verify.yml`). `/pdd-spec-check`, `/pdd-prove` and `/pdd-receipt` are told to check for such a job, and for a run on the commit under review, and to report verification as pending if there is none. That is an instruction to the agent, not a mechanical check: the gate runner itself only reports that Verus did not run.
 
+### Modes: human or autonomous
+
+`pdd-agent.json` says who decides: `"mode": "human"` (the default) or `"autonomous"`, and `"autonomous_crates"` (crate paths or globs) makes only some crates autonomous. Set it by hand, or with `install <project> --mode human|autonomous`. The guard refuses an agent's attempt to change it. [`agents/workflow/modes.md`](../agents/workflow/modes.md) is what the agent follows.
+
+- In autonomous mode the agent records R1, R2, R3, register sign-offs and change-request decisions with `pdd_auto.py`. It uses the same checks as `/pdd-approve`, needs a reason for each, and enforces the order of the stages. R3 writes `pdd.lock`.
+- Each record is marked `"autonomous": true` and names the agent, without an email. `verify`, `status`, the panels and the receipt report that no person has reviewed those items.
+- The gates, locked files and guard are the same in both modes.
+- A crate with a standards profile, or a project that requires signed or independent approvals, is always in human mode.
+- Back in human mode, `verify` fails until a person has approved, with `/pdd-approve`, everything in force that only an agent approved.
+
+The mode is configuration in the repository, and the guard is only a text check, so protect `pdd-agent.json` with code owners if it matters who can change it.
+
 ## 2. The commands
 
 The same nine commands in both agents (Claude Code: skills in `.claude/skills/`; OpenCode: `.opencode/commands/`), plus `/pdd-approve`, which only people use (section 3.1). They currently target Rust crates verified with Verus: the templates and steps do not yet cover the Kani or C backends. For a new crate, `/pdd-intent` asks the person for the standards profile (and the assurance level, if the profile needs one) and runs `open-pdd init` to write `open-pdd.toml` ([cli.md](cli.md) section 2); it never picks a profile itself. For an existing crate it uses the `profile` already set; if `open-pdd.toml` has none, it asks the same questions and adds the line, or raises a change request if the file is locked. `/pdd-spec` keeps the values `init` wrote.
@@ -58,9 +70,10 @@ The same nine commands in both agents (Claude Code: skills in `.claude/skills/`;
 | `/pdd-receipt <crate>` | 8 | `receipt.md` via `open-pdd receipt`, plus the list of what review R7 must still cover | does R7, SQA |
 | `/pdd-change-request <crate> <what>` | any | `change-requests/CR-nnn.md` when a locked file must change or a proof will not go through | decides |
 | `/pdd-status <crate>` | any | where the crate is and what is next | |
+| `/pdd-auto <crate> [<request>]` | all | autonomous mode only: every stage from request to receipt, with the decisions recorded as the agent's | reads the receipt and the assumptions |
 | `/pdd-approve <crate> <target> ...` | any | **typed by a person, never the agent**: records R1, R2 or R3, signs off a register entry (`TCB-nn`), or accepts or rejects a change request (`CR-nnn`), applying its proposal | |
 
-Only `/pdd-change-request` and `/pdd-status` may be started by the agent itself; the stage commands are started by a person, because each one follows a review, and `/pdd-approve` is the person's own act (section 3.1).
+Only `/pdd-change-request`, `/pdd-status` and, where the mode allows it, `/pdd-auto` may be started by the agent itself; the stage commands are started by a person, because each one follows a review, and `/pdd-approve` is the person's own act (section 3.1).
 
 ## 3. How agents are kept honest
 

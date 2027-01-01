@@ -4,6 +4,8 @@
 Usage:
   python3 scripts/pdd_agents.py install <project-dir>
   python3 scripts/pdd_agents.py check   <project-dir>
+  python3 scripts/pdd_agents.py install <project-dir> --mode human|autonomous
+                                                     who decides; kept in pdd-agent.json
   python3 scripts/pdd_agents.py install --global [<opencode-config-dir>]
   python3 scripts/pdd_agents.py check   --global [<opencode-config-dir>]
 
@@ -423,6 +425,14 @@ def main() -> int:
     args = sys.argv[1:]
     global_install = "--global" in args
     args = [a for a in args if a != "--global"]
+    mode = None
+    if "--mode" in args:
+        i = args.index("--mode")
+        mode = args[i + 1] if i + 1 < len(args) else ""
+        del args[i:i + 2]
+        if mode not in ("human", "autonomous") or global_install or args[:1] != ["install"]:
+            print("--mode takes human or autonomous, with a per-project install.", file=sys.stderr)
+            return 2
     if not args or args[0] not in ("install", "check") or len(args) > 2 or (len(args) == 1 and not global_install):
         print(__doc__)
         return 2
@@ -434,6 +444,10 @@ def main() -> int:
     else:
         target = pathlib.Path(args[1]).resolve()
         files, managed = render(target), MANAGED_DIRS
+        if mode:
+            cfg = target / "pdd-agent.json"
+            conf = json.loads(files.get("pdd-agent.json") or cfg.read_text(encoding="utf-8"))
+            files["pdd-agent.json"] = json.dumps({**conf, "mode": mode}, indent=2) + "\n"
         again = "python3 scripts/pdd_agents.py install " + args[1]
     if cmd == "check":
         drift = [rel for rel, text in files.items()

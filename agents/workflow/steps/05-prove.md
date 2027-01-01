@@ -9,6 +9,8 @@ model-invocable: false
 
 Arguments: `$ARGUMENTS` (the crate directory).
 
+**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `{{WORKFLOW}}/modes.md` wherever it says to ask, wait for or hand over to a person.
+
 ## Preconditions
 
 `python3 {{TOOLS}}/pdd_approve.py status <crate>` shows `intent.md` (R1), `src/spec.rs` and `open-pdd.toml` (R2) and `trusted.md` (R3) approved and unchanged since approval, and `pdd.lock` exists. If any is missing or changed, stop and tell the person which.

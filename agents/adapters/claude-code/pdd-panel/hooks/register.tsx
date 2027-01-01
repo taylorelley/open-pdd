@@ -359,7 +359,7 @@ export const register: Register = on => {
               </Box>
               {r.files.map(f => (
                 <Text key={`f:${r.review}:${f.file}`} dimColor>
-                  {'    '}{f.file}: {f.state}{f.approver ? ` by ${f.approver} on ${f.date}` : ''}{f.via && f.via !== 'shell' ? ` via ${f.via}` : ''}{f.signed ? ', signed' : ''}{f.simulated ? ', SIMULATED' : ''}
+                  {'    '}{f.file}: {f.state}{f.approver ? ` by ${f.approver} on ${f.date}` : ''}{f.via && f.via !== 'shell' ? ` via ${f.via}` : ''}{f.signed ? ', signed' : ''}{f.simulated ? ', SIMULATED' : ''}{f.autonomous ? ', AGENT (not a person\'s review)' : ''}
                 </Text>
               ))}
             </Box>

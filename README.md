@@ -2,16 +2,30 @@
 
 [![verify](https://github.com/taylorelley/open-pdd/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/taylorelley/open-pdd/actions/workflows/verify.yml)
 
-An open source toolkit for proof-driven development. Coding agents write the code; the important logic is formally verified against a locked, human-reviewed specification; deterministic gates and named people, never the agent, decide what counts as evidence.
+An open source toolkit for proof-driven development. Coding agents write the code; the important logic is formally verified against a locked, human-reviewed specification; deterministic gates decide what passes. You choose who makes the review decisions: named people, or the agent itself.
 
 ## Why
 
-Coding agents write code faster than anyone can review it, and their tests tend to check what was built rather than what was asked for. open-pdd moves review to where people add the most: you agree on **what** the code must do, as plain-English requirements and a short formal spec. A prover then checks that the agent's code meets that spec for every input, not just the ones a test tried. The spec is locked once you approve it. If the agent cannot make a proof go through, it has to ask you, because it is not allowed to quietly weaken the spec. Hooks and CI gates make that rule hard to break, and the receipt shows anything that got through.
+Coding agents write code faster than anyone can review it, and their tests tend to check what was built rather than what was asked for. open-pdd moves review to where people add the most: you agree on **what** the code must do, as plain-English requirements and a short formal spec. A prover then checks that the agent's code meets that spec for every input, not just the ones a test tried. The spec is locked once you approve it. If the agent cannot make a proof go through, it has to raise a change request, because it is not allowed to quietly weaken the spec. Hooks and CI gates make that rule hard to break, and every change leaves a record.
 
 It is useful at two levels:
 
 - **For anyone building with agents:** a lightweight loop of intent, locked spec, proof and receipt for the logic that really matters. You can approve your own work under the default `generic` profile; the record says it was self-approved.
 - **For safety-related and regulated work:** the same gates with a standards profile (`do-278a`, `ed-109a`, `ed-153`, `do-178c`). That adds independent and signed reviews, coverage floors and a per-objective matrix in the receipt.
+
+## Two modes
+
+| | Human (default) | Autonomous |
+|---|---|---|
+| Who decides the reviews, sign-offs and change requests | Named people, with `/pdd-approve` | The agent, with a written reason for each |
+| How it runs | Stage by stage; the agent stops at every review | One command, `/pdd-auto`, from request to receipt |
+| Gates, locked files, change requests | All | All, the same |
+| What the record and receipt say | Who approved what | That no person has reviewed it |
+| Standards profiles | Any | `generic` only |
+
+A person picks the mode when installing (`pdd_agents.py install <project> --mode autonomous`) or in `pdd-agent.json`, for the whole project or for some crates (`"autonomous_crates": ["crates/parser"]`). The guard refuses an agent's attempt to change it. You can start autonomous and switch to human later: the approvals check then fails until a person has reviewed what only the agent approved.
+
+In autonomous mode a proof still shows that the code meets the spec. Nothing independent shows that the spec says what you wanted, so read the requirements and the assumptions the agent lists.
 
 ## Try it in five minutes (no prover needed)
 
@@ -44,13 +58,13 @@ printf '{"tool":"edit","args":{"filePath":"examples/flight-plan-validator/src/sp
 # open-pdd guard: examples/flight-plan-validator/src/spec.rs is locked: it is listed in pdd.lock, and agents may not change it.
 ```
 
-To run the real loop with an agent, install the commands into your project (`python3 scripts/pdd_agents.py install /path/to/project`), then start with `/pdd-intent` (see [Agent commands](#agent-commands-claude-code-opencode)). Proofs need Verus: `bash scripts/setup-verus.sh`.
+To run the real loop with an agent, install the commands into your project (`python3 scripts/pdd_agents.py install /path/to/project`), then start with `/pdd-intent`, or `/pdd-auto` in autonomous mode (see [Agent commands](#agent-commands-claude-code-opencode)). Proofs need Verus: `bash scripts/setup-verus.sh`.
 
 ## What's in it
 
 - **Languages and provers.** Rust with [Verus](https://github.com/verus-lang/verus) (the primary back end) or [Kani](https://github.com/model-checking/kani), and C with [Frama-C/WP](https://frama-c.com/) or [CBMC](https://www.cprover.org/cbmc/). Aeneas + Lean is a possible later back end for small high-assurance cores ([docs/verifier-choice.md](docs/verifier-choice.md)).
 - **Standards profiles.** Each project chooses its profile once, at start (`open-pdd init --profile`): `generic` by default, or `do-278a`, `ed-109a`, `ed-153` or `do-178c`. Profiles are data files (levels, coverage criteria, objectives); the gates are the same under every profile, and a profile can only make the rules stricter. The receipt prints a per-objective matrix. See [docs/profiles.md](docs/profiles.md).
-- **Agents.** Nine `/pdd-*` commands for Claude Code and OpenCode take an agent from a request to a receipt, with a guard hook and CI gates that stop it changing approved files or signing anything off. A tenth, `/pdd-approve`, is for people: it records reviews, sign-offs and change-request decisions from inside the agent's TUI, and applies the changes to locked files that an agent has proposed. A control panel in each TUI (`/pdd-panel`: a pane in Claude Code, a sidebar, menu and panel in OpenCode) shows each crate's stage, gates, reviews, register, change requests and receipt, runs the gates, and offers the same human-only approvals.
+- **Agents.** Nine `/pdd-*` commands for Claude Code and OpenCode take an agent from a request to a receipt, with a guard hook and CI gates that stop it changing approved files or signing anything off as a person. `/pdd-auto` runs them all in autonomous mode. `/pdd-approve` is for people: it records reviews, sign-offs and change-request decisions from inside the agent's TUI, and applies the changes to locked files that an agent has proposed. A control panel in each TUI (`/pdd-panel`: a pane in Claude Code, a sidebar, menu and panel in OpenCode) shows each crate's stage, gates, reviews, register, change requests and receipt, runs the gates, and offers the same human-only approvals.
 
 Status: early, draft. Every output, including a passing receipt, is a draft until a competent person reviews and approves it under the applicant's own processes. Statements about DO-278A, DO-330 and DO-333 are our reading of secondary sources and are marked **[verify]** where they matter.
 
