@@ -26,6 +26,7 @@ Capacity. A ring buffer stores at most its capacity bytes; the stored count and 
 
 - Contract of `rb_init`: ensures `rb_invariant(r)`, `r->count == 0`
 - Contract of `rb_count`: given `rb_invariant(r)`, ensures `\result == r->count`, `rb_invariant(r)`
+- Defined by: `rb_invariant` (src/rb.h:25)
 
 ## Trusted items
 
