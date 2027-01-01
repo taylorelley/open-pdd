@@ -14,6 +14,20 @@
       "code": "d027d0a35f",
       "change_request": "CR-001",
       "note": "Example record, fictional names"
+    },
+    {
+      "review": "R2",
+      "approver": "Example Approver",
+      "approver_email": "approver@example.com",
+      "author": "Example Author",
+      "author_email": "author@example.com",
+      "date": "2027-01-01",
+      "files": {
+        "src/rb.h": "e85ef4d4db7f3fd119ad0d300355c4c1baa71841d9586cd843919c60617c60ca"
+      },
+      "via": "shell",
+      "simulated": true,
+      "note": "Stand-in approval for a demo or workflow test. Not a review and not evidence."
     }
   ],
   "decisions": [

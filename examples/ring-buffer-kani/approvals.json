@@ -14,6 +14,20 @@
       "code": "985026d4b6",
       "change_request": "CR-002",
       "note": "Example record, fictional names"
+    },
+    {
+      "review": "R2",
+      "approver": "Example Approver",
+      "approver_email": "approver@example.com",
+      "author": "Example Author",
+      "author_email": "author@example.com",
+      "date": "2027-01-01",
+      "files": {
+        "open-pdd.toml": "11aa4059836a49bf6b002dce37f0c932a892b730934f25c1d032605a8b4290bd"
+      },
+      "via": "shell",
+      "simulated": true,
+      "note": "Stand-in approval for a demo or workflow test. Not a review and not evidence."
     }
   ],
   "decisions": [
