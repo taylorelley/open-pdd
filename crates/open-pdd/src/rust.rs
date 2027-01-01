@@ -162,7 +162,17 @@ pub struct FnHeader {
     pub name: String,
     pub line: usize,
     pub public: bool,
+    /// `pub(crate)`, `pub(super)` or `pub(in ..)`: callable from other
+    /// modules, though not public API.
+    pub restricted: bool,
+    /// A method of `impl Trait for Type`: callable wherever the trait is,
+    /// with no `pub` on the function itself.
+    pub trait_impl: bool,
     pub kind: FnKind,
+    /// Byte range of the whole item: its leading comments and attributes,
+    /// the header and the body.
+    pub start: usize,
+    pub end: usize,
     /// Specification sections in source order, for example
     /// ("ensures", ["r == f(x)", "g(r)"]).
     pub sections: Vec<(String, Vec<String>)>,
@@ -216,13 +226,14 @@ pub fn fn_headers(code: &str) -> Vec<FnHeader> {
             .unwrap_or(0);
         let prefix = &masked[start..whole.start()];
         let mut public = false;
+        let mut restricted = false;
         let mut kind = FnKind::Exec;
         for w in word_re().find_iter(prefix) {
             let t = w.as_str();
             if t == "pub" {
                 public = true;
             } else if t.starts_with("pub") && t.ends_with('(') {
-                // pub(crate), pub(super): not public API.
+                restricted = true;
             } else if t == "spec" {
                 kind = FnKind::Spec;
             } else if t == "proof" {
@@ -275,19 +286,52 @@ pub fn fn_headers(code: &str) -> Vec<FnHeader> {
             j += 1;
         }
         let tail = &code[tail_start..j.min(b.len())];
+        let end = match b.get(j) {
+            Some(b'{') => matching(masked.as_bytes(), j).map_or(b.len(), |c| c + 1),
+            Some(_) => j + 1,
+            None => b.len(),
+        };
         out.push(FnHeader {
             name,
             line: line_of(code, whole.start()),
             public,
+            restricted,
+            trait_impl: in_trait_impl(&masked, whole.start()),
             kind,
+            start,
+            end,
             sections: sections(tail),
         });
     }
     out
 }
 
+/// Whether the item at `at` is directly inside an `impl Trait for Type`
+/// block. `masked` has attributes and literals blanked.
+fn in_trait_impl(masked: &str, at: usize) -> bool {
+    let b = masked.as_bytes();
+    let mut depth = 0i32;
+    let mut i = at;
+    while i > 0 {
+        i -= 1;
+        match b[i] {
+            b'}' => depth += 1,
+            b'{' if depth > 0 => depth -= 1,
+            b'{' => {
+                let from = masked[..i].rfind([';', '{', '}']).map_or(0, |p| p + 1);
+                let head: Vec<&str> = words(&masked[from..i]).collect();
+                // `impl<F: for<'a> Fn(&'a u8)> T { .. }` also has both words;
+                // treating it as a trait impl is the strict side.
+                return head.contains(&"impl") && head.contains(&"for");
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Index of the bracket matching the one at `open`.
-fn matching(b: &[u8], open: usize) -> Option<usize> {
+pub fn matching(b: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0i32;
     for (k, &c) in b.iter().enumerate().skip(open) {
         match c {
@@ -468,10 +512,7 @@ pub fn mask_attrs_and_literals(code: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'#' {
-            let mut j = i + 1;
-            if j < b.len() && b[j] == b'!' {
-                j += 1;
-            }
+            let j = attr_bracket(b, i);
             if j < b.len() && b[j] == b'[' {
                 if let Some(close) = matching_skipping_strings(b, j) {
                     blank(&mut out, i, close + 1);
@@ -502,10 +543,7 @@ pub fn mask_literals_outside_attrs(code: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'#' {
-            let mut j = i + 1;
-            if j < b.len() && b[j] == b'!' {
-                j += 1;
-            }
+            let j = attr_bracket(b, i);
             if j < b.len() && b[j] == b'[' {
                 if let Some(close) = matching_skipping_strings(b, j) {
                     i = close + 1;
@@ -589,7 +627,24 @@ fn literal_end(b: &[u8], i: usize) -> Option<usize> {
 }
 
 /// Like `matching`, but brackets inside literals do not count.
-fn matching_skipping_strings(b: &[u8], open: usize) -> Option<usize> {
+/// Where the `[` of an attribute starting at the `#` at `i` would be: past
+/// an optional `!`, with the whitespace Rust allows around it.
+pub fn attr_bracket(b: &[u8], i: usize) -> usize {
+    let skip = |mut j: usize| {
+        while j < b.len() && b[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        j
+    };
+    let j = skip(i + 1);
+    if b.get(j) == Some(&b'!') {
+        skip(j + 1)
+    } else {
+        j
+    }
+}
+
+pub fn matching_skipping_strings(b: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0i32;
     let mut k = open;
     while k < b.len() {
@@ -732,6 +787,17 @@ pub(crate) fn internal() {}
         assert_eq!(h[0].name, "unbound");
         let src = "#[doc = '\"']\npub fn after_char() {}\n";
         assert_eq!(fn_headers(src)[0].name, "after_char");
+    }
+
+    #[test]
+    fn headers_know_their_reach_and_extent() {
+        let src = "use a::b;\n/// [AB-01] doc\npub(crate) fn f() -> u8 { 1 }\nimpl Iterator for X {\n    fn next(&mut self) { g() }\n}\nimpl X { fn own(&self) {} }\n";
+        let h = fn_headers(&strip_comments(src));
+        assert!(h[0].restricted && !h[0].public && !h[0].trait_impl);
+        assert!(src[h[0].start..h[0].end].contains("[AB-01] doc"));
+        assert!(src[h[0].start..h[0].end].ends_with("{ 1 }"));
+        assert!(h[1].trait_impl);
+        assert!(!h[2].trait_impl);
     }
 
     #[test]

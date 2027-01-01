@@ -39,7 +39,7 @@ tool qualification level is not claimed **[verify]**.
 
 | ID | Requirement | Shown by |
 |---|---|---|
-| TOR-TRACE-01 | A requirement whose label's evidence is missing fails: proved without a verified citation or contract, tested without a citing test, assumed without a covering register entry. | KAT-TRACE-01, -02; `tests/gates.rs` |
+| TOR-TRACE-01 | A requirement whose label's evidence is missing fails: proved without a bound contract, a lemma with an `ensures`, a spec function a bound contract calls, or (only where the requirement asks for no more) the prover's built-in checks; tested without a citing test function that is not ignored, empty or behind a cfg; assumed without a covering register entry. | KAT-TRACE-01, -02, -06, -07, -08, -09; `tests/gates.rs` |
 | TOR-TRACE-02 | A requirement with no evidence label, an unknown label, a label the profile level does not allow, or a duplicate ID fails. A trusted-register identifier defined more than once fails, since a sign-off or exclusion naming it would be ambiguous. | KAT-TRACE-03, -05; `tests/gates.rs` |
 | TOR-TRACE-03 | Code, tests, register entries or contract bindings that cite an undefined requirement fail. | KAT-TRACE-04; `tests/gates.rs` |
 
@@ -47,14 +47,15 @@ tool qualification level is not claimed **[verify]**.
 
 | ID | Requirement | Shown by |
 |---|---|---|
-| TOR-ESC-01 | Every escape hatch of the backend (for Verus: `assume`, `admit`, `external_body`, `#[verifier::external...]`, `unsafe` and the rest listed in docs/cli.md) without a `TRUSTED:` tag naming a register entry fails. | KAT-ESC-01, -02, -03; `tests/gates.rs`, `tests/kani.rs`, `tests/c.rs` |
+| TOR-ESC-01 | Every escape hatch of the backend (for Verus: `assume`, `admit`, `axiom`, `uninterp`, `external_body`, `#[verifier::external...]`, `unsafe` and the rest listed in docs/cli.md) without a `TRUSTED:` tag naming a register entry fails. In Verus files an attribute, derive, macro or import not on the allowed list, conditional compilation, and code outside `verus!` are escape hatches too. | KAT-ESC-01, -02, -03, -05 to -11, -22; `tests/gates.rs`, `tests/kani.rs`, `tests/c.rs` |
 | TOR-ESC-02 | Unverified source not named in the register fails. | KAT-ESC-04; `tests/gates.rs` |
+| TOR-ESC-03 | What is compiled is what was checked. A `#[path]` or `include!`, a locked or core file the module tree does not reach, an inline module that hides one, a cfg on its declaration, a replaced or unpinned `vstd`, Verus switched off in the manifest, or a build script, patch or Cargo configuration not named in the register fails. | KAT-ESC-12 to -21; unit tests in `structure.rs` |
 
 ## contract
 
 | ID | Requirement | Shown by |
 |---|---|---|
-| TOR-CON-01 | A public core function whose requires or ensures clauses differ from its binding (added, dropped, weakened or reordered meaning), or that has no binding, fails. | KAT-CON-01, -02, -03; `tests/gates.rs`, `tests/kani.rs`, `tests/c.rs` |
+| TOR-CON-01 | A core function callable from outside its module (`pub`, `pub(..)` or a trait method) whose requires or ensures clauses differ from its binding (added, dropped, weakened or reordered meaning), or that has no binding, fails. | KAT-CON-01, -02, -03, -04, -05; `tests/gates.rs`, `tests/kani.rs`, `tests/c.rs` |
 
 ## evidence
 
@@ -67,13 +68,13 @@ tool qualification level is not claimed **[verify]**.
 
 | ID | Requirement | Shown by |
 |---|---|---|
-| TOR-VER-01 | The gate fails when the prover reports any error or undecided goal, or reports no result, even if its command exits 0. | KAT-VER-01, -02; `tests/kani.rs`, `tests/c.rs` (recorded prover output); CI `verify`, `kani`, `c-gates` jobs |
+| TOR-VER-01 | The gate fails when the prover reports any error or undecided goal, or reports no result, even if its command exits 0; when Verus checked nothing; or when the compiler read a source file outside the inventory. | KAT-VER-01, -02, -03; `tests/kani.rs`, `tests/c.rs` (recorded prover output); CI `verify`, `kani`, `c-gates` jobs |
 
 ## test
 
 | ID | Requirement | Shown by |
 |---|---|---|
-| TOR-TEST-01 | The gate fails when the test command fails or reports any failed test, even if it exits 0. | KAT-TEST-01, -02 |
+| TOR-TEST-01 | The gate fails when the test command fails or reports any failed test, even if it exits 0. Where the output names its tests (`cargo test`), a tested requirement with no citing test that ran and passed fails. | KAT-TEST-01, -02, -03 |
 
 ## coverage
 

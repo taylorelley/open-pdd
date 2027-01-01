@@ -74,7 +74,7 @@ Evidence: tested
 # Trusted register (synthetic)
 
 ### TCB-01
-- **What:** `src/shell.rs`, a pass-through shell.
+- **What:** `src/shell.rs`, a pass-through shell, and `src/lib.rs`, the module list.
 - **Why trusted:** plain Rust outside the verified core.
 - **Covers requirement:** KAT-02
 - **Evidence:** `tests/shell.rs`
@@ -120,9 +120,28 @@ pub fn pass(s: &str) -> &str {
     s
 }
 '''
+"src/lib.rs" = '''
+pub mod shell;
+pub mod spec;
+pub mod verified;
+'''
+"Cargo.toml" = '''
+[package]
+name = "kat-base"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+vstd = "=0.0.0-2026-11-01-0251"
+
+[package.metadata.verus]
+verify = true
+'''
 "tests/shell.rs" = '''
 #[test]
-fn kat02_passes_input_through() {}
+fn kat02_passes_input_through() {
+    assert_eq!(kat_base::shell::pass("x"), "x");
+}
 '''
 
 # ---- configuration and profile rules ---------------------------------------
@@ -286,6 +305,67 @@ relock = true
 - **Sign-off:** _pending_
 '''
 
+[[case]]
+id = "KAT-TRACE-06"
+tor = "TOR-TRACE-01"
+gate = "trace"
+expect = "fail"
+finding = "nothing the prover checks is linked to it"
+description = "A requirement labelled proved that only a comment names fails."
+relock = true
+[case.append]
+"intent.md" = """
+### KAT-03
+The moon is round.
+
+Evidence: proved
+"""
+"src/verified.rs" = "// [KAT-03] holds."
+
+[[case]]
+id = "KAT-TRACE-07"
+tor = "TOR-TRACE-01"
+gate = "trace"
+expect = "fail"
+finding = "is marked #[ignore]"
+description = "A tested requirement whose only test is ignored fails."
+[case.edit]
+"tests/shell.rs" = [["#[test]\n", "#[test]\n#[ignore]\n"]]
+
+[[case]]
+id = "KAT-TRACE-08"
+tor = "TOR-TRACE-01"
+gate = "trace"
+expect = "fail"
+finding = "has an empty body"
+description = "A tested requirement whose only test is empty fails."
+[case.files]
+"tests/shell.rs" = "#[test]\nfn kat02_nothing() {}\n"
+
+[[case]]
+id = "KAT-TRACE-09"
+tor = "TOR-TRACE-01"
+gate = "trace"
+expect = "pass"
+description = "A requirement cited on a lemma with an ensures clause passes."
+relock = true
+[case.append]
+"intent.md" = """
+### KAT-03
+The result is never zero.
+
+Evidence: proved
+"""
+"src/spec.rs" = """
+verus! {
+/// [KAT-03]
+proof fn never_zero(x: u8, r: u8)
+    requires inc_post(x, r),
+    ensures r > 0,
+{ }
+}
+"""
+
 # ---- escape-hatch ---------------------------------------------------------------
 
 [[case]]
@@ -327,6 +407,185 @@ description = "Unverified code not named in the register fails."
 pub fn hidden() {}
 '''
 
+[[case]]
+id = "KAT-ESC-05"
+tor = "TOR-ESC-01"
+gate = "escape-hatch"
+expect = "fail"
+finding = "escape hatch 'axiom'"
+description = "An axiom fn, which states a fact without a proof, fails."
+[case.edit]
+"src/verified.rs" = [["/// [KAT-01]\npub fn", "axiom fn any() ensures false;\n\n/// [KAT-01]\npub fn"]]
+
+[[case]]
+id = "KAT-ESC-06"
+tor = "TOR-ESC-01"
+gate = "escape-hatch"
+expect = "fail"
+finding = "escape hatch 'admit'"
+description = "An import that renames admit fails: the call itself never says admit."
+[case.edit]
+"src/verified.rs" = [["use crate::spec::*;", "use crate::spec::*;\nuse vstd::prelude::admit as done;"]]
+
+[[case]]
+id = "KAT-ESC-07"
+tor = "TOR-ESC-01"
+gate = "escape-hatch"
+expect = "fail"
+finding = "escape hatch 'uninterp'"
+description = "A spec function with no body fails."
+[case.edit]
+"src/verified.rs" = [["/// [KAT-01]\npub fn", "uninterp spec fn any() -> bool;\n\n/// [KAT-01]\npub fn"]]
+
+[[case]]
+id = "KAT-ESC-08"
+tor = "TOR-ESC-01"
+gate = "escape-hatch"
+expect = "fail"
+finding = "conditional compilation"
+description = "Code that is compiled only under the prover fails."
+[case.edit]
+"src/verified.rs" = [["/// [KAT-01]\npub fn", "#[cfg(verus_keep_ghost)]\n/// [KAT-01]\npub fn"]]
+
+[[case]]
+id = "KAT-ESC-09"
+tor = "TOR-ESC-01"
+gate = "escape-hatch"
+expect = "fail"
+finding = "code outside verus!"
+description = "Code outside verus! in a verified file fails."
+[case.append]
+"src/verified.rs" = "pub(crate) fn unchecked(x: u8) -> u8 { x }"
+
+[[case]]
+id = "KAT-ESC-10"
+tor = "TOR-ESC-01"
+gate = "escape-hatch"
+expect = "fail"
+finding = "macro 'trust_me!'"
+description = "A macro the gates do not know fails."
+[case.edit]
+"src/verified.rs" = [["    x + 1\n", "    trust_me!();\n    x + 1\n"]]
+
+[[case]]
+id = "KAT-ESC-11"
+tor = "TOR-ESC-01"
+gate = "escape-hatch"
+expect = "fail"
+finding = "derive(Evil)"
+description = "A derive the gates do not know fails."
+[case.edit]
+"src/verified.rs" = [["/// [KAT-01]\npub fn", "#[derive(Evil)]\npub struct S;\n\n/// [KAT-01]\npub fn"]]
+
+[[case]]
+id = "KAT-ESC-12"
+tor = "TOR-ESC-03"
+gate = "escape-hatch"
+expect = "fail"
+finding = "#[path]"
+description = "A module redirected to another file, so the locked spec is not the one compiled, fails."
+[case.edit]
+"src/lib.rs" = [["pub mod spec;", "#[path = \"../alt/spec.rs\"]\npub mod spec;"]]
+
+[[case]]
+id = "KAT-ESC-13"
+tor = "TOR-ESC-03"
+gate = "escape-hatch"
+expect = "fail"
+finding = "no `mod` declaration reaches this file"
+description = "A spec file that is never compiled fails."
+[case.edit]
+"src/lib.rs" = [["pub mod spec;\n", ""]]
+
+[[case]]
+id = "KAT-ESC-14"
+tor = "TOR-ESC-03"
+gate = "escape-hatch"
+expect = "fail"
+finding = "so the compiler ignores src/spec.rs"
+description = "A module written inline over the locked spec file, so that file is not compiled, fails."
+[case.edit]
+"src/lib.rs" = [["pub mod spec;", "pub mod spec { }"]]
+
+[[case]]
+id = "KAT-ESC-15"
+tor = "TOR-ESC-03"
+gate = "escape-hatch"
+expect = "fail"
+finding = "conditional compilation"
+description = "A cfg on the module declaration of verified code, which decides whether it is compiled, fails."
+[case.edit]
+"src/lib.rs" = [["pub mod verified;", "#[cfg(feature = \"x\")]\npub mod verified;"]]
+
+[[case]]
+id = "KAT-ESC-16"
+tor = "TOR-ESC-03"
+gate = "escape-hatch"
+expect = "fail"
+finding = "include!"
+description = "Text compiled in from a file no gate reads fails."
+[case.append]
+"src/shell.rs" = "include!(\"../alt/more.rs\");"
+
+[[case]]
+id = "KAT-ESC-17"
+tor = "TOR-ESC-03"
+gate = "escape-hatch"
+expect = "fail"
+finding = "vstd must come from crates.io"
+description = "A local replacement for the vstd dependency fails."
+[case.edit]
+"Cargo.toml" = [['vstd = "=0.0.0-2026-11-01-0251"', 'vstd = { path = "../vstd" }']]
+
+[[case]]
+id = "KAT-ESC-18"
+tor = "TOR-ESC-03"
+gate = "escape-hatch"
+expect = "fail"
+finding = "does not verify this crate"
+description = "A manifest that turns Verus off for the build fails."
+[case.edit]
+"Cargo.toml" = [["verify = true", "verify = false"]]
+
+[[case]]
+id = "KAT-ESC-19"
+tor = "TOR-ESC-03"
+gate = "escape-hatch"
+expect = "fail"
+finding = "build.rs"
+description = "An unregistered build script fails."
+[case.files]
+"build.rs" = "fn main() {}"
+
+[[case]]
+id = "KAT-ESC-20"
+tor = "TOR-ESC-03"
+gate = "escape-hatch"
+expect = "fail"
+finding = "build.rustflags"
+description = "Cargo configuration that sets compiler flags for the build fails."
+[case.files]
+".cargo/config.toml" = "[build]\nrustflags = [\"--cfg\", \"x\"]\n"
+
+[[case]]
+id = "KAT-ESC-21"
+tor = "TOR-ESC-03"
+gate = "escape-hatch"
+expect = "fail"
+finding = "not listed under [sources]"
+description = "A file with a verus! block that the configuration does not list, though it is compiled, fails."
+[case.files]
+"src/extra.rs" = "verus! { pub fn hidden() {} }"
+
+[[case]]
+id = "KAT-ESC-22"
+tor = "TOR-ESC-01"
+gate = "escape-hatch"
+expect = "pass"
+description = "A registered and tagged exception passes."
+[case.edit]
+"src/verified.rs" = [["/// [KAT-01]\npub fn", "// TRUSTED: TCB-01\n#[cfg(feature = \"x\")]\n/// [KAT-01]\npub fn"]]
+
 # ---- contract -------------------------------------------------------------------
 
 [[case]]
@@ -355,6 +614,26 @@ finding = "inc"
 description = "A dropped requires clause fails."
 [case.edit]
 "src/verified.rs" = [["    requires\n        inc_pre(x),\n", ""]]
+
+[[case]]
+id = "KAT-CON-04"
+tor = "TOR-CON-01"
+gate = "contract"
+expect = "fail"
+finding = "pub(..) core function 'dec'"
+description = "A crate-visible core function with no bound contract fails: the shell could call it."
+[case.edit]
+"src/verified.rs" = [["/// [KAT-01]\npub fn", "pub(crate) fn dec(x: u8) -> u8 { x }\n\n/// [KAT-01]\npub fn"]]
+
+[[case]]
+id = "KAT-CON-05"
+tor = "TOR-CON-01"
+gate = "contract"
+expect = "fail"
+finding = "trait method core function 'next'"
+description = "A trait method in the core with no bound contract fails."
+[case.edit]
+"src/verified.rs" = [["/// [KAT-01]\npub fn", "impl Iterator for S {\n    fn next(&mut self) -> Option<u8> { None }\n}\n\n/// [KAT-01]\npub fn"]]
 
 # ---- evidence -------------------------------------------------------------------
 
@@ -495,6 +774,26 @@ finding = "1 tests failed"
 description = "A test run reporting a failure fails, even when it exits 0."
 [case.edit]
 "open-pdd.toml" = [["2 passed; 0 failed", "1 passed; 1 failed"]]
+
+[[case]]
+id = "KAT-VER-03"
+tor = "TOR-VER-01"
+gate = "verify"
+expect = "fail"
+finding = "Verus verified nothing"
+description = "A Verus run that checked no items fails."
+[case.edit]
+"open-pdd.toml" = [["1 verified, 0 errors", "0 verified, 0 errors"]]
+
+[[case]]
+id = "KAT-TEST-03"
+tor = "TOR-TEST-01"
+gate = "test"
+expect = "fail"
+finding = "no test that cites it ran and passed"
+description = "A tested requirement whose tests did not run fails, even when other tests pass."
+[case.edit]
+"open-pdd.toml" = [["test result: ok. 2 passed", "test other ... ok\\ntest result: ok. 2 passed"]]
 
 # ---- coverage (recorded LLVM exports) ---------------------------------------------
 

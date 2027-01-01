@@ -1,6 +1,7 @@
 //! `trace` gate: every requirement has an evidence label and that evidence
 //! exists; nothing cites an unknown requirement.
 
+use crate::links::{self, LinkKind};
 use crate::project::Project;
 use crate::report::{Findings, GateResult};
 use serde_json::json;
@@ -56,10 +57,9 @@ pub fn run(p: &Project) -> GateResult {
         }
     }
 
-    let verified_cites: BTreeSet<String> = p
-        .verified_sources()
-        .flat_map(|s| p.citations(&s.text))
-        .collect();
+    let links = links::proof_links(p);
+    let rust = cfg.backend.language == "rust";
+    let test_fns = if rust { links::test_fns(p) } else { Vec::new() };
     let other_cites: BTreeMap<String, String> = p
         .sources
         .iter()
@@ -74,7 +74,6 @@ pub fn run(p: &Project) -> GateResult {
     }
     let test_evidence: BTreeSet<String> =
         p.tests.iter().flat_map(|t| p.test_citations(t)).collect();
-    let bound: BTreeSet<&str> = cfg.contracts.iter().map(|c| c.req.as_str()).collect();
     let covered: BTreeSet<&str> = p
         .register
         .iter()
@@ -119,15 +118,54 @@ pub fn run(p: &Project) -> GateResult {
             }
         }
         match label {
-            "proved" if !verified_cites.contains(&r.id) && !bound.contains(r.id.as_str()) => {
-                f.error(loc, format!("{} is labelled proved but no verified file cites [{}] and no contract is bound to it", r.id, r.id))
+            "proved" => {
+                let ls = links.get(&r.id).map(Vec::as_slice).unwrap_or_default();
+                if ls.is_empty() {
+                    f.error(loc, format!("{} is labelled proved but nothing the prover checks is linked to it: bind a [[contract]], or cite [{}] on a lemma with an ensures or on a spec function a bound contract calls (a comment elsewhere proves nothing)", r.id, r.id));
+                } else if ls.iter().all(|l| l.kind == LinkKind::BuiltIn) {
+                    f.warn(loc, format!("{} rests only on the prover's built-in checks (overflow, bounds, panics, termination): check that it asks for nothing more", r.id));
+                } else if ls.iter().all(|l| !l.locked) {
+                    f.warn(loc, format!("{} rests only on {}, outside the locked files: what it states can change without review", r.id, ls.iter().map(|l| format!("{} ({})", l.name, l.location)).collect::<Vec<_>>().join(", ")));
+                }
             }
-            "tested" if !test_evidence.contains(&r.id) => {
-                f.error(loc, format!("{} is labelled tested but no test cites it", r.id))
+            "tested" if !test_evidence.contains(&r.id) => f.error(
+                loc,
+                format!("{} is labelled tested but no test cites it", r.id),
+            ),
+            "tested"
+                if rust
+                    && !test_fns
+                        .iter()
+                        .any(|t| t.problem.is_none() && t.cites.contains(&r.id)) =>
+            {
+                let why: Vec<String> = test_fns
+                    .iter()
+                    .filter(|t| t.cites.contains(&r.id))
+                    .filter_map(|t| {
+                        t.problem
+                            .map(|w| format!("{} ({}) {w}", t.name, t.location))
+                    })
+                    .collect();
+                f.error(
+                    loc,
+                    format!(
+                        "{} is labelled tested but no test function that runs cites it: {}",
+                        r.id,
+                        if why.is_empty() {
+                            "the citation is in a comment outside any test function".to_string()
+                        } else {
+                            why.join("; ")
+                        }
+                    ),
+                )
             }
-            "assumed" if !covered.contains(r.id.as_str()) => {
-                f.error(loc, format!("{} is labelled assumed but no register entry covers it", r.id))
-            }
+            "assumed" if !covered.contains(r.id.as_str()) => f.error(
+                loc,
+                format!(
+                    "{} is labelled assumed but no register entry covers it",
+                    r.id
+                ),
+            ),
             _ => {}
         }
     }

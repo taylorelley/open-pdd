@@ -109,6 +109,22 @@ pub fn run(l: &Loaded, baseline: Option<&str>) -> GateResult {
         );
     }
 
+    if cfg.backend.language == "rust" && l.resolve("Cargo.toml").exists() {
+        let open: Vec<&str> = ["Cargo.toml", "src/lib.rs"]
+            .into_iter()
+            .filter(|f| l.resolve(f).exists() && !locked(f))
+            .collect();
+        if !open.is_empty() {
+            f.warn(
+                conf.as_str(),
+                format!(
+                    "{} decide what is compiled and are not locked: the escape-hatch gate checks them, but they can change without review",
+                    open.join(" and ")
+                ),
+            );
+        }
+    }
+
     let lock_text = match std::fs::read_to_string(l.resolve(lock_rel)) {
         Ok(t) => Some(t),
         Err(_) => {

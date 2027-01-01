@@ -808,13 +808,13 @@ pub fn run(p: &Project) -> GateResult {
                     cfg.project.assurance_level.as_deref().unwrap_or("")
                 ),
             );
-            return f.into_result("coverage", "not configured", json!(null));
+            return f.not_configured("coverage");
         }
         f.warn(
             l.config_rel(),
             "no [coverage] section; coverage not measured",
         );
-        return f.into_result("coverage", "not configured", json!(null));
+        return f.not_configured("coverage");
     };
 
     // Exclusions must each name a register entry.

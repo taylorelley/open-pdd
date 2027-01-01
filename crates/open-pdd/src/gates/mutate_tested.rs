@@ -146,7 +146,7 @@ pub fn run(p: &Project) -> GateResult {
                 format!("{tested} requirement(s) are labelled tested but no [mutate.tested] is configured, so nothing shows the tests would notice a bug"),
             );
         }
-        return f.into_result("mutate-tested", "not configured", json!(null));
+        return f.not_configured("mutate-tested");
     };
     let (min, source) = min_caught(p, t);
     let outcome = match t.tool.as_str() {

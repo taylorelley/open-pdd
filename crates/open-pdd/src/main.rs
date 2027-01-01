@@ -5,7 +5,7 @@ use open_pdd::config::Loaded;
 use open_pdd::gates::{self, ALL_GATES, STATIC_GATES};
 use open_pdd::project::Project;
 use open_pdd::receipt;
-use open_pdd::report::{GateResult, Status};
+use open_pdd::report::GateResult;
 use serde_json::json;
 use std::process::ExitCode;
 
@@ -266,7 +266,7 @@ fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
         save_result(&project.loaded, &r);
         results.push(r);
     }
-    let pass = results.iter().all(|r| r.status == Status::Pass);
+    let pass = open_pdd::report::passed(&results);
     let name = &project.loaded.cfg.project.name;
     if a.json {
         let out = json!({

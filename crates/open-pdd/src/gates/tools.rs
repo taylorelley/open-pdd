@@ -115,6 +115,11 @@ pub fn verify(p: &Project) -> GateResult {
                 ),
             );
         }
+        // `0 verified, 0 errors` is what a crate with nothing in verus!, or
+        // one the prover was told to skip, prints.
+        if backend.name() == "verus" && parse.results.iter().all(|r| r.0 == 0) {
+            f.error("", "Verus verified nothing: 0 items checked");
+        }
         if parse.unknown > 0 {
             f.error(
                 "",
@@ -131,12 +136,14 @@ pub fn verify(p: &Project) -> GateResult {
     } else {
         format!("{} ({})", parse.summary, l.cfg.project.package)
     };
+    let compiled = check_compiled(p, run.ok, &mut f);
     let version = backend.tool_version(&ws);
     let mut data = json!({
         "command": cmd,
         "results": parse.results.iter().map(|(v, e)| json!({"verified": v, "errors": e})).collect::<Vec<_>>(),
         "prover": backend.name(),
         "prover_version": version,
+        "compiled_files": compiled,
     });
     if backend.name() == "verus" {
         // Kept for the receipt's historical field name (docs/cli.md: the
@@ -146,7 +153,41 @@ pub fn verify(p: &Project) -> GateResult {
     f.into_result("verify", summary, data)
 }
 
-pub fn test(l: &Loaded) -> GateResult {
+/// Compare the files the compiler says it read with the source inventory.
+/// The module tree is checked from the text too (`crate::structure`); this
+/// takes the compiler's word instead of ours. Returns how many it read.
+fn check_compiled(p: &Project, ran: bool, f: &mut Findings) -> Option<usize> {
+    if !ran || p.loaded.cfg.backend.language != "rust" {
+        return None;
+    }
+    let (n, extra) = crate::structure::unlisted_compiled_files(p)?;
+    for x in extra {
+        f.error(
+            "",
+            format!("the compiler read {x}, which is not under [sources]: no gate has checked it"),
+        );
+    }
+    Some(n)
+}
+
+/// Test names and verdicts from `cargo test` output (`test a::b ... ok`).
+fn test_verdicts(output: &str) -> std::collections::BTreeMap<String, bool> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?m)^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)").unwrap()
+    });
+    let mut out = std::collections::BTreeMap::new();
+    for c in re.captures_iter(output).filter(|c| &c[2] != "ignored") {
+        let name = c[1].rsplit("::").next().unwrap_or(&c[1]).to_string();
+        // Two tests of one name in different files: both must pass.
+        let ok = &c[2] == "ok";
+        out.entry(name).and_modify(|v| *v &= ok).or_insert(ok);
+    }
+    out
+}
+
+pub fn test(p: &Project) -> GateResult {
+    let l = &p.loaded;
     let mut f = Findings::default();
     let cmd = l.test_command();
     let run = match run_command(&cmd, &l.workspace()) {
@@ -178,10 +219,37 @@ pub fn test(l: &Loaded) -> GateResult {
     if passed == 0 && run.ok {
         f.warn("", "no tests ran");
     }
+    check_compiled(p, run.ok, &mut f);
+    // Each tested requirement needs a citing test that ran and passed. Only
+    // `cargo test` output names its tests; for others the count stands.
+    let verdicts = test_verdicts(&run.output);
+    let mut by_req = serde_json::Map::new();
+    if !verdicts.is_empty() {
+        let fns = crate::links::test_fns(p);
+        for r in &p.requirements {
+            let ran: Vec<&str> = fns
+                .iter()
+                .filter(|t| t.cites.contains(&r.id) && verdicts.get(&t.name) == Some(&true))
+                .map(|t| t.name.as_str())
+                .collect();
+            if ran.is_empty() && r.evidence.as_deref() == Some("tested") {
+                f.error(
+                    "",
+                    format!(
+                        "{} is labelled tested but no test that cites it ran and passed",
+                        r.id
+                    ),
+                );
+            }
+            if !ran.is_empty() {
+                by_req.insert(r.id.clone(), json!(ran));
+            }
+        }
+    }
     f.into_result(
         "test",
         format!("{passed} passed, {failed} failed"),
-        json!({"command": cmd, "passed": passed, "failed": failed}),
+        json!({"command": cmd, "passed": passed, "failed": failed, "passed_by_requirement": by_req}),
     )
 }
 
@@ -721,7 +789,42 @@ pub fn mutate(p: &Project) -> GateResult {
         }
     }
     let caught = results.iter().filter(|r| r.status == "caught").count();
-    let data = json!({"command": cmd, "mutants": results});
+    let total = spec.mutants.len() + spec.spec_mutants.len();
+    let n = |f: &dyn Fn(&&MutantResult) -> bool| results.iter().filter(f).count();
+    let by_contract = n(&|r| r.status == "caught" && r.contract_failure == Some(true));
+    let by_lemma = n(&|r| r.status == "caught" && r.expect_fail_in.is_some());
+    let inside = n(&|r| r.status == "caught" && r.contract_failure == Some(false));
+    // "Rejected" is not "the specification noticed": say which it was.
+    let mut parts = Vec::new();
+    for (k, what) in [
+        (by_contract, "by a bound contract"),
+        (by_lemma, "by a named lemma"),
+        (
+            inside,
+            "only by an internal check, which does not show the specification notices",
+        ),
+    ] {
+        if k > 0 {
+            parts.push(format!("{k} {what}"));
+        }
+    }
+    let summary = format!(
+        "{caught} of {total} mutants rejected{}",
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", parts.join(", "))
+        }
+    );
+    let data = json!({
+        "command": cmd,
+        "rejected": caught,
+        "total": total,
+        "by_contract": by_contract,
+        "by_lemma": by_lemma,
+        "internal_only": inside,
+        "mutants": results,
+    });
     if let Err(e) = try_save(
         l,
         "mutate-mutants.json",
@@ -729,14 +832,7 @@ pub fn mutate(p: &Project) -> GateResult {
     ) {
         f.error("", e);
     }
-    f.into_result(
-        "mutate",
-        format!(
-            "{caught} of {} mutants caught by the specification",
-            spec.mutants.len() + spec.spec_mutants.len()
-        ),
-        data,
-    )
+    f.into_result("mutate", summary, data)
 }
 
 const SKIP: &[&str] = &["target", ".verus", ".git"];
