@@ -1,5 +1,21 @@
 {
-  "approvals": [],
+  "approvals": [
+    {
+      "review": "R2",
+      "approver": "Example Approver",
+      "approver_email": "approver@example.com",
+      "author": "Example Author",
+      "author_email": "author@example.com",
+      "date": "2027-01-01",
+      "files": {
+        "open-pdd.toml": "11aa4059836a49bf6b002dce37f0c932a892b730934f25c1d032605a8b4290bd"
+      },
+      "via": "tui:claude-code",
+      "code": "985026d4b6",
+      "change_request": "CR-002",
+      "note": "Example record, fictional names"
+    }
+  ],
   "decisions": [
     {
       "change_request": "CR-001",
@@ -11,6 +27,19 @@
       "code": "877dbfdb27",
       "author": "Example Author",
       "author_email": "author@example.com",
+      "note": "Example record, fictional names"
+    },
+    {
+      "change_request": "CR-002",
+      "decision": "accepted",
+      "approver": "Example Approver",
+      "approver_email": "approver@example.com",
+      "date": "2027-01-01",
+      "via": "tui:claude-code",
+      "code": "985026d4b6",
+      "author": "Example Author",
+      "author_email": "author@example.com",
+      "proposal_sha256": "1b3ab4c00f3b67835a5ee087520ea3a06bc8328eeddb34a476c50a05f96b868a",
       "note": "Example record, fictional names"
     }
   ]
