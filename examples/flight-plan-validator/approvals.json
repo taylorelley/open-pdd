@@ -1,0 +1,17 @@
+{
+  "approvals": [],
+  "decisions": [
+    {
+      "change_request": "CR-001",
+      "decision": "accepted",
+      "approver": "Example Approver",
+      "approver_email": "approver@example.com",
+      "date": "2027-01-01",
+      "via": "tui:claude-code",
+      "code": "d333c451fd",
+      "author": "Example Author",
+      "author_email": "author@example.com",
+      "note": "Example record, fictional names"
+    }
+  ]
+}
