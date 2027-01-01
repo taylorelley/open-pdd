@@ -122,7 +122,12 @@ pub fn run(p: &Project) -> GateResult {
                 let ls = links.get(&r.id).map(Vec::as_slice).unwrap_or_default();
                 if ls.is_empty() {
                     f.error(loc, format!("{} is labelled proved but nothing the prover checks is linked to it: bind a [[contract]], or cite [{}] on a lemma with an ensures or on a spec function a bound contract calls (a comment elsewhere proves nothing)", r.id, r.id));
-                } else if ls.iter().all(|l| l.kind == LinkKind::BuiltIn) {
+                } else if ls.iter().all(|l| l.kind == LinkKind::Example) {
+                    f.error(loc, format!("{} is labelled proved but only worked examples cite it ({}): each shows one case, not the requirement", r.id, ls.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", ")));
+                } else if ls
+                    .iter()
+                    .all(|l| matches!(l.kind, LinkKind::BuiltIn | LinkKind::Example))
+                {
                     f.warn(loc, format!("{} rests only on the prover's built-in checks (overflow, bounds, panics, termination): check that it asks for nothing more", r.id));
                 } else if ls.iter().all(|l| !l.locked) {
                     f.warn(loc, format!("{} rests only on {}, outside the locked files: what it states can change without review", r.id, ls.iter().map(|l| format!("{} ({})", l.name, l.location)).collect::<Vec<_>>().join(", ")));

@@ -39,7 +39,7 @@ tool qualification level is not claimed **[verify]**.
 
 | ID | Requirement | Shown by |
 |---|---|---|
-| TOR-TRACE-01 | A requirement whose label's evidence is missing fails: proved without a bound contract, a lemma with an `ensures`, a spec function a bound contract calls, or (only where the requirement asks for no more) the prover's built-in checks; tested without a citing test function that is not ignored, empty or behind a cfg; assumed without a covering register entry. | KAT-TRACE-01, -02, -06, -07, -08, -09; `tests/gates.rs` |
+| TOR-TRACE-01 | A requirement whose label's evidence is missing fails: proved without a bound contract, a lemma with an `ensures`, a spec function a bound contract calls, or (only where the requirement asks for no more) the prover's built-in checks (worked examples alone are not enough); tested without a citing test function that is not ignored, empty or behind a cfg; assumed without a covering register entry. | KAT-TRACE-01, -02, -06, -07, -08, -09, -10; `tests/gates.rs` |
 | TOR-TRACE-02 | A requirement with no evidence label, an unknown label, a label the profile level does not allow, or a duplicate ID fails. A trusted-register identifier defined more than once fails, since a sign-off or exclusion naming it would be ambiguous. | KAT-TRACE-03, -05; `tests/gates.rs` |
 | TOR-TRACE-03 | Code, tests, register entries or contract bindings that cite an undefined requirement fail. | KAT-TRACE-04; `tests/gates.rs` |
 

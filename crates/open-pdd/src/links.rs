@@ -19,6 +19,9 @@ pub enum LinkKind {
     Clause,
     /// A proof function with an `ensures` cites it.
     Lemma,
+    /// A worked example or satisfiability lemma (`example_..`, `sat_..`): it
+    /// shows one case, so it never stands for a whole requirement.
+    Example,
     /// A Kani proof harness cites it.
     Harness,
     /// The prover's own checks (overflow, bounds, termination).
@@ -171,9 +174,14 @@ pub fn proof_links(p: &Project) -> BTreeMap<String, Vec<Link>> {
             if h.kind != FnKind::Proof || ensures.iter().all(|c| c == "true") {
                 continue;
             }
+            let one_case = h.name.starts_with("example_") || h.name.starts_with("sat_");
             for id in p.citations(item(s, &h)) {
                 out.entry(id).or_default().push(Link {
-                    kind: LinkKind::Lemma,
+                    kind: if one_case {
+                        LinkKind::Example
+                    } else {
+                        LinkKind::Lemma
+                    },
                     name: h.name.clone(),
                     location: format!("{}:{}", s.rel, h.line),
                     requires: one_line(h.clauses("requires")),

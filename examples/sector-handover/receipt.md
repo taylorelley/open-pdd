@@ -6,23 +6,111 @@ Standards profile: Generic (no compliance standard) (`generic`).
 
 Assurance level (from the configuration): AL3 (illustrative example, no safety assessment done).
 
-Each requirement is **proved** (Verus checks the bound contract or cited spec for every input), **tested** (requirement-based tests, with any trusted code listed below) or **assumed** (a trusted-boundary entry, with its own covering evidence and sign-off).
+The evidence planned for each requirement is **proved** (Verus checks the bound contract or cited spec for every input), **tested** (requirement-based tests, with any trusted code listed below) or **assumed** (a trusted-boundary entry, with its own covering evidence and sign-off).
+
+**This receipt is the evidence plan, not a result.** It does not say that any proof or test passed. The receipt of a run (`open-pdd receipt --with-results`) says that, for one commit.
 
 ## Requirements
 
-| Requirement | Summary | Evidence | Where |
+| Requirement | Summary | Planned evidence | Where |
 |---|---|---|---|
-| HO-01 | Single control. Every tracked flight is controlled by exactly one sector at all times, and that sector is one ... | proved | contract of `new_handover`; spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M12; trusted TCB-01 |
-| HO-02 | Offer rules. Only the controlling sector may offer a flight, only to a different known sector, and only when ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M03, M04; spec mutants S03 (rejected by lemma_offer_rules), S07 (rejected by lemma_offer_rules); trusted TCB-05 |
-| HO-03 | No transfer without acceptance. Control of a flight changes only when the sector named in an open offer ... | proved | contract of `step`; spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M01, M11; spec mutants S01 (rejected by lemma_no_transfer_without_acceptance); trusted TCB-05 |
-| HO-04 | Timeout. An offer that has not been accepted within `OFFER_TIMEOUT` time units (synthetic: 120) lapses at the ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M02, M05; spec mutants S02 (rejected by lemma_handover_can_happen); trusted TCB-04 |
-| HO-05 | Reject and cancel. The sector named in an open offer may reject it, and the controlling sector may cancel it ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M06, M08; spec mutants S04 (rejected by lemma_no_transfer_without_acceptance, lemma_reject_cancel_rules); trusted TCB-05 |
-| HO-06 | Derived requirement: a refused event never changes control and never opens or changes an offer. Apart from ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; spec mutants S06 (rejected by lemma_refused_changes_nothing) |
-| HO-07 | Derived requirement: an event stamped earlier than the latest event already processed for that flight is ... | proved | spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M07; spec mutants S05 (rejected by lemma_refused_changes_nothing); trusted TCB-04 |
-| HO-08 | Whole histories. HO-01 to HO-07 hold over any sequence of events, not only one step at a time: from a valid ... | proved | contract of `run_events`; spec cited in `src/spec/verified.rs`, `src/spec.rs`; tests in `tests/compiled.rs`; mutants M13 |
-| HO-09 | Many flights. The system tracks up to `MAX_FLIGHTS` flights (synthetic: 256). An event for one flight never ... | proved | contract of `new`, `len`, `flight`, `add_flight`, `step_flight`; spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M09 |
-| HO-10 | Robustness. For every possible input, the core never panics, never overflows, never indexes outside a vector ... | proved | spec cited in `src/spec/verified.rs`; tests in `tests/compiled.rs`; mutants M10; trusted TCB-01 |
+| HO-01 | Single control. Every tracked flight is controlled by exactly one sector at all times, and that sector is one ... | proved | contract of `new_handover`; 2 lemmas; tests in `tests/compiled.rs`; mutants M12; trusted TCB-01 |
+| HO-02 | Offer rules. Only the controlling sector may offer a flight, only to a different known sector, and only when ... | proved | 4 lemmas; part of a contract (below); tests in `tests/compiled.rs`; mutants M03, M04; spec mutants S03 (rejected by lemma_offer_rules), S07 (rejected by lemma_offer_rules); trusted TCB-05 |
+| HO-03 | No transfer without acceptance. Control of a flight changes only when the sector named in an open offer ... | proved | contract of `step`; 2 lemmas; tests in `tests/compiled.rs`; mutants M01, M11; spec mutants S01 (rejected by lemma_no_transfer_without_acceptance); trusted TCB-05 |
+| HO-04 | Timeout. An offer that has not been accepted within `OFFER_TIMEOUT` time units (synthetic: 120) lapses at the ... | proved | 2 lemmas; part of a contract (below); tests in `tests/compiled.rs`; mutants M02, M05; spec mutants S02 (rejected by lemma_handover_can_happen); trusted TCB-04 |
+| HO-05 | Reject and cancel. The sector named in an open offer may reject it, and the controlling sector may cancel it ... | proved | 1 lemma; part of a contract (below); tests in `tests/compiled.rs`; mutants M06, M08; spec mutants S04 (rejected by lemma_no_transfer_without_acceptance, lemma_reject_cancel_rules); trusted TCB-05 |
+| HO-06 | Derived requirement: a refused event never changes control and never opens or changes an offer. Apart from ... | proved | 1 lemma; part of a contract (below); tests in `tests/compiled.rs`; spec mutants S06 (rejected by lemma_refused_changes_nothing) |
+| HO-07 | Derived requirement: an event stamped earlier than the latest event already processed for that flight is ... | proved | 1 lemma; part of a contract (below); tests in `tests/compiled.rs`; mutants M07; spec mutants S05 (rejected by lemma_refused_changes_nothing); trusted TCB-04 |
+| HO-08 | Whole histories. HO-01 to HO-07 hold over any sequence of events, not only one step at a time: from a valid ... | proved | contract of `run_events`; 1 lemma; tests in `tests/compiled.rs`; mutants M13 |
+| HO-09 | Many flights. The system tracks up to `MAX_FLIGHTS` flights (synthetic: 256). An event for one flight never ... | proved | contract of `new`, `len`, `flight`, `add_flight`, `step_flight`; tests in `tests/compiled.rs`; mutants M09 |
+| HO-10 | Robustness. For every possible input, the core never panics, never overflows, never indexes outside a vector ... | proved | built-in checks on `src/spec/verified.rs`; tests in `tests/compiled.rs`; mutants M10; trusted TCB-01 |
 | HO-11 | Text messages. Messages arrive as text in the form `OFFER <by> <to>`, `ACCEPT <by>`, `REJECT <by>`, `CANCEL` ... | tested | tests in `tests/shell.rs`; trusted TCB-01 |
+
+## What Verus checks for each requirement
+
+These statements, and nothing else, are what "proved" means here. Compare each with the requirement: the prover cannot tell whether they say what was wanted.
+
+### HO-01
+
+Single control. Every tracked flight is controlled by exactly one sector at all times, and that sector is one ...
+
+- Contract of `new_handover`: ensures `new_handover_post(controller, now, r)`
+- Lemma `lemma_step_keeps_well_formed` (src/spec.rs:322): ensures `well_formed(h) ==> well_formed(spec_step(h, e, now).0)`
+- Lemma `lemma_exactly_one_controller` (src/spec.rs:331): given `well_formed(h)`, ensures `exists|s: u8| is_sector(s) && #[trigger] controls(h, s)`, `forall|s1: u8`, `s2: u8| #[trigger] controls(h, s1) && #[trigger] controls(h, s2) ==> s1 == s2`, `forall|s: u8| #[trigger] offered_to(h, s) ==> !controls(h, s)`
+- Defined by: `is_sector` (src/spec.rs:60), `well_formed` (src/spec.rs:137), `spec_step` (src/spec.rs:178), `table_inv` (src/spec.rs:594), `new_handover_post` (src/spec.rs:612), `add_flight_post` (src/spec.rs:652), `step_flight_post` (src/spec.rs:684)
+
+### HO-02
+
+Offer rules. Only the controlling sector may offer a flight, only to a different known sector, and only when ...
+
+- Lemma `lemma_step_keeps_well_formed` (src/spec.rs:322): ensures `well_formed(h) ==> well_formed(spec_step(h, e, now).0)`
+- Lemma `lemma_exactly_one_controller` (src/spec.rs:331): given `well_formed(h)`, ensures `exists|s: u8| is_sector(s) && #[trigger] controls(h, s)`, `forall|s1: u8`, `s2: u8| #[trigger] controls(h, s1) && #[trigger] controls(h, s2) ==> s1 == s2`, `forall|s: u8| #[trigger] offered_to(h, s) ==> !controls(h, s)`
+- Lemma `lemma_offer_rules` (src/spec.rs:398): given `well_formed(h)`, ensures `spec_step(h, e, now).1 == Outcome::Offered ==>`
+- Lemma `lemma_handover_can_happen` (src/spec.rs:485): ensures `({ let h0 = Handover { controller: 1, phase: Phase::Steady, clock: 0 }; let h1 = spec_step(h0, Event::Offer { by: 1, to: 2 }, 10); let h2 = spec_step(h1.0, Event::Accept { by: 2 }, 20); &&& h1.1 == Outcome::Offered &&& h1.0.controller == 1 &&& h2.1 == Outcome::Transferred &&& h2.0.controller == 2 &&& spec_step(h1.0, Event::Tick, 129).1 == Outcome::NoChange &&& spec_step(h1.0, Event::Tick, 130).1 == Outcome::Lapsed &&& spec_step(h1.0, Event::Accept { by: 2 }, 130).0.controller == 1 })`
+- Defined by, as part of the contract of `add_flight` and `new_handover` and `new` and `run_events` and `step_flight` and `step`: `well_formed` (src/spec.rs:137), `spec_step` (src/spec.rs:178), `step_post` (src/spec.rs:604)
+
+### HO-03
+
+No transfer without acceptance. Control of a flight changes only when the sector named in an open offer ...
+
+- Contract of `step`: ensures `step_post(h, e, now, r)`
+- Lemma `lemma_no_transfer_without_acceptance` (src/spec.rs:343): given `well_formed(h)`, ensures `(spec_step(h, e, now).0.controller != h.controller) <==> (spec_step(h, e, now).1 == Outcome::Transferred)`, `spec_step(h, e, now).1 == Outcome::Transferred ==>`
+- Lemma `lemma_handover_can_happen` (src/spec.rs:485): ensures `({ let h0 = Handover { controller: 1, phase: Phase::Steady, clock: 0 }; let h1 = spec_step(h0, Event::Offer { by: 1, to: 2 }, 10); let h2 = spec_step(h1.0, Event::Accept { by: 2 }, 20); &&& h1.1 == Outcome::Offered &&& h1.0.controller == 1 &&& h2.1 == Outcome::Transferred &&& h2.0.controller == 2 &&& spec_step(h1.0, Event::Tick, 129).1 == Outcome::NoChange &&& spec_step(h1.0, Event::Tick, 130).1 == Outcome::Lapsed &&& spec_step(h1.0, Event::Accept { by: 2 }, 130).0.controller == 1 })`
+- Defined by: `spec_step` (src/spec.rs:178), `step_post` (src/spec.rs:604)
+
+### HO-04
+
+Timeout. An offer that has not been accepted within `OFFER_TIMEOUT` time units (synthetic: 120) lapses at the ...
+
+- Lemma `lemma_timeout_reverts` (src/spec.rs:365): given `well_formed(h)`, `h.clock <= now`, `offer_lapsed(h, now)`, ensures `spec_step(h, e, now).0.controller == h.controller`, `match spec_step(h, e, now).0.phase`
+- Lemma `lemma_handover_can_happen` (src/spec.rs:485): ensures `({ let h0 = Handover { controller: 1, phase: Phase::Steady, clock: 0 }; let h1 = spec_step(h0, Event::Offer { by: 1, to: 2 }, 10); let h2 = spec_step(h1.0, Event::Accept { by: 2 }, 20); &&& h1.1 == Outcome::Offered &&& h1.0.controller == 1 &&& h2.1 == Outcome::Transferred &&& h2.0.controller == 2 &&& spec_step(h1.0, Event::Tick, 129).1 == Outcome::NoChange &&& spec_step(h1.0, Event::Tick, 130).1 == Outcome::Lapsed &&& spec_step(h1.0, Event::Accept { by: 2 }, 130).0.controller == 1 })`
+- Defined by, as part of the contract of `run_events` and `step_flight` and `step`: `offer_lapsed` (src/spec.rs:146), `advance` (src/spec.rs:155), `spec_step` (src/spec.rs:178), `step_post` (src/spec.rs:604)
+
+### HO-05
+
+Reject and cancel. The sector named in an open offer may reject it, and the controlling sector may cancel it ...
+
+- Lemma `lemma_reject_cancel_rules` (src/spec.rs:427): given `well_formed(h)`, ensures `spec_step(h, e, now).1 == Outcome::Rejected ==>`
+- Defined by, as part of the contract of `run_events` and `step_flight` and `step`: `no_offer_refusal` (src/spec.rs:169), `spec_step` (src/spec.rs:178), `step_post` (src/spec.rs:604)
+
+### HO-06
+
+Derived requirement: a refused event never changes control and never opens or changes an offer. Apart from ...
+
+- Lemma `lemma_refused_changes_nothing` (src/spec.rs:457): ensures `is_refused(spec_step(h, e, now).1) ==>`
+- Defined by, as part of the contract of `run_events` and `step_flight` and `step`: `no_offer_refusal` (src/spec.rs:169), `step_post` (src/spec.rs:604)
+
+### HO-07
+
+Derived requirement: an event stamped earlier than the latest event already processed for that flight is ...
+
+- Lemma `lemma_refused_changes_nothing` (src/spec.rs:457): ensures `is_refused(spec_step(h, e, now).1) ==>`
+- Defined by, as part of the contract of `run_events` and `step_flight` and `step`: `spec_step` (src/spec.rs:178), `step_post` (src/spec.rs:604)
+
+### HO-08
+
+Whole histories. HO-01 to HO-07 hold over any sequence of events, not only one step at a time: from a valid ...
+
+- Contract of `run_events`: ensures `run_events_post(h, events@, r)`
+- Lemma `lemma_history` (src/spec.rs:536): given `well_formed(h)`, ensures `well_formed(run(h, es))`, `(exists|i: int| is_last_transfer(h, es, i)) || (run(h, es).controller == h.controller && forall|j: int| 0 <= j < es.len() ==> #[trigger] outcome_at(h, es, j) != Outcome::Transferred)`
+- Defined by: `run` (src/spec.rs:508), `run_events_post` (src/spec.rs:624)
+
+### HO-09
+
+Many flights. The system tracks up to `MAX_FLIGHTS` flights (synthetic: 256). An event for one flight never ...
+
+- Contract of `new`: ensures `table_new_post(r.view_flights())`
+- Contract of `len`: ensures `table_len_post(self.view_flights(), r)`
+- Contract of `flight`: ensures `table_flight_post(self.view_flights(), idx, r)`
+- Contract of `add_flight`: ensures `add_flight_post(old(self).view_flights(), final(self).view_flights(), controller, now, r)`
+- Contract of `step_flight`: ensures `step_flight_post(old(self).view_flights(), final(self).view_flights(), idx, e, now, r)`
+- Defined by: `view_flights` (src/spec.rs:587), `table_inv` (src/spec.rs:594), `table_new_post` (src/spec.rs:630), `table_len_post` (src/spec.rs:636), `table_flight_post` (src/spec.rs:642), `add_flight_post` (src/spec.rs:652), `step_flight_post` (src/spec.rs:684)
+
+### HO-10
+
+Robustness. For every possible input, the core never panics, never overflows, never indexes outside a vector ...
+
+- Built-in checks on `src/spec/verified.rs` only: no arithmetic overflow, no out-of-bounds access, no reachable panic, every loop ends
 
 ## Trusted items
 
@@ -34,6 +122,12 @@ Each requirement is **proved** (Verus checks the bound contract or cited spec fo
 | TCB-03 | ghost-code erasure and compilation. Verus erases specs and proofs, then rustc compiles ... | - | `tests/compiled.rs` runs against the compiled code, including 200,000 random events ... | _pending_ |
 | TCB-04 | the time stamps passed to the core (`now`), which come from the caller's clock. | HO-04, HO-07 | none in this example. A real system would need a monotonic, monitored time source and its ... | _pending_ |
 | TCB-06 | the `open-pdd` gate tool (`crates/open-pdd`): `spec-lock`, `trace`, `escape-hatch` ... | - | `crates/open-pdd/tests/gates.rs`: each gate fails on a planted defect, including spec ... | _pending_ |
+
+## Code review (R7)
+
+No prover checks these files, so they rest on tests and on a person reading them: `src/lib.rs`, `src/shell.rs`, `tests/compiled.rs`, `tests/shell.rs`.
+
+Status: **not recorded**.
 
 ## Verification run
 

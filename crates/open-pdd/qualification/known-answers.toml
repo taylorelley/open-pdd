@@ -366,6 +366,30 @@ proof fn never_zero(x: u8, r: u8)
 }
 """
 
+[[case]]
+id = "KAT-TRACE-10"
+tor = "TOR-TRACE-01"
+gate = "trace"
+expect = "fail"
+finding = "only worked examples cite it"
+description = "A requirement labelled proved that only a worked example cites fails: one case is not the requirement."
+relock = true
+[case.append]
+"intent.md" = """
+### KAT-03
+The result is never zero.
+
+Evidence: proved
+"""
+"src/spec.rs" = """
+verus! {
+/// [KAT-03]
+proof fn example_one()
+    ensures inc_post(0, 1),
+{ }
+}
+"""
+
 # ---- escape-hatch ---------------------------------------------------------------
 
 [[case]]

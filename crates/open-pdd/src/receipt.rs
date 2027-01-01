@@ -1,7 +1,8 @@
 //! `open-pdd receipt`: what the reviewer reads instead of the code.
 
 use crate::gates::{spec_lock, tools};
-use crate::project::Project;
+use crate::links::{self, Link, LinkKind};
+use crate::project::{Project, Role};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -36,6 +37,27 @@ pub struct Receipt {
     pub approvals_problem: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<RunInfo>,
+    /// Review R7 of the code no prover checks.
+    pub code_review: CodeReview,
+}
+
+/// What review R7 covers and whether its record still holds. The record is
+/// written by `pdd_approve.py` in approvals.json under `code_reviews`.
+#[derive(Serialize)]
+pub struct CodeReview {
+    /// Source and test files that rest on a person reading them.
+    pub files: Vec<String>,
+    /// `current`, `out of date` or `not recorded`.
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// An agent recorded it in autonomous mode: no person read the code.
+    pub by_agent: bool,
+    /// Files added, changed or removed since the record.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -70,7 +92,17 @@ pub struct ObjectiveRow {
 pub struct ReqRow {
     pub id: String,
     pub summary: String,
+    /// The label from the requirements file: what kind of evidence is
+    /// planned. It says nothing about whether that evidence exists.
     pub evidence: String,
+    /// What the recorded gate results show for it: `not assessed` without
+    /// results, else `shown`, `failed` or `not shown`.
+    pub result: String,
+    /// Why, in words.
+    pub result_reason: String,
+    /// What the prover checks for it, for a requirement labelled proved.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub claims: Vec<Link>,
     #[serde(rename = "where")]
     pub where_: Vec<String>,
 }
@@ -86,6 +118,12 @@ pub struct RegRow {
 
 #[derive(Serialize)]
 pub struct RunInfo {
+    /// The commit the sources were at, and whether they had changes that
+    /// are not in it. `None` outside a git checkout.
+    pub commit: Option<String>,
+    pub uncommitted: Vec<String>,
+    /// SHA-256 over every file the gates read.
+    pub inputs_sha256: String,
     pub gates: Vec<GateLine>,
     pub verus_version: Option<String>,
     /// Coverage tool versions, from the coverage gate's result.
@@ -102,6 +140,8 @@ pub struct GateLine {
     pub gate: String,
     pub status: String,
     pub summary: String,
+    #[serde(skip)]
+    pub data: Value,
 }
 
 #[derive(Serialize)]
@@ -117,6 +157,8 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
     let (mutants, spec_mutants) = tools::load_mutants(&p.loaded)
         .map(|m| (m.mutants, m.spec_mutants))
         .unwrap_or_default();
+    let run = with_results.then(|| run_info(p));
+    let mut links = links::proof_links(p);
     let mut requirements = Vec::new();
     for r in &p.requirements {
         let evidence = r.evidence.clone().unwrap_or_else(|| "none".into());
@@ -130,15 +172,27 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
         if !bound.is_empty() {
             w.push(format!("contract of {}", bound.join(", ")));
         }
-        if evidence == "proved" {
-            let files: Vec<String> = p
-                .verified_sources()
-                .filter(|s| p.citations(&s.text).contains(&r.id))
-                .map(|s| format!("`{}`", s.rel))
-                .collect();
-            if !files.is_empty() {
-                w.push(format!("spec cited in {}", files.join(", ")));
+        let claims = if evidence == "proved" {
+            links.remove(&r.id).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        // Names and statements are in the claims section; counts here.
+        for (kind, one, many) in [
+            (LinkKind::Lemma, "lemma", "lemmas"),
+            (LinkKind::Example, "worked example", "worked examples"),
+            (LinkKind::Harness, "harness", "harnesses"),
+        ] {
+            let n = claims.iter().filter(|l| l.kind == kind).count();
+            if n > 0 {
+                w.push(format!("{n} {}", if n == 1 { one } else { many }));
             }
+        }
+        for l in claims.iter().filter(|l| l.kind == LinkKind::BuiltIn) {
+            w.push(format!("built-in checks on `{}`", l.name));
+        }
+        if bound.is_empty() && claims.iter().any(|l| l.kind == LinkKind::Clause) {
+            w.push("part of a contract (below)".into());
         }
         let tests: Vec<String> = p
             .tests
@@ -184,10 +238,14 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
         if !tcb.is_empty() {
             w.push(format!("trusted {}", tcb.join(", ")));
         }
+        let (result, result_reason) = result_of(p, &r.id, &evidence, &claims, run.as_ref());
         requirements.push(ReqRow {
             id: r.id.clone(),
             summary: summary(&r.body),
             evidence,
+            result,
+            result_reason,
+            claims,
             where_: w,
         });
     }
@@ -202,7 +260,6 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
             signoff: e.signoff.clone(),
         })
         .collect();
-    let run = with_results.then(|| run_info(p));
     let evidence = cfg
         .evidence
         .iter()
@@ -244,7 +301,195 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
         agent_approved,
         approvals_problem,
         run,
+        code_review: code_review(p),
     }
+}
+
+/// What the gate results show for one requirement.
+fn result_of(
+    p: &Project,
+    id: &str,
+    label: &str,
+    claims: &[Link],
+    run: Option<&RunInfo>,
+) -> (String, String) {
+    let Some(run) = run else {
+        return (
+            "not assessed".into(),
+            "no gate results in this receipt".into(),
+        );
+    };
+    // The prover's verdict counts only if the other gates show it was asked
+    // the right question about the right files.
+    let needed: &[&str] = match label {
+        "proved" => &["spec-lock", "trace", "escape-hatch", "contract", "verify"],
+        "tested" => &["spec-lock", "trace", "test"],
+        "assumed" => &["spec-lock", "trace", "escape-hatch"],
+        _ => return ("not shown".into(), "no evidence label".into()),
+    };
+    let status = |g: &str| {
+        run.gates
+            .iter()
+            .find(|l| l.gate == g)
+            .map_or("not run", |l| l.status.as_str())
+    };
+    let with = |f: &dyn Fn(&str) -> bool| -> Vec<String> {
+        needed
+            .iter()
+            .filter(|g| f(status(g)))
+            .map(|g| format!("`{g}` {}", status(g)))
+            .collect()
+    };
+    let failed = with(&|s| s == "fail");
+    if !failed.is_empty() {
+        return ("failed".into(), failed.join(", "));
+    }
+    let missing = with(&|s| s != "pass");
+    if !missing.is_empty() {
+        return ("not shown".into(), missing.join(", "));
+    }
+    match label {
+        "proved" if claims.is_empty() => (
+            "not shown".into(),
+            "nothing the prover checks is linked to it".into(),
+        ),
+        "proved"
+            if claims
+                .iter()
+                .all(|c| matches!(c.kind, LinkKind::BuiltIn | LinkKind::Example)) =>
+        {
+            (
+                "shown".into(),
+                format!("{} built-in checks passed", p.backend.display_name()),
+            )
+        }
+        "proved" => (
+            "shown".into(),
+            format!("{} passed", p.backend.display_name()),
+        ),
+        "tested" => {
+            let data = run
+                .gates
+                .iter()
+                .find(|l| l.gate == "test")
+                .map(|l| &l.data["passed_by_requirement"]);
+            let named = data.and_then(|d| d.as_object()).filter(|m| !m.is_empty());
+            match named.map(|m| m.get(id).and_then(|v| v.as_array()).map_or(0, Vec::len)) {
+                Some(0) => ("not shown".into(), "no test that cites it ran".into()),
+                Some(n) => (
+                    "shown".into(),
+                    format!("{n} test{} passed", if n == 1 { "" } else { "s" }),
+                ),
+                None => (
+                    "shown".into(),
+                    "the test command passed; it does not name its tests".into(),
+                ),
+            }
+        }
+        _ => {
+            let open: Vec<&str> = p
+                .register
+                .iter()
+                .filter(|e| e.covers.iter().any(|c| c == id) && e.signoff.is_none())
+                .map(|e| e.id.as_str())
+                .collect();
+            if open.is_empty() {
+                (
+                    "shown".into(),
+                    "register entry signed off; not verified".into(),
+                )
+            } else {
+                (
+                    "not shown".into(),
+                    format!("sign-off pending: {}", open.join(", ")),
+                )
+            }
+        }
+    }
+}
+
+/// The files review R7 covers: every source file that is not part of the
+/// locked spec and not proved by a deductive prover, and every test.
+/// `pdd_approve.py` uses the same rule (a test keeps them in step).
+pub fn code_review_files(p: &Project) -> Vec<String> {
+    let verus = p.backend.name() == "verus";
+    let mut out: Vec<String> = p
+        .sources
+        .iter()
+        .filter(|s| s.role != Role::Spec && !(verus && s.verified))
+        .chain(&p.tests)
+        .map(|s| s.rel.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn code_review(p: &Project) -> CodeReview {
+    let files = code_review_files(p);
+    let mut out = CodeReview {
+        files: files.clone(),
+        status: "not recorded".into(),
+        by: None,
+        date: None,
+        by_agent: false,
+        changed: Vec::new(),
+    };
+    let Some(rec) = std::fs::read_to_string(p.loaded.resolve("approvals.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|d| d["code_reviews"].as_array()?.last().cloned())
+        .filter(|r| r["simulated"] != true)
+    else {
+        return out;
+    };
+    let empty = serde_json::Map::new();
+    let then = rec["files"].as_object().unwrap_or(&empty);
+    for f in &files {
+        let now = spec_lock::sha256_file(&p.loaded.resolve(f)).ok();
+        if then.get(f).and_then(|h| h.as_str()) != now.as_deref() {
+            out.changed.push(f.clone());
+        }
+    }
+    out.changed
+        .extend(then.keys().filter(|k| !files.contains(k)).cloned());
+    out.status = if out.changed.is_empty() {
+        "current"
+    } else {
+        "out of date"
+    }
+    .into();
+    out.by = rec["approver"].as_str().map(String::from);
+    out.date = rec["date"].as_str().map(String::from);
+    out.by_agent = rec["autonomous"] == true;
+    out
+}
+
+/// The commit checked out at `dir` and the changed files under it that are
+/// not in that commit, leaving out the receipt itself.
+fn git_state(p: &Project) -> (Option<String>, Vec<String>) {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&p.loaded.dir)
+            .args(args)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let commit = git(&["rev-parse", "HEAD"]).map(|s| s.trim().to_string());
+    let receipt = format!("/{}", p.loaded.cfg.receipt.file.trim_start_matches("./"));
+    // The whole checkout: workspace files outside the crate count too.
+    let changed = git(&["status", "--porcelain"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.get(3..))
+        .map(|f| f.trim_matches('"').to_string())
+        .filter(|f| !format!("/{f}").ends_with(&receipt))
+        .collect();
+    (commit, changed)
 }
 
 /// What approvals.json says only an agent has approved: the latest record for
@@ -398,6 +643,7 @@ fn run_info(p: &Project) -> RunInfo {
     let mut coverage_tool = None;
     let mut survived_mutants = Vec::new();
     let config_hash = spec_lock::sha256_file(&p.loaded.path).ok();
+    let inputs = p.inputs_sha256();
     for g in GATE_ORDER {
         let v: Option<Value> = std::fs::read_to_string(dir.join(format!("{g}.json")))
             .ok()
@@ -441,11 +687,13 @@ fn run_info(p: &Project) -> RunInfo {
                         .collect();
                 }
                 let summary = v["summary"].as_str().unwrap_or("").to_string();
-                let status = if v["config_sha256"].as_str() != config_hash.as_deref() {
-                    // A result from another configuration (or one that does
-                    // not say) is not evidence for this one.
+                let status = if v["config_sha256"].as_str() != config_hash.as_deref()
+                    || v["inputs_sha256"].as_str() != Some(inputs.as_str())
+                {
+                    // A result from another configuration or other sources
+                    // (or one that does not say) is not evidence for these.
                     "stale".to_string()
-                } else if summary == "not configured" {
+                } else if v["status"] == "skipped" {
                     "not configured".to_string()
                 } else {
                     v["status"].as_str().unwrap_or("unknown").to_string()
@@ -454,12 +702,14 @@ fn run_info(p: &Project) -> RunInfo {
                     gate: g.to_string(),
                     status,
                     summary,
+                    data: v["data"].clone(),
                 }
             }
             None => GateLine {
                 gate: g.to_string(),
                 status: "not run".into(),
                 summary: String::new(),
+                data: Value::Null,
             },
         };
         gates.push(line);
@@ -471,7 +721,11 @@ fn run_info(p: &Project) -> RunInfo {
             sha256: h.unwrap_or_else(|e| format!("unreadable: {e}")),
         })
         .collect();
+    let (commit, uncommitted) = git_state(p);
     RunInfo {
+        commit,
+        uncommitted,
+        inputs_sha256: inputs,
         gates,
         verus_version,
         coverage_tool,
@@ -517,6 +771,138 @@ fn shorten(s: &str, max: usize) -> String {
 
 fn cell(s: &str) -> String {
     s.replace('|', "\\|").replace('\n', " ")
+}
+
+/// The exact statements behind every requirement labelled proved.
+fn push_claims(o: &mut String, r: &Receipt, p: &Project) {
+    if r.requirements.iter().all(|q| q.claims.is_empty()) {
+        return;
+    }
+    o.push_str(&format!(
+        "\n## What {} checks for each requirement\n\nThese statements, and nothing else, are what \"proved\" means here. Compare each with the requirement: the prover cannot tell whether they say what was wanted.\n",
+        p.backend.display_name()
+    ));
+    for q in r.requirements.iter().filter(|q| !q.claims.is_empty()) {
+        o.push_str(&format!("\n### {}\n\n{}\n\n", q.id, q.summary));
+        for c in q
+            .claims
+            .iter()
+            .filter(|c| !matches!(c.kind, LinkKind::Clause | LinkKind::Example))
+        {
+            let list = |v: &[String]| {
+                v.iter()
+                    .map(|x| format!("`{x}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let pre = if c.requires.is_empty() {
+                String::new()
+            } else {
+                format!("given {}, ", list(&c.requires))
+            };
+            o.push_str(&match c.kind {
+                LinkKind::Contract => format!(
+                    "- Contract of `{}`: {pre}{}\n",
+                    c.name,
+                    if c.ensures.is_empty() {
+                        "**no clause is bound**".to_string()
+                    } else {
+                        format!("ensures {}", list(&c.ensures))
+                    }
+                ),
+                LinkKind::Lemma => format!(
+                    "- Lemma `{}` ({}{}): {pre}ensures {}\n",
+                    c.name,
+                    c.location,
+                    if c.locked { "" } else { ", **not locked**" },
+                    list(&c.ensures)
+                ),
+                LinkKind::Harness => format!("- Harness `{}` ({})\n", c.name, c.location),
+                _ => format!(
+                    "- Built-in checks on `{}` only: {}\n",
+                    c.name,
+                    c.ensures.join(", ")
+                ),
+            });
+        }
+        let defs: Vec<String> = q
+            .claims
+            .iter()
+            .filter(|c| c.kind == LinkKind::Clause)
+            .map(|c| format!("`{}` ({})", c.name, c.location))
+            .collect();
+        if !defs.is_empty() {
+            let of: std::collections::BTreeSet<String> = q
+                .claims
+                .iter()
+                .filter(|c| c.kind == LinkKind::Clause)
+                .flat_map(|c| &c.ensures)
+                .filter_map(|e| e.strip_prefix("part of the contract of "))
+                .flat_map(|e| e.split(", "))
+                .map(|f| format!("`{f}`"))
+                .collect();
+            let only_part = !q.claims.iter().any(|c| c.kind == LinkKind::Contract);
+            o.push_str(&format!(
+                "- Defined by{}: {}\n",
+                if only_part {
+                    format!(
+                        ", as part of the contract of {}",
+                        of.into_iter().collect::<Vec<_>>().join(" and ")
+                    )
+                } else {
+                    String::new()
+                },
+                defs.join(", ")
+            ));
+        }
+        let examples = q
+            .claims
+            .iter()
+            .filter(|c| c.kind == LinkKind::Example)
+            .count();
+        if examples > 0 {
+            o.push_str(&format!(
+                "- Worked examples, each one case: {examples} (`open-pdd receipt --json` lists them)\n"
+            ));
+        }
+    }
+}
+
+fn push_code_review(o: &mut String, c: &CodeReview) {
+    o.push_str("\n## Code review (R7)\n\nNo prover checks these files, so they rest on tests and on a person reading them: ");
+    o.push_str(
+        &c.files
+            .iter()
+            .map(|f| format!("`{f}`"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    if c.files.is_empty() {
+        o.push_str("none");
+    }
+    o.push_str(".\n\n");
+    let who = format!(
+        "{} on {}{}",
+        cell(c.by.as_deref().unwrap_or("?")),
+        c.date.as_deref().unwrap_or("?"),
+        if c.by_agent {
+            " (an agent; no person has read the code)"
+        } else {
+            ""
+        }
+    );
+    o.push_str(&match c.status.as_str() {
+        "current" => format!("Status: reviewed by {who}, and unchanged since.\n"),
+        "out of date" => format!(
+            "Status: **out of date**. Reviewed by {who}; added, changed or removed since: {}.\n",
+            c.changed
+                .iter()
+                .map(|f| format!("`{f}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        _ => "Status: **not recorded**.\n".to_string(),
+    });
 }
 
 pub fn markdown(r: &Receipt, p: &Project) -> String {
@@ -590,19 +976,57 @@ pub fn markdown(r: &Receipt, p: &Project) -> String {
             ));
         }
     }
-    o.push_str(&format!("Each requirement is **proved** ({}), **tested** (requirement-based tests, with any trusted code listed below) or **assumed** (a trusted-boundary entry, with its own covering evidence and sign-off).\n\n", p.backend.proved_meaning()));
-    o.push_str(
-        "## Requirements\n\n| Requirement | Summary | Evidence | Where |\n|---|---|---|---|\n",
-    );
-    for q in &r.requirements {
-        o.push_str(&format!(
-            "| {} | {} | {} | {} |\n",
-            q.id,
-            cell(&q.summary),
-            q.evidence,
-            cell(&q.where_.join("; "))
-        ));
+    o.push_str(&format!("The evidence planned for each requirement is **proved** ({}), **tested** (requirement-based tests, with any trusted code listed below) or **assumed** (a trusted-boundary entry, with its own covering evidence and sign-off).\n\n", p.backend.proved_meaning()));
+    match &r.run {
+        None => {
+            o.push_str("**This receipt is the evidence plan, not a result.** It does not say that any proof or test passed. The receipt of a run (`open-pdd receipt --with-results`) says that, for one commit.\n\n");
+            o.push_str("## Requirements\n\n| Requirement | Summary | Planned evidence | Where |\n|---|---|---|---|\n");
+            for q in &r.requirements {
+                o.push_str(&format!(
+                    "| {} | {} | {} | {} |\n",
+                    q.id,
+                    cell(&q.summary),
+                    q.evidence,
+                    cell(&q.where_.join("; "))
+                ));
+            }
+        }
+        Some(run) => {
+            let n = |s: &str| r.requirements.iter().filter(|q| q.result == s).count();
+            o.push_str(&format!(
+                "**Result of this run:** {} of {} requirements shown, {} failed, {} not shown. Commit: {}.\n\n",
+                n("shown"),
+                r.requirements.len(),
+                n("failed"),
+                n("not shown"),
+                match (&run.commit, run.uncommitted.len()) {
+                    (None, _) => "unknown (not a git checkout)".to_string(),
+                    (Some(c), 0) => format!("`{c}`"),
+                    (Some(c), k) => format!("`{c}` **with {k} uncommitted file(s)**, so this result is not for that commit"),
+                }
+            ));
+            o.push_str("## Requirements\n\n| Requirement | Summary | Planned evidence | Result in this run | Where |\n|---|---|---|---|---|\n");
+            for q in &r.requirements {
+                o.push_str(&format!(
+                    "| {} | {} | {} | {} | {} |\n",
+                    q.id,
+                    cell(&q.summary),
+                    q.evidence,
+                    cell(&format!(
+                        "{}: {}",
+                        if q.result == "failed" {
+                            "**FAILED**"
+                        } else {
+                            &q.result
+                        },
+                        q.result_reason
+                    )),
+                    cell(&q.where_.join("; "))
+                ));
+            }
+        }
     }
+    push_claims(&mut o, r, p);
     o.push_str("\n## Trusted items\n\n| Entry | What | Covers | Covering evidence | Sign-off |\n|---|---|---|---|---|\n");
     for e in &r.register {
         o.push_str(&format!(
@@ -618,6 +1042,7 @@ pub fn markdown(r: &Receipt, p: &Project) -> String {
             cell(e.signoff.as_deref().unwrap_or("_pending_"))
         ));
     }
+    push_code_review(&mut o, &r.code_review);
     if !r.evidence.is_empty() {
         o.push_str("\n## External evidence\n\nCited in the configuration and checked by the `evidence` gate: each record exists and its SHA-256 matches. open-pdd does not interpret the record; its verdicts are for the reviewer.\n\n| Requirement | Kind | Record | Producer | File | SHA-256 |\n|---|---|---|---|---|---|\n");
         for e in &r.evidence {
@@ -659,7 +1084,22 @@ pub fn markdown(r: &Receipt, p: &Project) -> String {
             "\n## Verification run\n\nNot part of the committed receipt. Each CI run adds gate results, tool versions and locked-file hashes with `open-pdd receipt --with-results` and keeps that receipt as a build artefact.\n",
         ),
         Some(run) => {
-            o.push_str("\n## Verification run\n\n| Gate | Result | Summary |\n|---|---|---|\n");
+            o.push_str(&format!(
+                "\n## Verification run\n\nSHA-256 over every file the gates read: `{}`. A result from other files shows as stale.\n",
+                run.inputs_sha256
+            ));
+            if !run.uncommitted.is_empty() {
+                o.push_str(&format!(
+                    "\nNot in the commit: {}.\n",
+                    run.uncommitted
+                        .iter()
+                        .take(20)
+                        .map(|f| format!("`{f}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            o.push_str("\n| Gate | Result | Summary |\n|---|---|---|\n");
             for g in &run.gates {
                 o.push_str(&format!("| `{}` | {} | {} |\n", g.gate, g.status, cell(&g.summary)));
             }
