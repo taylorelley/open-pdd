@@ -277,6 +277,7 @@ fn run(a: Args) -> Result<bool, String> {
             if a.starter {
                 println!("  open-pdd {at}doctor        what is missing on this machine");
                 println!("  open-pdd {at}check --all   every gate; only spec-lock should fail");
+                println!("  open-pdd {at}receipt       writes receipt.md; commit it, and again after each change");
                 println!(
                     "  Then change intent.md and the spec into yours. spec-lock passes once you"
                 );
