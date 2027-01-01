@@ -350,12 +350,15 @@ def written_words(words: list[str]) -> list[str]:
     if any(w.split("=", 1)[0] in RSYNC_WRITE_OPTS for w in rest[1:]):
         return words + [w.split("=", 1)[1] for w in rest[1:] if w.startswith("--") and "=" in w]
     positional = [w for w in rest[1:] if not w.startswith("-")]
+    if os.path.basename(rest[0]) == "install" and any(
+            w == "--directory" or re.fullmatch(r"-[A-Za-z]*d[A-Za-z]*", w) for w in rest[1:]):
+        return positional  # install -d creates every directory it names
     return positional[-1:] if len(positional) >= 2 else words
 
 
 SEGMENT_OPS = {"|", "||", "&&", ";", "&", "|&", ";;", "(", ")", ";&", ";;&"}
-REDIRECT_OPS = {">", ">>", ">|", "&>", "&>>", ">&"}
-INPUT_OPS = {"<", "<<", "<<<", "<&", "<>"}
+REDIRECT_OPS = {">", ">>", ">|", "&>", "&>>", ">&", "<>"}
+INPUT_OPS = {"<", "<<", "<<<", "<&"}
 
 
 HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -365,30 +368,95 @@ SHELL_CONSUMERS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "eval", "source",
                    "xargs", "env", "exec", "command", "nohup", "timeout", "nice", "time"}
 
 
-def strip_heredocs(command: str) -> str:
-    """Drop here-document bodies that are data rather than shell code.
+SHELLS = re.compile(r"\|&?\s*(?:\w+=\S*\s+|(?:sudo|doas|env|command|exec|nohup|time|nice)\s+)*(?:\S*/)?"
+                    r"(?:bash|sh|zsh|dash|ksh|fish)\b")
 
-    A body fed to a shell stays, and is checked line by line; a body fed to
-    python3 or cat is not shell, and its words (a path in a docstring, an
-    apostrophe) would otherwise be read as commands. The redirection of
+
+def substitutions(text: str) -> list[str]:
+    """The commands in `$(...)` and backquotes, which the shell runs even inside
+    a here-document whose delimiter is not quoted."""
+    out = [m.group(1) for m in re.finditer(r"(?<!\\)`([^`]*)`", text)]
+    i = text.find("$(")
+    while i >= 0:
+        depth, j = 1, i + 2
+        while j < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[j], 0)
+            j += 1
+        out.append(text[i + 2:j - 1] if not depth else text[i + 2:])
+        i = text.find("$(", j)
+    return out
+
+
+def plain_commands(command: str) -> str:
+    """The command on one line, without what the shell does not run.
+
+    Comments go; newlines become `;`. A here-document body fed to a shell
+    stays, so its lines are checked as commands. A body fed to python3 or cat
+    is data, and its words (a path in a docstring, an apostrophe) would
+    otherwise be read as commands, so it goes, except for any command
+    substitution the shell would run in it. The redirection of
     `cat > file <<EOF` is on the command line, so it is still checked. Code
     run by an interpreter is not inspected, as with `python3 script.py`.
+    Quotes are followed, so a `#` or `<<EOF` inside a string is only text.
     """
-    lines, out, i = command.split("\n"), [], 0
-    while i < len(lines):
-        line = lines[i]
-        out.append(line)
+    out: list[str] = []
+    pending: list[tuple[str, bool, bool]] = []  # (delimiter, quoted, fed to a shell)
+    quote, i, line = "", 0, 0  # line: where the current command line starts in out
+    while i < len(command):
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                out.append(command[i:i + 2])
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+            out.append(" ; " if c == "\n" else c)
+        elif c == "\\":
+            if command[i + 1:i + 2] != "\n":  # backslash-newline joins two lines
+                out.append(command[i:i + 2])
+            i += 2
+            continue
+        elif c in "'\"":
+            quote = c
+            out.append(c)
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|()"):
+            while i < len(command) and command[i] != "\n":
+                i += 1
+            continue
+        elif c == "<" and command.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            continue
+        elif c == "<" and (m := HEREDOC.match(command, i)):
+            before = re.split(r"[;&|(]", "".join(out[line:]))[-1].split()
+            end = command.find("\n", i)
+            rest = command[i:end if end >= 0 else len(command)]
+            shell = bool(before and os.path.basename(before[0]) in SHELL_CONSUMERS or SHELLS.search(rest))
+            pending.append((m.group(2), bool(m.group(1)), shell))
+            out.append(m.group(0))
+            i = m.end()
+            continue
+        elif c == "\n":
+            out.append(" ; ")
+            i += 1
+            for word, quoted, shell in pending:
+                lines = command[i:].split("\n")
+                end = next((n for n, x in enumerate(lines) if x.strip() == word), None)
+                if end is None:
+                    break  # no such delimiter: check what follows as commands
+                body = "\n".join(lines[:end])
+                if shell:
+                    out.append(plain_commands(body) + " ; ")
+                elif not quoted:
+                    out.extend(plain_commands(x) + " ; " for x in substitutions(body))
+                i += len("\n".join(lines[:end + 1])) + 1
+            pending, line = [], len(out)
+            continue
+        else:
+            out.append(c)
         i += 1
-        for m in HEREDOC.finditer(line):
-            end = i
-            while end < len(lines) and lines[end].strip() != m.group(2):
-                end += 1
-            before = re.split(r"[;&|(]", line[:m.start()])[-1].split()
-            consumer = os.path.basename(before[0]) if before else ""
-            if consumer in SHELL_CONSUMERS:
-                out.extend(lines[i:end])
-            i = end + 1
-    return "\n".join(out)
+    return "".join(out)
 
 
 def shell_segments(command: str) -> list[tuple[list[str], list[str]]] | None:
@@ -398,7 +466,8 @@ def shell_segments(command: str) -> list[tuple[list[str], list[str]]] | None:
     a write because a `>` appears elsewhere in the line. Newlines separate
     commands too. Returns None when the command cannot be tokenised.
     """
-    lexer = shlex.shlex(strip_heredocs(command).replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lexer = shlex.shlex(plain_commands(command), posix=True, punctuation_chars=True)
+    lexer.commenters = ""
     lexer.whitespace_split = True
     try:
         tokens = list(lexer)
@@ -432,8 +501,10 @@ def shell_segments(command: str) -> list[tuple[list[str], list[str]]] | None:
 def check_targets(tokens: list[str], dirs: list[pathlib.Path], root: pathlib.Path, cfg: dict,
                   locks: dict[str, str], tree_wide: bool) -> None:
     for tok in tokens:
-        for piece in re.split(r"[<>|;&\s]+", tok):  # \s: words of a quoted nested command
-            if not piece or piece.startswith("-"):
+        # The word itself (a quoted name may hold spaces), then the words of a
+        # quoted nested command.
+        for piece in dict.fromkeys([tok] + re.split(r"[<>|;&\s]+", tok)):
+            if not piece or piece.startswith("-") or len(piece) > 1000:
                 continue
             for cwd in dirs:
                 check_target(piece, cwd, root, cfg, locks, tree_wide)

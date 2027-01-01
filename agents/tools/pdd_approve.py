@@ -885,10 +885,17 @@ def drift_problem(crate: pathlib.Path, exclude: set[str]) -> str | None:
             "approve them without review. Settle those first (a change request, or restore them).")
 
 
+def review_files(latest: dict[str, dict], review: str) -> list[str]:
+    """The files a review covers: its own, and any other file that only an agent
+    approved under it (a change to a file that just pdd.lock lists)."""
+    return DEFAULT_FILES[review] + sorted(f for f, r in latest.items() if r["review"] == review
+                                          and r["autonomous"] and f not in DEFAULT_FILES[review])
+
+
 def tui_review(crate: pathlib.Path, review: str, opts: dict, who: dict):
     data = load(crate)
     latest = locked_files(data)
-    files = [f for f in DEFAULT_FILES[review] if (crate / f).exists()]
+    files = [f for f in review_files(latest, review) if (crate / f).exists()]
     if not files:
         raise Refuse(f"none of the {review} files ({', '.join(DEFAULT_FILES[review])}) exist yet.")
     author = parse_person(opts.get("author", ""))
@@ -1067,6 +1074,9 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
         why = human_mode_reason(crate, proposed_cfg if isinstance(proposed_cfg, str) else None)
         if why:
             raise Refuse(f"a person decides {cr}: {why}.")
+        if decision == "accept" and any(pathlib.PurePosixPath(f).name.lower() == "pdd-agent.json"
+                                        for f in (prop or {}).get("files", {})):
+            raise Refuse(f"a person decides {cr}: it changes pdd-agent.json, which sets who decides.")
     elif decision == "accept" and prop:
         problem = people_problem(who["person"], author, indep)
         if problem:
@@ -1090,6 +1100,10 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
             review = latest[f]["review"] if f in latest else owner_review(f)
             if review:
                 by_review.setdefault(review, []).append(f)
+            elif f in cli and who.get("agent"):
+                # No review owns it, so record it under R3, the review that locks:
+                # back in human mode a person then has to look at it.
+                by_review.setdefault("R3", []).append(f)
             elif f in cli:
                 relock_only.append(f)
         diff = proposal_diff(crate, prop)
@@ -1290,8 +1304,16 @@ def signed_switch_problem(crate: pathlib.Path, proposed_config: str) -> str | No
     current = profile_of(current_cfg.read_text()) if current_cfg.exists() else None
     if current in SIGNED_PROFILES:
         return None
-    unsigned = [label for label, rec in evidence_records(load(crate))
-                if "signature" not in rec and not rec.get("simulated")]
+    records = evidence_records(load(crate))
+    unsigned = [label for label, rec in records if "signature" not in rec and not rec.get("simulated")]
+    selfs = [label for label, rec in records if rec.get("self_approved")]
+    if not unsigned and selfs:
+        return (f"the proposal switches the profile to \"{proposed}\", which requires independent "
+                f"approvals, but {len(selfs)} existing approval record(s) are self-approved (first: {selfs[0]}); "
+                "after the switch the approvals check would reject them all, and re-approving cannot clear them "
+                "because records only append. Migration: keep the old approvals.json in git history, start a "
+                "fresh approvals.json, have someone other than the author re-record the approvals and register "
+                "sign-offs in it, and propose the profile switch again.")
     if not unsigned:
         return None
     return (f"the proposal switches the profile to \"{proposed}\", which requires "

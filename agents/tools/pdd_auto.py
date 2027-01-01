@@ -15,6 +15,8 @@ With no person to ask, the order of the workflow is checked here instead:
   R2      R1 holds; pdd_spec.py check passes; spec-review.md exists
   TCB-nn  R2 holds
   R3      R2 holds; every register entry is signed off; then pdd.lock is written
+  CR-nnn  the same, for the files the proposal changes, on the result of applying it
+A change to pdd-agent.json is always a person's decision.
 """
 
 import argparse
@@ -23,6 +25,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -37,23 +40,48 @@ def agent_name() -> tuple[str, str]:
     return "Coding agent", "agent"
 
 
-def require_review(crate: pathlib.Path, review: str) -> None:
+def require_review(crate: pathlib.Path, review: str, being_approved=()) -> None:
     latest = A.locked_files(A.load(crate))
     for f in A.DEFAULT_FILES[review]:
+        if f in being_approved:
+            continue
         p = crate / f
         if f not in latest or not p.is_file() or A.sha256(p) != latest[f]["sha256"]:
             raise A.Refuse(f"{f} is not approved at {review} as it stands; do {review} first.")
 
 
+def check_spec(crate: pathlib.Path, what: str = "") -> None:
+    if not (crate / "spec-review.md").is_file():
+        raise A.Refuse("there is no spec-review.md; do the spec check (stage 2a) first.")
+    proc = subprocess.run([sys.executable, str(HERE / "pdd_spec.py"), "check", str(crate)],
+                          capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise A.Refuse(f"pdd_spec.py check fails{what}:\n{(proc.stdout + proc.stderr).strip()}")
+
+
+def check_proposal(crate: pathlib.Path, cr: str) -> None:
+    """Hold an accepted proposal to what R2 and R3 would need, on the result of applying it."""
+    prop = A.load_proposal(crate, cr)[0]
+    files = prop["files"] if prop else {}
+    if any(f in files for f in A.DEFAULT_FILES["R2"]):
+        require_review(crate, "R1", files)
+        with tempfile.TemporaryDirectory() as tmp:
+            after = pathlib.Path(tmp) / crate.resolve().name
+            for f in {*A.DEFAULT_FILES["R1"], *A.DEFAULT_FILES["R2"], "spec-review.md"}:
+                text = files[f]["content"] if f in files else (
+                    (crate / f).read_text() if (crate / f).is_file() else None)
+                if text is not None:
+                    (after / f).parent.mkdir(parents=True, exist_ok=True)
+                    (after / f).write_text(text)
+            check_spec(after, " with the proposal applied")
+    if "trusted.md" in files:
+        require_review(crate, "R2", files)
+
+
 def check_order(crate: pathlib.Path, target: str) -> None:
     if target == "R2":
         require_review(crate, "R1")
-        if not (crate / "spec-review.md").is_file():
-            raise A.Refuse("there is no spec-review.md; do the spec check (stage 2a) first.")
-        proc = subprocess.run([sys.executable, str(HERE / "pdd_spec.py"), "check", str(crate)],
-                              capture_output=True, text=True)
-        if proc.returncode != 0:
-            raise A.Refuse(f"pdd_spec.py check fails:\n{(proc.stdout + proc.stderr).strip()}")
+        check_spec(crate)
     elif target == "R3" or target.startswith("TCB-"):
         require_review(crate, "R2")
     if target == "R3" and (crate / "trusted.md").is_file():
@@ -95,6 +123,8 @@ def main() -> int:
             lines, basis, apply = A.tui_signoff(crate, target, opts, who)
         elif re.fullmatch(r"CR-\d+", target) and word in ("accept", "reject"):
             lines, basis, apply = A.tui_change_request(crate, target, word, opts, who)
+            if word == "accept":
+                check_proposal(crate, target)
         else:
             raise A.Refuse("use R1|R2|R3 [again], TCB-nn, or CR-nnn accept|reject.")
         done = apply(A.code_of(str(crate.resolve()), *basis, name, opts["note"]))

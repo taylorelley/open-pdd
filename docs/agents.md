@@ -45,13 +45,13 @@ This writes the nine commands, the back-translator subagent and the guard plugin
 
 ### Modes: human or autonomous
 
-`pdd-agent.json` says who decides: `"mode": "human"` (the default) or `"autonomous"`, and `"autonomous_crates"` (crate paths or globs) makes only some crates autonomous. Set it by hand, or with `install <project> --mode human|autonomous`. The guard refuses an agent's attempt to change it. [`agents/workflow/modes.md`](../agents/workflow/modes.md) is what the agent follows.
+`pdd-agent.json` says who decides: `"mode": "human"` (the default) or `"autonomous"`. With `"autonomous"`, every crate that allows it is autonomous. To make only some crates autonomous, keep `"mode": "human"` and list them in `"autonomous_crates"` (crate paths or globs). Set the mode by hand, or with `install <project> --mode human|autonomous`. The guard refuses an agent's attempt to change it. [`agents/workflow/modes.md`](../agents/workflow/modes.md) is what the agent follows.
 
-- In autonomous mode the agent records R1, R2, R3, register sign-offs and change-request decisions with `pdd_auto.py`. It uses the same checks as `/pdd-approve`, needs a reason for each, and enforces the order of the stages. R3 writes `pdd.lock`.
+- In autonomous mode the agent records R1, R2, R3, register sign-offs and change-request decisions with `pdd_auto.py`. It uses the same checks as `/pdd-approve`, needs a reason for each, and enforces the order of the stages. R3 writes `pdd.lock`. An agent's change to a file that only `pdd.lock` lists is recorded under R3. Only a person can accept a change to `pdd-agent.json`.
 - Each record is marked `"autonomous": true` and names the agent, without an email. `verify`, `status`, the panels and the receipt report that no person has reviewed those items.
 - The gates, locked files and guard are the same in both modes.
 - A crate with a standards profile, or a project that requires signed or independent approvals, is always in human mode.
-- Back in human mode, `verify` fails until a person has approved, with `/pdd-approve`, everything in force that only an agent approved.
+- To go back, set `"mode": "human"` and remove any matching entry from `autonomous_crates`; `status` shows the mode in force. From then on `verify` fails until a person has approved, with `/pdd-approve`, everything in force that only an agent approved.
 
 The mode is configuration in the repository, and the guard is only a text check, so protect `pdd-agent.json` with code owners if it matters who can change it.
 

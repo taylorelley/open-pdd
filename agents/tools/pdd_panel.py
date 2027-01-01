@@ -204,9 +204,9 @@ def reviews(crate: pathlib.Path) -> tuple[list[dict], dict]:
         for f in rec.get("files", {}):
             signed[approvals.norm(f)] = "signature" in rec
     out = []
-    for review, files in approvals.DEFAULT_FILES.items():
+    for review in approvals.DEFAULT_FILES:
         rows = []
-        for f in files:
+        for f in approvals.review_files(latest, review):
             rec = latest.get(f)
             now = sha256(crate / f)
             if rec is None:
@@ -226,8 +226,8 @@ def reviews(crate: pathlib.Path) -> tuple[list[dict], dict]:
         if any(r["state"] == "changed" or (r["state"] == "missing" and r["recorded"]) for r in rows):
             state = "changed"
         elif present and all(r["state"] == "approved" for r in present):
-            state = ("simulated" if any(r.get("simulated") for r in present) else
-                     "agent-approved" if any(r.get("autonomous") for r in present) else "approved")
+            state = ("agent-approved" if any(r.get("autonomous") for r in present) else
+                     "simulated" if any(r.get("simulated") for r in present) else "approved")
         elif not any(r["exists"] for r in rows):
             state = "not started"
         else:
@@ -308,6 +308,8 @@ def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], loc
     def st(sid, label, nxt, who="agent", blocked=False):
         if autonomous and sid in ("decision", "R1", "R2", "R3", "lock", "blocked"):
             nxt, who = "the agent decides with pdd_auto.py (/pdd-auto)", "agent"
+        elif autonomous and sid == "6m" and who == "person":
+            nxt, who = "the agent inspects the flagged mutants", "agent"
         return {"id": sid, "label": label, "next": nxt, "who": who, "blocked": blocked}
 
     if changed:
@@ -375,8 +377,10 @@ def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], loc
               who="person")
 
 
-def actions(crate_arg: str, revs: list[dict], reg: list[dict], crs: list[dict], lock: dict, cfg: dict) -> list[dict]:
-    """What a person can do now. Recording acts list `pdd_approve.py tui` arguments (without code=)."""
+def actions(crate_arg: str, revs: list[dict], reg: list[dict], crs: list[dict], lock: dict, cfg: dict,
+            autonomous: bool = False) -> list[dict]:
+    """What a person can do now. Recording acts list `pdd_approve.py tui` arguments (without code=).
+    In autonomous mode they are `optional`: a person may still decide, but nothing waits for it."""
     out = [{"id": "run:fast", "kind": "run", "label": "Run gates", "args": ["run", crate_arg, "fast"]},
            {"id": "run:mutate", "kind": "run", "label": "Run mutation (slow)", "args": ["run", crate_arg, "mutate"],
             "slow": True},
@@ -400,7 +404,7 @@ def actions(crate_arg: str, revs: list[dict], reg: list[dict], crs: list[dict], 
                     continue
                 out.append({"id": f"{d}:{c['id']}", "kind": "decide", "human_only": True,
                             "label": f"{d.capitalize()} {c['id']}", "tui": [crate_arg, c["id"], d]})
-    return out
+    return [{**a, "optional": True} if autonomous and a.get("human_only") else a for a in out]
 
 
 def crate_status(crate: pathlib.Path, root: pathlib.Path, with_receipt: bool = True) -> dict:
@@ -437,7 +441,7 @@ def crate_status(crate: pathlib.Path, root: pathlib.Path, with_receipt: bool = T
         "receipt": receipt,
         "gates": cache,
         "problems": problems,
-        "actions": actions(rel, revs, reg, crs, lock, cfg),
+        "actions": actions(rel, revs, reg, crs, lock, cfg, autonomous),
     }
 
 
@@ -451,7 +455,7 @@ def status(root: pathlib.Path, crates: list[pathlib.Path], with_receipt: bool = 
 
 def decisions_waiting(c: dict) -> int:
     """Items waiting on a person (accept and reject of one CR count once)."""
-    return len({a["tui"][1] for a in c["actions"] if a.get("human_only")})
+    return len({a["tui"][1] for a in c["actions"] if a.get("human_only") and not a.get("optional")})
 
 
 def summary_line(c: dict) -> str:

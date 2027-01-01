@@ -272,6 +272,38 @@ class GuardTests(Base):
         r = self.guard("bash", {"command": "rsync -a /tmp/empty/ examples/other/"})
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_shell_syntax_does_not_hide_a_write(self):
+        self.approve("R2")
+        spec = "examples/demo/src/spec.rs"
+        for cmd in (f"# a comment\nrm {spec}",
+                    f"ls # a comment\nrm {spec}",
+                    f"echo a#b; rm {spec}",
+                    f"rm \\\n {spec}",
+                    f"printf X 1<>{spec}",
+                    f"echo '<<EOF'\nrm {spec}",
+                    f"echo \"<<EOF\"\nrm {spec}\nEOF",
+                    f"echo '\n# not a comment' ; rm {spec}",
+                    f"cat <<EOF\n$(\nrm {spec}\n)\nEOF",
+                    f"cat <<EOF\n`rm {spec}`\nEOF",
+                    f"cat <<'EOF' | bash\nrm {spec}\nEOF",
+                    f"cat <<'EOF' | sudo sh\nrm {spec}\nEOF",
+                    f"cat <<A; cat <<B\nx\nA\ny\nB\nrm {spec}",
+                    "# set\nprintf '%s\\n' '{}' > pdd-agent.json",
+                    "install -d examples/demo/approvals.json other"):
+            self.assertEqual(self.guard("bash", {"command": cmd}).returncode, 2, cmd)
+        for cmd in (f"# rm {spec}\nls > /tmp/x",
+                    f"cat > /tmp/n <<'EOF'\n$(rm {spec}) and `rm {spec}`\nEOF",
+                    f"cat > /tmp/n <<EOF\nit's $(date), # rm {spec}\nEOF",
+                    f"cat > /tmp/n.sh <<'EOF'\nrm {spec}\nEOF",
+                    "install -d /tmp/a /tmp/b"):
+            r = self.guard("bash", {"command": cmd})
+            self.assertEqual(r.returncode, 0, f"{cmd}: {r.stderr}")
+
+    def test_locked_name_with_a_space_is_guarded(self):
+        (self.crate / "pdd.lock").write_text("0" * 64 + "  src/space spec.rs\n")
+        for cmd in ("rm 'examples/demo/src/space spec.rs'", "echo x > 'examples/demo/src/space spec.rs'"):
+            self.assertEqual(self.guard("bash", {"command": cmd}).returncode, 2, cmd)
+
     def test_rsync_options_that_write_outside_the_destination_refused(self):
         self.approve("R2")
         for cmd in ("rsync --remove-source-files examples/demo/src/spec.rs /tmp/",

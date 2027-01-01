@@ -8,7 +8,7 @@ description: "open-pdd stage 1: turn what you want, in your own words, into inte
 
 Arguments: `$ARGUMENTS`. The first word is the crate directory (for example `examples/transition-level`). The rest is the request, in the person's own words. If either is missing, ask for it.
 
-**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `agents/workflow/modes.md` wherever it says to ask, wait for or hand over to a person.
+**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `agents/workflow/modes.md` (`TOOLS` in double braces there means `agents/tools`) wherever it says to ask, wait for or hand over to a person.
 
 ## What to produce
 
@@ -54,6 +54,6 @@ Tell the person:
 - the requirement IDs, with derived ones called out;
 - any open questions still unanswered;
 - that the next step is **review R1**: a person checks the requirements against the request (accurate, consistent, verifiable, traceable, abnormal cases covered). When they are happy they record it in the TUI by typing `/pdd-approve <crate> R1 author="<Name> <email>"` (it first shows what would be recorded and a confirmation code; typing it again with `code=<code>` records it), or from their own shell with `python3 agents/tools/pdd_approve.py approve <crate> --review R1 --approver "<Name> <email>" --author "<Name> <email>"`,
-  which locks `intent.md`. Both the approver and the author (the person who directed you) are identified by email. Under a standards profile the approver must be someone else; under the generic profile they may be the same person, and the record says so. The tool refuses R1 while section 4 has an unanswered question. After that, run `/pdd-spec <crate>`.
+  which locks `intent.md`. Both the approver and the author (the person who directed you) are identified by email. Under a standards profile, or where `pdd-agent.json` sets `require_independent_approvals`, the approver must be someone else; otherwise they may be the same person, and the record says so. The tool refuses R1 while section 4 has an unanswered question. After that, run `/pdd-spec <crate>`.
 
 You must not run the approve command or `/pdd-approve` yourself, and you never suggest the approver or author names or emails: the person supplies them.

@@ -284,5 +284,7 @@ fn the_receipt_says_when_only_an_agent_approved() {
     write(&format!("{agent}, {person}"));
     assert!(!receipt().contains("no person has reviewed"));
     std::fs::write(dir.join("approvals.json"), "{").unwrap();
-    assert!(receipt().contains("not valid JSON"));
+    let text = receipt();
+    assert!(text.contains("Approval status unknown"), "{text}");
+    assert!(!text.contains("An agent approved"), "{text}");
 }

@@ -3,6 +3,7 @@
 Run: python3 -m unittest discover -s agents/tests
 """
 
+import hashlib
 import json
 import pathlib
 import sys
@@ -18,6 +19,10 @@ REGISTER = ("# Trusted register\n\n### TCB-01 Parser\n- **What:** parsing.\n- **
             "- **Sign-off:** _pending_\n")
 CR = ("# CR-001: reword\n\n- **Status:** open\n\n## Decision\n\n| Decision | By | Date | Notes |\n"
       "|---|---|---|---|\n| | | | |\n")
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 class ModeTests(T.Base):
@@ -152,6 +157,62 @@ class ModeTests(T.Base):
                        f"open-pdd.toml={draft}"], self.root))
         self.refused(self.auto("CR-001", "accept"), "a person decides CR-001")
 
+    def propose(self, **files):
+        """Stage CR-001 with the given drafts (path with / as __) in autonomous mode."""
+        (self.crate / "change-requests").mkdir(exist_ok=True)
+        (self.crate / "change-requests" / "CR-001.md").write_text(CR)
+        args = []
+        for n, (f, text) in enumerate(files.items()):
+            draft = self.root / f"draft{n}"
+            draft.write_text(text)
+            args.append(f"{f}={draft}")
+        return self.ok(T.run([sys.executable, str(CHANGE), "propose", "examples/demo", "CR-001", *args], self.root))
+
+    def test_change_request_is_held_to_the_review_checks(self):
+        self.through_r3()
+        self.propose(**{"src/spec.rs": "pub fn incomplete() {}\n"})
+        self.refused(self.auto("CR-001", "accept"), "fails with the proposal applied")
+        self.assertEqual((self.crate / "src/spec.rs").read_text(), T.SPEC_RS)
+        self.propose(**{"src/spec.rs": T.SPEC_RS.replace("The answer: twice", "The result: twice")})
+        self.ok(self.auto("CR-001", "accept"))
+        self.ok(self.verify())
+
+    def test_change_request_may_not_change_the_mode(self):
+        self.through_r3()
+        self.propose(**{"pdd-agent.json": '{"mode": "autonomous"}'})
+        self.refused(self.auto("CR-001", "accept"), "sets who decides")
+        self.ok(self.auto("CR-001", "reject"))
+
+    def test_change_to_a_file_only_the_lock_lists_needs_a_person_later(self):
+        self.through_r3()
+        shell = self.crate / "src" / "shell.rs"
+        shell.write_text("// shell\n")
+        digest = sha(shell)
+        (self.crate / "pdd.lock").write_text(f"{digest}  src/shell.rs\n")
+        self.propose(**{"src/shell.rs": "// changed\n"})
+        self.ok(self.auto("CR-001", "accept"))
+        # The stand-in CLI does not rewrite the lock.
+        digest = sha(shell)
+        (self.crate / "pdd.lock").write_text(f"{digest}  src/shell.rs\n")
+        self.mode(mode="human")
+        self.assertIn("R3 src/shell.rs", self.verify().stdout)
+        for target in ("R1", "R2", "TCB-01", "R3"):
+            args = [target, f"author={T.AUTHOR}"]
+            r = self.tui(*args)
+            if target == "R3":
+                self.assertIn("src/shell.rs", r.stdout)
+            self.tui(*args, f"code={self.code(r)}", env={"OPEN_PDD": str(self.cli)})
+        self.ok(self.verify())
+
+    def test_signed_self_approvals_block_a_switch_to_a_standards_profile(self):
+        sys.path.insert(0, str(AUTO.parent))
+        import pdd_approve as A
+        rec = {"review": "R1", "approver": "Ari", "files": {"intent.md": "0"}, "signature": "x",
+               "self_approved": True}
+        (self.crate / "approvals.json").write_text(json.dumps({"approvals": [rec]}))
+        cfg = T.CONFIG.replace('package = "demo"', 'package = "demo"\nprofile = "do-278a"')
+        self.assertIn("self-approved", A.signed_switch_problem(self.crate, cfg) or "")
+
     def test_autonomous_record_may_not_name_a_person(self):
         self.mode(mode="autonomous")
         self.ok(self.auto("R1"))
@@ -194,6 +255,16 @@ class ModeTests(T.Base):
             self.assertEqual(c["mode"], mode)
             self.assertEqual(c["reviews"][0]["state"], "agent-approved")
             self.assertEqual(c["stage"]["who"], who, c["stage"])
+            people = [a for a in c["actions"] if a.get("human_only")]
+            self.assertTrue(people)
+            self.assertEqual(all(a.get("optional") for a in people), mode == "autonomous")
+        # A simulated record for one file does not hide the agent's for another.
+        data = self.data()
+        data["approvals"].append({"review": "R2", "approver": "Stand-in", "date": "2026-01-01", "simulated": True,
+                                  "files": {"open-pdd.toml": sha(self.crate / "open-pdd.toml")}})
+        (self.crate / "approvals.json").write_text(json.dumps(data))
+        c = json.loads(self.ok(T.run(panel, self.root)).stdout)["crates"][0]
+        self.assertEqual(c["reviews"][1]["state"], "agent-approved")
 
 
 if __name__ == "__main__":

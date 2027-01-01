@@ -2,7 +2,7 @@
 
 [![verify](https://github.com/taylorelley/open-pdd/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/taylorelley/open-pdd/actions/workflows/verify.yml)
 
-An open source toolkit for proof-driven development. Coding agents write the code; the important logic is formally verified against a locked, human-reviewed specification; deterministic gates decide what passes. You choose who makes the review decisions: named people, or the agent itself.
+An open source toolkit for proof-driven development. Coding agents write the code; the important logic is formally verified against a locked, reviewed specification; deterministic gates decide what passes. You choose who makes the review decisions: named people, or the agent itself.
 
 ## Why
 
@@ -50,7 +50,7 @@ cargo run -q -p open-pdd -- --config examples/flight-plan-validator check
 git restore examples/flight-plan-validator/src/spec.rs
 ```
 
-An agent working under the guard hook is stopped before it can make that edit at all:
+An agent working under the guard hook is stopped before it can make that edit at all (the agent tools need Python 3.11 or later):
 
 ```sh
 printf '{"tool":"edit","args":{"filePath":"examples/flight-plan-validator/src/spec.rs","oldString":"a","newString":"b"},"cwd":"%s"}' "$PWD" \

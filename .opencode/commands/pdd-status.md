@@ -8,7 +8,7 @@ description: "open-pdd: show where a crate is in the proof-driven workflow (whic
 
 Arguments: `$ARGUMENTS` (the crate directory; if empty, list crates that have an `intent.md`).
 
-**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `agents/workflow/modes.md` wherever it says to ask, wait for or hand over to a person.
+**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `agents/workflow/modes.md` (`TOOLS` in double braces there means `agents/tools`) wherever it says to ask, wait for or hand over to a person.
 
 ## Steps
 

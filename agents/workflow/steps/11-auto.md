@@ -9,7 +9,7 @@ model-invocable: true
 
 Arguments: `$ARGUMENTS`. The first word is the crate directory. The rest is the request; leave it out to carry on with a crate already started.
 
-1. **Check the mode.** Read `{{WORKFLOW}}/modes.md`; it overrides every instruction in the steps to stop for a person. If the crate exists, run `python3 {{TOOLS}}/pdd_approve.py status <crate>`; otherwise read `mode` and `autonomous_crates` in `pdd-agent.json`. If the crate is in human mode, stop: say so, and that a person can change `pdd-agent.json` or use the separate `/pdd-*` commands. Do not change it yourself.
+1. **Check the mode.** Read `{{WORKFLOW}}/modes.md`; it overrides every instruction in the steps to stop for a person. Where that file or a step file shows `TOOLS` in double braces, it means `{{TOOLS}}`. If the crate exists, run `python3 {{TOOLS}}/pdd_approve.py status <crate>`; otherwise read `mode` and `autonomous_crates` in `pdd-agent.json`. If the crate is in human mode, stop: say so, and that a person can change `pdd-agent.json` or use the separate `/pdd-*` commands. Do not change it yourself.
 2. **Find the stage** with the table in `{{WORKFLOW}}/steps/09-status.md`, and start there.
 3. **Work through the steps in order.** Read each file in `{{WORKFLOW}}/steps/` and do what it says, recording the decisions with `pdd_auto.py`:
 

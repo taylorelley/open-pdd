@@ -9,7 +9,7 @@ model-invocable: false
 
 Arguments: `$ARGUMENTS` (the crate directory).
 
-**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `{{WORKFLOW}}/modes.md` wherever it says to ask, wait for or hand over to a person.
+**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `{{WORKFLOW}}/modes.md` (`TOOLS` in double braces there means `{{TOOLS}}`) wherever it says to ask, wait for or hand over to a person.
 
 ## Steps
 

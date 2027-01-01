@@ -8,7 +8,7 @@ export type CrateLike = {
   path: string
   stage: { label: string }
   gates: { gates: { gate: string; status: string }[] } | null
-  actions: { human_only?: boolean; tui?: string[] }[]
+  actions: { human_only?: boolean; optional?: boolean; tui?: string[] }[]
 }
 
 /** Arguments for `pdd_approve.py tui`, from a flow; with `code`, the recording run. */
@@ -43,7 +43,7 @@ export function resultOf(output: string): string {
 /** How many items wait on a person (accept and reject of one CR count once). */
 export function decisionsWaiting(c: CrateLike): number {
   const targets = new Set<string>()
-  for (const a of c.actions) if (a.human_only && a.tui && a.tui[1]) targets.add(a.tui[1])
+  for (const a of c.actions) if (a.human_only && !a.optional && a.tui && a.tui[1]) targets.add(a.tui[1])
   return targets.size
 }
 

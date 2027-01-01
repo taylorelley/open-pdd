@@ -31,6 +31,9 @@ pub struct Receipt {
     /// autonomous mode (agents/tools/pdd_auto.py): no person has made them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub agent_approved: Vec<String>,
+    /// Why the approval records could not be read, so who approved is unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approvals_problem: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<RunInfo>,
 }
@@ -222,6 +225,10 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
         })
         .collect();
     let objectives = objectives(p, run.as_ref());
+    let (agent_approved, approvals_problem) = match agent_approved(&p.loaded.dir) {
+        Ok(found) => (found, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
     Receipt {
         title: cfg.project.name.clone(),
         profile: cfg.profile().id().to_string(),
@@ -234,22 +241,22 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
         evidence,
         coverage_exclusions,
         objectives,
-        agent_approved: agent_approved(&p.loaded.dir),
+        agent_approved,
+        approvals_problem,
         run,
     }
 }
 
 /// What approvals.json says only an agent has approved: the latest record for
-/// each file and each register entry decides. An unreadable file is reported
-/// rather than passed over.
-fn agent_approved(dir: &std::path::Path) -> Vec<String> {
+/// each file and each register entry decides. An unreadable file is an error.
+fn agent_approved(dir: &std::path::Path) -> Result<Vec<String>, String> {
     let text = match std::fs::read_to_string(dir.join("approvals.json")) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(_) => return vec!["unknown: approvals.json cannot be read".into()],
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("approvals.json cannot be read".into()),
     };
     let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return vec!["unknown: approvals.json is not valid JSON".into()];
+        return Err("approvals.json is not valid JSON".into());
     };
     let records = |key: &str| data[key].as_array().cloned().unwrap_or_default();
     let mut latest = std::collections::BTreeMap::new();
@@ -270,7 +277,7 @@ fn agent_approved(dir: &std::path::Path) -> Vec<String> {
         .filter_map(|(agent, label)| agent.then_some(label))
         .collect();
     out.sort();
-    out
+    Ok(out)
 }
 
 /// The path or paths a work product name stands for in this crate.
@@ -526,6 +533,11 @@ pub fn markdown(r: &Receipt, p: &Project) -> String {
         o.push_str(&format!(
             "> **Autonomous mode: no person has reviewed this.** An agent approved its own work for: {}. A proof shows that the code meets the specification, not that the specification says what was wanted.\n\n",
             cell(&r.agent_approved.join(", "))
+        ));
+    }
+    if let Some(why) = &r.approvals_problem {
+        o.push_str(&format!(
+            "> **Approval status unknown:** {why}, so this receipt cannot say who approved the reviewed files.\n\n"
         ));
     }
     let prof = cfg.profile();

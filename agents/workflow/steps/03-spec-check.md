@@ -9,7 +9,7 @@ model-invocable: false
 
 Arguments: `$ARGUMENTS` (the crate directory).
 
-**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `{{WORKFLOW}}/modes.md` wherever it says to ask, wait for or hand over to a person.
+**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `{{WORKFLOW}}/modes.md` (`TOOLS` in double braces there means `{{TOOLS}}`) wherever it says to ask, wait for or hand over to a person.
 
 A proof only shows that code meets a spec. Nothing in the proof shows the spec is what the person meant. This step gathers the evidence a reviewer needs to decide that, and it is the review that replaces line-by-line review of proved code, so it carries the weight.
 
