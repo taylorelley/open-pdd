@@ -17,7 +17,7 @@ call it back; docs/agents.md section 3.4 describes them.
   crates      every crate under the project root (a directory holding
               open-pdd.toml or intent.md), as JSON.
   status      per crate: stage and next step (the /pdd-status table),
-              reviews R1 to R3, locked files and pdd.lock, requirements and
+              reviews R1 to R3 and R7, locked files and pdd.lock, requirements and
               their evidence labels, the trusted register and its sign-offs,
               change requests and agent proposals, the receipt, problems the
               approvals check found, the last gate run, and the actions a
@@ -29,7 +29,7 @@ call it back; docs/agents.md section 3.4 describes them.
   show        the text of one item: a requirement (its ID), a register entry
               (TCB-nn), a change request (CR-nnn) with its proposal diff, a
               gate's full output (gate:NAME), intent, register, receipt, or a
-              review's files (R1, R2, R3).
+              review's files (R1, R2, R3, R7).
   receipt     regenerate receipt.md with `open-pdd receipt` (a generated
               file, never evidence on its own).
   statusline  one short line for Claude Code's classic status line.
@@ -206,7 +206,7 @@ def reviews(crate: pathlib.Path) -> tuple[list[dict], dict]:
     out = []
     for review in approvals.DEFAULT_FILES:
         rows = []
-        for f in approvals.review_files(latest, review):
+        for f in approvals.review_files(crate, latest, review):
             rec = latest.get(f)
             now = sha256(crate / f)
             if rec is None:
@@ -293,7 +293,7 @@ def flagged_mutants(cache: dict | None) -> int:
 
 
 def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], lock: dict,
-          cache: dict | None, receipt: dict, autonomous: bool = False) -> dict:
+          cache: dict | None, receipt: dict, autonomous: bool = False, r7: dict | None = None) -> dict:
     """The /pdd-status table (agents/workflow/steps/09-status.md), in code."""
     have = gates.stage_files(crate)
     rv = {r["review"]: r for r in revs}
@@ -323,6 +323,8 @@ def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], loc
     qs = approvals.open_questions(crate)
     if qs:
         return st("1", f"Stage 1: intent.md has {len(qs)} open question(s)", "answer them, then /pdd-intent")
+    if not requirements(crate, cfg):
+        return st("1", "Stage 1: intent.md has no requirements yet", "/pdd-intent")
     if rv["R1"]["state"] not in settled:
         return st("R1", "Waiting on review R1 (requirements)", f"a person reviews and approves R1 for {name}",
                   who="person")
@@ -364,6 +366,13 @@ def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], loc
     if failed:
         return st("gates", f"Failing: {', '.join(failed)}", "open the failing gate's findings and fix the cause",
                   who="anyone", blocked=True)
+    if r7 and r7["state"] in ("not recorded", "out of date"):
+        why = "not recorded" if r7["state"] == "not recorded" else f"out of date: {', '.join(r7['changed'])}"
+        if autonomous:
+            return st("R7", f"Waiting on code review R7 ({why})", "the agent reads the unproved code and records R7 "
+                      "with pdd_auto.py (/pdd-auto)")
+        return st("R7", f"Waiting on code review R7 ({why})",
+                  f"a person reads {', '.join(r7['files'])} and records R7", who="person")
     if receipt["state"] in ("missing", "stale"):
         return st("8", f"Stage 8: receipt {receipt['state']}", "/pdd-receipt")
     pending = [g.get("gate") for g in cache.get("gates", []) if g.get("status") == "skipped"]
@@ -378,7 +387,7 @@ def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], loc
 
 
 def actions(crate_arg: str, revs: list[dict], reg: list[dict], crs: list[dict], lock: dict, cfg: dict,
-            autonomous: bool = False) -> list[dict]:
+            autonomous: bool = False, r7: dict | None = None, all_ok: bool = False) -> list[dict]:
     """What a person can do now. Recording acts list `pdd_approve.py tui` arguments (without code=).
     In autonomous mode they are `optional`: a person may still decide, but nothing waits for it."""
     out = [{"id": "run:fast", "kind": "run", "label": "Run gates", "args": ["run", crate_arg, "fast"]},
@@ -388,10 +397,17 @@ def actions(crate_arg: str, revs: list[dict], reg: list[dict], crs: list[dict], 
     reg_locked = any(f["file"] == "trusted.md" and f["state"] in ("approved", "changed")
                      for r in revs for f in r["files"]) or any(f["file"].endswith("trusted.md")
                                                                for f in lock["files"])
+    if all_ok:
+        out.append({"id": "approve:ALL", "kind": "approve", "human_only": True, "optional": True,
+                    "label": "Approve R1, R2 and R3 together", "tui": [crate_arg, "ALL"]})
     for r in revs:
         if any(f["exists"] for f in r["files"]) and r["state"] != "approved":
             out.append({"id": f"approve:{r['review']}", "kind": "approve", "human_only": True,
                         "label": f"Approve {r['review']}", "tui": [crate_arg, r["review"]]})
+    if r7 and r7["state"] in ("not recorded", "out of date") and \
+            any(r["review"] == "R3" and r["state"] not in ("not started", "pending") for r in revs):
+        out.append({"id": "approve:R7", "kind": "approve", "human_only": True,
+                    "label": "Record code review R7", "tui": [crate_arg, "R7"]})
     if not reg_locked:
         for e in reg:
             if e["pending"]:
@@ -425,14 +441,19 @@ def crate_status(crate: pathlib.Path, root: pathlib.Path, with_receipt: bool = T
     rel = os.path.relpath(crate, root)
     project = cfg.get("project", {})
     autonomous = approvals.human_mode_reason(crate) is None
+    r7 = approvals.code_review_state(crate, data)
+    light = not (data.get("approvals") or lock["present"] or approvals.independence_required(crate)
+                 or approvals.signatures_required(crate)) and gates.stage_files(crate)["src/spec.rs"] and \
+        approvals.stage_reached(crate, "trusted.md")
     return {
         "mode": "autonomous" if autonomous else "human",
         "path": rel,
         "name": project.get("name") or crate.name,
         "profile": project.get("profile") or "generic (default)",
         "signed_approvals_required": approvals.signatures_required(crate),
-        "stage": stage(crate, cfg, revs, crs, lock, cache, receipt, autonomous),
+        "stage": stage(crate, cfg, revs, crs, lock, cache, receipt, autonomous, r7),
         "reviews": revs,
+        "code_review": {k: r7[k] for k in ("state", "files", "changed")},
         "lock": lock,
         "requirements": requirements(crate, cfg),
         "register": reg,
@@ -441,7 +462,7 @@ def crate_status(crate: pathlib.Path, root: pathlib.Path, with_receipt: bool = T
         "receipt": receipt,
         "gates": cache,
         "problems": problems,
-        "actions": actions(rel, revs, reg, crs, lock, cfg, autonomous),
+        "actions": actions(rel, revs, reg, crs, lock, cfg, autonomous, r7, light),
     }
 
 
@@ -478,6 +499,8 @@ def text_status(st: dict) -> str:
         out.append(f"Next:  {c['stage']['next']}")
         for r in c["reviews"]:
             out.append(f"  {r['review']}: {r['state']}  " + ", ".join(f"{f['file']} {f['state']}" for f in r["files"]))
+        out.append(f"  R7: {c['code_review']['state']}  " + ", ".join(
+            c["code_review"]["changed"] or c["code_review"]["files"]))
         out.append(f"  lock: {'present' if c['lock']['present'] else 'none'}"
                    + "".join(f", {f['file']} {f['state']}" for f in c["lock"]["files"] if f["state"] != "match"))
         pending = [e["id"] for e in c["register"] if e["pending"]]
@@ -543,7 +566,7 @@ def merge_cache(crate: pathlib.Path, cfg: dict, d: pathlib.Path, res: dict) -> d
             if g.get("gate") not in ran]
     merged = dict(res, gates=sorted(res.get("gates", []) + kept, key=lambda g: gates.ORDER.index(g["gate"])
                                     if g["gate"] in gates.ORDER else 99))
-    merged["status"] = "fail" if any(g.get("status") == "FAILED" for g in merged["gates"]) else "pass"
+    merged["status"] = gates.overall(g.get("status") for g in merged["gates"])
     tmp = d / f".{CACHE}.{os.getpid()}.tmp"
     tmp.write_text(json.dumps(merged, indent=2) + "\n")
     os.replace(tmp, d / CACHE)  # readers never see half a file
@@ -588,9 +611,9 @@ def stop(proc: subprocess.Popen) -> None:
 def show(crate: pathlib.Path, root: pathlib.Path, item: str) -> str:
     cfg = config(crate)
     up = item.upper()
-    if up in approvals.DEFAULT_FILES:
+    if up in (*approvals.DEFAULT_FILES, approvals.CODE_REVIEW):
         parts = []
-        for f in approvals.DEFAULT_FILES[up]:
+        for f in approvals.review_scope(crate, up):
             parts.append(f"## {f}\n\n" + (read(crate / f) or "(missing)"))
         return "\n\n".join(parts)
     if up == "INTENT":
@@ -628,7 +651,7 @@ def show(crate: pathlib.Path, root: pathlib.Path, item: str) -> str:
     rng = approvals.section(text, item)
     if rng:
         return "\n".join(text.splitlines()[rng[0]:rng[1]])
-    return f"Unknown item {item}: use a requirement ID, TCB-nn, CR-nnn, gate:NAME, R1, R2, R3, intent, register or receipt."
+    return f"Unknown item {item}: use a requirement ID, TCB-nn, CR-nnn, gate:NAME, R1, R2, R3, R7, intent, register or receipt."
 
 
 def receipt(crate: pathlib.Path, root: pathlib.Path) -> dict:

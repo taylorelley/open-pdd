@@ -71,7 +71,21 @@ pub fn verify(p: &Project) -> GateResult {
         l.cfg.verify.command.clone()
     };
     let ws = l.workspace();
-    let run = match run_command(&cmd, &ws) {
+    // Cargo does not run Verus again on a package it has already built, and
+    // then prints no result. That is not a verdict: clear the package's own
+    // build and ask again.
+    let first = run_command(&cmd, &ws).map(|r| {
+        let cached = r.ok
+            && cmd.starts_with(&["cargo".into(), "verus".into()])
+            && backend.parse_verify(&r.output).results.is_empty();
+        let clean = ["cargo", "clean", "-p", &l.cfg.project.package].map(String::from);
+        if cached && run_command(&clean, &ws).is_ok_and(|c| c.ok) {
+            run_command(&cmd, &ws).unwrap_or(r)
+        } else {
+            r
+        }
+    });
+    let run = match first {
         Ok(r) => r,
         Err(e) => {
             f.error("", format!("{e}. {}", backend.install_hint()));

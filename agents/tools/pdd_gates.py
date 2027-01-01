@@ -29,7 +29,8 @@ in the workspace, then built with `cargo build -q -p open-pdd` if this is the
 open-pdd repository. Set OPEN_PDD to override.
 
 With --json, prints one JSON object instead of text: {"crate", "status"
-("pass" or "fail"), "gates": [{"gate", "status" ("passed", "FAILED" or
+("pass": every gate passed; "incomplete": none failed but some did not
+run; "fail"), "gates": [{"gate", "status" ("passed", "FAILED" or
 "skipped"), "why", "summary", "findings", "output"}]}, where summary and
 findings come from the CLI's own JSON report (docs/cli.md section 5) and
 output is what the tool printed. The panels (pdd_panel.py) use it.
@@ -208,6 +209,20 @@ def gate_output(crate: pathlib.Path, gate: str, before: tuple | None = None) -> 
         return ""
 
 
+def overall(states) -> str:
+    """One word for a set of gate states. A gate that did not run is never a pass."""
+    states = list(states)
+    if "FAILED" in states:
+        return "fail"
+    return "pass" if states and all(s == "passed" for s in states) else "incomplete"
+
+
+def skip_why(out: str) -> str | None:
+    """Why the CLI itself skipped a gate (`SKIP  coverage  not configured`), or None."""
+    m = re.search(r"^\s+SKIP\s+\S+\s+(.*)$", out, re.M)
+    return m.group(1) if m else None
+
+
 def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     flags = {a for a in sys.argv[1:] if a.startswith("--")}
@@ -236,6 +251,8 @@ def main() -> int:
             g = next(iter((report or {}).get("gates", [])), {})
             details[gate] = {"summary": g.get("summary", ""), "findings": g.get("findings", []),
                              "output": out if report is None else ""}
+            if g.get("status") == "skipped":
+                details[gate]["skipped"] = True
             if report is not None and gate in ("verify", "test"):
                 details[gate]["output"] = gate_output(crate, gate, marks.get(gate))
         else:
@@ -308,18 +325,25 @@ def main() -> int:
                 marks[gate] = output_mark(crate, gate)
         code, out = run(cmd, root)
         show(gate, gate, out)
+        if code == 0 and (details.get(gate, {}).pop("skipped", False) or gate in CLI and skip_why(out)):
+            results.append((gate, "skipped", skip_why(out) or details.get(gate, {}).get("summary") or "not configured"))
+            continue
         results.append((gate, "passed" if code == 0 else "FAILED", f"exit {code}"))
 
-    failed = any(state == "FAILED" for _, state, _ in results)
+    status = overall(state for _, state, _ in results)
+    failed = status == "fail"
     if as_json:
-        print(json.dumps({"crate": rel, "status": "fail" if failed else "pass",
+        print(json.dumps({"crate": rel, "status": status,
                           "gates": [{"gate": g, "status": st, "why": why, **details.get(g, {})}
                                     for g, st, why in results]}, indent=2))
         return 1 if failed else 0
     print("===== summary =====")
     for gate, state, why in results:
         print(f"{gate:13} {state:8} {why}")
-    return 1 if any(state == "FAILED" for _, state, _ in results) else 0
+    skipped = [g for g, state, _ in results if state == "skipped"]
+    print({"pass": "ALL PASSED", "fail": "FAILED",
+           "incomplete": f"INCOMPLETE: no gate failed, but these did not run: {', '.join(skipped)}"}[status])
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

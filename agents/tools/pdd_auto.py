@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Record the agent's own decisions, in autonomous mode only.
 
-  pdd_auto.py <crate> R1|R2|R3 [again] --reason "..."
+  pdd_auto.py <crate> R1|R2|R3|R7 [again] --reason "..."
   pdd_auto.py <crate> TCB-nn           --reason "..."
   pdd_auto.py <crate> CR-nnn accept|reject --reason "..." [--signoff TCB-nn,...]
 
@@ -15,6 +15,7 @@ With no person to ask, the order of the workflow is checked here instead:
   R2      R1 holds; pdd_spec.py check passes; spec-review.md exists
   TCB-nn  R2 holds
   R3      R2 holds; every register entry is signed off; then pdd.lock is written
+  R7      R3 holds (code review of what no prover checks; locks nothing)
   CR-nnn  the same, for the files the proposal changes, on the result of applying it
 A change to pdd-agent.json is always a person's decision.
 """
@@ -44,7 +45,7 @@ def agent_name() -> tuple[str, str]:
 
 def require_review(crate: pathlib.Path, review: str, being_approved=()) -> None:
     latest = A.locked_files(A.load(crate))
-    for f in A.DEFAULT_FILES[review]:
+    for f in A.default_files(crate)[review]:
         if f in being_approved:
             continue
         p = crate / f
@@ -73,7 +74,7 @@ def check_proposal(crate: pathlib.Path, cr: str) -> None:
         return (crate / f).read_text() if (crate / f).is_file() else None
 
     requirements, specs = S.input_files(tomllib.loads(after("open-pdd.toml") or ""))
-    if any(A.norm(f) in files for f in [*A.DEFAULT_FILES["R2"], *specs]):
+    if any(A.norm(f) in files for f in ["open-pdd.toml", *specs]):
         require_review(crate, "R1", files)
         with tempfile.TemporaryDirectory() as tmp:
             # The copy keeps the crate's full path, so "../" in a configured path still works.
@@ -98,6 +99,8 @@ def check_order(crate: pathlib.Path, target: str) -> None:
         check_spec(crate)
     elif target == "R3" or target.startswith("TCB-"):
         require_review(crate, "R2")
+    elif target == A.CODE_REVIEW:
+        require_review(crate, "R3")
     if target == "R3" and (crate / "trusted.md").is_file():
         text = (crate / "trusted.md").read_text()
         pending = [e for e in sorted(set(re.findall(r"^\s*#+\s*(TCB-\d+)\b", text, re.M)))
@@ -132,6 +135,10 @@ def main() -> int:
             check_order(crate, target)
             opts["again"] = word == "again"
             lines, basis, apply = A.tui_review(crate, target, opts, who)
+        elif target == A.CODE_REVIEW and word in (None, "again"):
+            check_order(crate, target)
+            opts["again"] = word == "again"
+            lines, basis, apply = A.tui_code_review(crate, opts, who)
         elif re.fullmatch(r"TCB-\d+", target) and word is None:
             check_order(crate, target)
             lines, basis, apply = A.tui_signoff(crate, target, opts, who)
@@ -140,7 +147,7 @@ def main() -> int:
             if word == "accept":
                 check_proposal(crate, target)
         else:
-            raise A.Refuse("use R1|R2|R3 [again], TCB-nn, or CR-nnn accept|reject.")
+            raise A.Refuse("use R1|R2|R3|R7 [again], TCB-nn, or CR-nnn accept|reject.")
         done = apply(A.code_of(str(crate.resolve()), *basis, name, opts["note"]))
     except (A.Refuse, A.ConfigError, OSError, ValueError) as exc:
         print(f"Refused: {exc}\n\nRESULT: NOTHING RECORDED", file=sys.stderr)
