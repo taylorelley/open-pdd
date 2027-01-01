@@ -6,7 +6,7 @@ An open source toolkit for proof-driven development. Coding agents write the cod
 
 ## Why
 
-Coding agents write code faster than anyone can review it, and their tests tend to check what was built rather than what was asked for. open-pdd moves review to where people add the most: you agree on **what** the code must do, as plain-English requirements and a short formal spec. A prover then checks that the agent's code meets that spec for every input, not just the ones a test tried. The spec is locked once you approve it. If the agent cannot make a proof go through, it has to raise a change request, because it is not allowed to quietly weaken the spec. Hooks and CI gates make that rule hard to break, and every change leaves a record.
+Coding agents write code faster than anyone can review it, and their tests tend to check what was built rather than what was asked for. open-pdd moves review to where people add the most: you agree on **what** the code must do, as plain-English requirements and a formal spec of them, which you read as one yes-or-no question per requirement. A prover then checks that the agent's code meets that spec for every input, not just the ones a test tried. The spec can be as long as the code it describes, so this is worth it for logic that must be right, not for everything. The spec is locked once you approve it. If the agent cannot make a proof go through, it has to raise a change request, because it is not allowed to quietly weaken the spec. Hooks and CI gates make that rule hard to break, and every change leaves a record.
 
 It is useful at two levels:
 
@@ -58,13 +58,25 @@ printf '{"tool":"edit","args":{"filePath":"examples/flight-plan-validator/src/sp
 # open-pdd guard: examples/flight-plan-validator/src/spec.rs is locked: it is listed in pdd.lock, and agents may not change it.
 ```
 
-To run the real loop with an agent, install the commands into your project (`python3 scripts/pdd_agents.py install /path/to/project`), then start with `/pdd-intent`, or `/pdd-auto` in autonomous mode (see [Agent commands](#agent-commands-claude-code-opencode)). Proofs need Verus: `bash scripts/setup-verus.sh`.
+### Start your own project
+
+```sh
+cargo install --path crates/open-pdd --locked
+cd /path/to/your/repo
+open-pdd --config my-crate init --starter --ci --name "My crate" --package my-crate
+open-pdd --config my-crate doctor          # what is missing on this machine, and how to get it
+open-pdd --config my-crate check --all     # every gate; only spec-lock fails, until you approve the spec
+```
+
+`--starter` writes a small working project (a rate limiter: requirements, spec, proved code, tests and planted bugs) for you to change into yours. Add `--prover kani` or `--prover frama-c` for the others. `--ci` writes a GitHub Actions workflow that runs every gate on every crate.
+
+To run the real loop with an agent, install the commands into your project (`python3 scripts/pdd_agents.py install /path/to/project`), then start with `/pdd-quick` for something small (one review at the start), `/pdd-intent` for the full workflow, or `/pdd-auto` in autonomous mode (see [Agent commands](#agent-commands-claude-code-opencode)). Proofs need the prover: `bash scripts/setup-verus.sh`, `setup-kani.sh` or `setup-c-tools.sh` (Linux x86_64).
 
 ## What's in it
 
 - **Languages and provers.** Rust with [Verus](https://github.com/verus-lang/verus) (the primary back end) or [Kani](https://github.com/model-checking/kani), and C with [Frama-C/WP](https://frama-c.com/) or [CBMC](https://www.cprover.org/cbmc/). Aeneas + Lean is a possible later back end for small high-assurance cores ([docs/verifier-choice.md](docs/verifier-choice.md)).
 - **Standards profiles.** Each project chooses its profile once, at start (`open-pdd init --profile`): `generic` by default, or `do-278a`, `ed-109a`, `ed-153` or `do-178c`. Profiles are data files (levels, coverage criteria, objectives); the gates are the same under every profile, and a profile can only make the rules stricter. The receipt prints a per-objective matrix. See [docs/profiles.md](docs/profiles.md).
-- **Agents.** Nine `/pdd-*` commands for Claude Code and OpenCode take an agent from a request to a receipt, with a guard hook and CI gates that stop it changing approved files or signing anything off as a person. `/pdd-auto` runs them all in autonomous mode. `/pdd-approve` is for people: it records reviews, sign-offs and change-request decisions from inside the agent's TUI, and applies the changes to locked files that an agent has proposed. A control panel in each TUI (`/pdd-panel`: a pane in Claude Code, a sidebar, menu and panel in OpenCode) shows each crate's stage, gates, reviews, register, change requests and receipt, runs the gates, and offers the same human-only approvals.
+- **Agents.** The `/pdd-*` commands for Claude Code and OpenCode take an agent from a request to a receipt, with a guard hook and CI gates that stop it changing approved files or signing anything off as a person. `/pdd-auto` runs them all in autonomous mode. `/pdd-approve` is for people: it records reviews, sign-offs and change-request decisions from inside the agent's TUI, and applies the changes to locked files that an agent has proposed. A control panel in each TUI (`/pdd-panel`: a pane in Claude Code, a sidebar, menu and panel in OpenCode) shows each crate's stage, gates, reviews, register, change requests and receipt, runs the gates, and offers the same human-only approvals.
 
 Status: early, draft. Every output, including a passing receipt, is a draft until a competent person reviews and approves it under the applicant's own processes. Statements about DO-278A, DO-330 and DO-333 are our reading of secondary sources and are marked **[verify]** where they matter.
 
@@ -89,6 +101,7 @@ Each requirement ends with one evidence label: **proved** (the prover checks it 
 ```sh
 cargo install --path crates/open-pdd --locked
 
+open-pdd doctor                                              # what is missing on this machine or in this project
 open-pdd profiles                                            # list the standards profiles
 open-pdd --config my-crate init --name "My crate" --package my-crate \
     --profile generic --prover verus                         # start a project
@@ -103,13 +116,13 @@ The static gates (`spec-lock`, `trace`, `escape-hatch`, `contract`, `evidence`) 
 
 ## Agent commands (Claude Code, OpenCode)
 
-The workflow is packaged as nine `/pdd-*` commands: intent, spec, spec check, trusted boundary, code and proof, tests, receipt, plus change requests and status. The content is written once in `agents/` and rendered into thin adapters for each agent. See [docs/agents.md](docs/agents.md), including a report of the commands building `examples/transition-level` end to end.
+The workflow is packaged as `/pdd-*` commands: intent, spec, spec check, trusted boundary, code and proof, tests, receipt, plus change requests and status. `/pdd-quick` covers the first four with one review, for small work under the `generic` profile. The content is written once in `agents/` and rendered into thin adapters for each agent. See [docs/agents.md](docs/agents.md), including a report of the commands building `examples/transition-level` end to end.
 
 ```sh
 python3 scripts/pdd_agents.py install /path/to/your/project
 ```
 
-For OpenCode (V1 or V2) the commands, subagent and guard can also be installed once for every project with `install --global`; see docs/agents.md section 1. The commands currently target Rust crates verified with Verus.
+For OpenCode (V1 or V2) the commands, subagent and guard can also be installed once for every project with `install --global`; see docs/agents.md section 1. The steps are written for Rust with Verus; `agents/workflow/provers.md` tells the agent what changes for Kani, Frama-C and CBMC. Only the Verus path has been run end to end by an agent.
 
 ## Examples
 
@@ -120,7 +133,7 @@ All examples use synthetic data and are illustrative only. None is based on a re
 | [`flight-plan-validator`](examples/flight-plan-validator) | Rust, Verus | not set (generic) | The walking skeleton: the whole workflow in miniature. Findings: [docs/verus-findings.md](docs/verus-findings.md). |
 | [`sector-handover`](examples/sector-handover) | Rust, Verus | not set (generic) | A stateful transfer-of-control state machine. Proves one controlling sector per flight, no transfer without acceptance and safe lapse of unanswered offers, over any history of events. Spec mutants check that the safety lemmas reject a wrong protocol. |
 | [`transition-level`](examples/transition-level) | Rust, Verus | not set (generic) | Built end to end by Claude Code running the `/pdd-*` commands. Its approvals are **simulated** stand-ins, not reviews. |
-| [`ring-buffer-kani`](examples/ring-buffer-kani) | Rust, Kani | `generic` | The Kani backend. RB-002 and RB-003 are tested, because no harness covers them over every buffer state. RB-001 is labelled proved, but its harnesses also start from a fresh buffer and run fixed sequences, so that label overclaims too: [CR-001](examples/ring-buffer-kani/change-requests/CR-001.md) proposes downgrading it. |
+| [`ring-buffer-kani`](examples/ring-buffer-kani) | Rust, Kani | `generic` | The Kani backend, and what an honest label looks like: all three requirements are **tested**, not proved, because the harnesses start from a fresh buffer and run fixed sequences. [CR-001](examples/ring-buffer-kani/change-requests/CR-001.md) explains why. For harnesses that do cover every input, see `init --starter --prover kani`. |
 | [`c-ring-buffer`](examples/c-ring-buffer) | C, Frama-C/WP and CBMC | `generic` | The C backends, run together by `verify.sh`. RB-001 proved by Frama-C/WP (the buffer invariant is required and ensured by every function, so it holds for any buffer that meets it); RB-002 and RB-003 tested. |
 
 To run the Verus examples locally:

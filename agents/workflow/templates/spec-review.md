@@ -1,8 +1,8 @@
 # Spec review pack (R2): <crate>
 
-Prepared by an agent for review R2. Advisory: nothing here is a review. The reviewer approves each **formal clause** against its requirement; the English is an aid.
+Prepared by an agent for review R2. Advisory: nothing here is a review. The reviewer decides one thing per requirement: does the **formal text** say what the requirement says? The English is an aid. Section 3 is the part to read; the rest is support.
 
-Spec file: `src/spec.rs`, SHA-256 `<output of sha256sum <crate>/src/spec.rs; recompute after every spec change>`.
+Spec files and their SHA-256: `<output of sha256sum for each file in [sources] spec; recompute after every spec change>`.
 
 ## 1. Mechanical checks
 
@@ -13,10 +13,10 @@ Spec file: `src/spec.rs`, SHA-256 `<output of sha256sum <crate>/src/spec.rs; rec
 
 <Output of the verify gate, as printed: examples, satisfiability and spec lemmas. Or "not run here" and why, with the CI run that covers it.>
 
-## 3. Clause table
+## 3. Decisions, one per requirement
 
-<!-- pdd:table -->
-<!-- /pdd:table -->
+<!-- pdd:decisions -->
+<!-- /pdd:decisions -->
 
 ## 4. Back-translation compared
 

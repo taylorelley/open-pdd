@@ -1,0 +1,13 @@
+{
+  "change_request": "CR-002",
+  "author": "",
+  "date": "2027-01-01",
+  "files": {
+    "open-pdd.toml": {
+      "base_sha256": "e1384fdf179334bf4ed156b161d4f77da6beabd9e9fa8b674c0a011fa8a8571f",
+      "sha256": "713a30e26577fb5db90ef8fd64f358694032b3fd5d20d24904a3ad853df37584",
+      "content": "# open-pdd gate configuration for this crate. Format: docs/cli.md section 3.\n#\n# Drafted at stage 2 with the spec, approved and locked at review R2. A change\n# needs a change request, review and a new `open-pdd lock` by the approver.\n\n[project]\nname = \"Transition level calculator\"\npackage = \"transition-level\"\n# Standards profile (docs/cli.md section 3). Illustrative example, no\n# safety assessment done, no domain standard claimed.\nprofile = \"generic\"\nworkspace = \"../..\"\nassurance_level = \"Not assigned (illustrative example, no safety assessment done)\"\n\n[requirements]\nfile = \"intent.md\"\n\n[register]\nfile = \"trusted.md\"\nid_pattern = \"TCB-[0-9]+\"\n# true: every register entry must be signed off. Needed for a real baseline.\nrequire_signoff = false\n\n[sources]\nsrc = \"src\"\nspec = [\"src/spec.rs\"]\ncore = [\"src/verified.rs\"]\ntests = [\"tests\"]\n\n[lock]\nfile = \"pdd.lock\"\n# Written by the approver with `open-pdd lock` after review R3.\nfiles = [\n    \"open-pdd.toml\",\n    \"intent.md\",\n    \"trusted.md\",\n    \"src/spec.rs\",\n    \"mutants.json\",\n    # What is compiled, and how.\n    \"Cargo.toml\",\n    \"src/lib.rs\",\n    \"../../toolchain/verus.env\",\n]\n\n[results]\ndir = \"pdd/results\"\n\n[receipt]\nfile = \"receipt.md\"\n\n[verify]\ncommand = [\"cargo\", \"verus\", \"verify\", \"-p\", \"transition-level\"]\n\n[test]\ncommand = [\"cargo\", \"test\", \"-p\", \"transition-level\"]\n\n[mutate]\nfile = \"mutants.json\"\n\n# One entry per public function in the verified core. Each clause is a call\n# to a spec fn in src/spec.rs, written with the argument names the\n# implementation uses.\n\n# parse_qnh(s: &[u8]) -> Option<u16>\n[[contract]]\nfn = \"parse_qnh\"\nreq = \"TLC-01\"\nensures = [\"parse_qnh_post(s@, r)\"]\n\n# transition_level(qnh_text: &[u8], ta: i32) -> Result<u16, TlError>\n[[contract]]\nfn = \"transition_level\"\nreq = \"TLC-06\"\nensures = [\"transition_level_post(qnh_text@, ta, r)\"]\n"
+    }
+  },
+  "note": "Proposal drafted by a coding agent. Not applied. The agent decides with pdd_auto.py (autonomous mode)."
+}

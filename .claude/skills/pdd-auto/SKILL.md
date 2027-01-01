@@ -20,7 +20,7 @@ Arguments: `$ARGUMENTS`. The first word is the crate directory. The rest is the 
    | `02-spec.md`, `03-spec-check.md` | `R2` |
    | `04-boundary.md` | each `TCB-nn`, then `R3` |
    | `05-prove.md` | |
-   | `06-tests.md` | |
+   | `06-tests.md` | `R7`, if `status` lists files for it |
    | `07-receipt.md` | |
 
    Use `08-change-request.md` whenever a locked file must change.

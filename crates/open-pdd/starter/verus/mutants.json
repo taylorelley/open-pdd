@@ -1,0 +1,13 @@
+{
+  "file": "src/verified.rs",
+  "mutants": [
+    {"id": "M01", "req": "REQ-01", "what": "a near request is overshot",
+     "from": "gap <= max_step", "to": "gap <= max_step / 2"},
+    {"id": "M02", "req": "REQ-02", "what": "does not move down",
+     "from": "current - max_step", "to": "current"},
+    {"id": "M03", "req": "REQ-02", "what": "jumps straight to a far request",
+     "from": "current + max_step", "to": "requested"},
+    {"id": "M04", "req": "REQ-03", "what": "adds where it must subtract, which can overflow",
+     "from": "requested - current", "to": "requested + current"}
+  ]
+}

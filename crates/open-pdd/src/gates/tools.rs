@@ -301,6 +301,17 @@ pub struct Mutant {
     pub to: String,
 }
 
+/// Verus errors that come from its built-in checks, not from a contract.
+fn is_built_in_error(e: &str) -> bool {
+    const KINDS: &[&str] = &[
+        "possible arithmetic underflow/overflow",
+        "possible division by zero",
+        "possible bit shift underflow/overflow",
+        "decreases not satisfied",
+    ];
+    KINDS.iter().any(|k| e.starts_with(k))
+}
+
 #[derive(Serialize)]
 struct MutantResult {
     id: String,
@@ -748,6 +759,21 @@ pub fn mutate(p: &Project) -> GateResult {
     if let Err(e) = res {
         f.error("", e);
     }
+    // A requirement that rests on the prover's own checks (no overflow, no
+    // panic) is noticed by those checks, not by a postcondition.
+    let links = crate::links::proof_links(p);
+    let built_in = |r: &MutantResult| {
+        r.contract_failure == Some(false)
+            && links.get(&r.req).is_some_and(|ls| {
+                !ls.is_empty() && ls.iter().all(|l| l.kind == crate::links::LinkKind::BuiltIn)
+            })
+            && r.errors.as_ref().is_some_and(|es| {
+                es.iter().any(|e| is_built_in_error(e))
+                    && es
+                        .iter()
+                        .all(|e| is_built_in_error(e) || e.contains("could not compile"))
+            })
+    };
     for r in &results {
         match r.status {
             "survived" => f.error(
@@ -784,7 +810,7 @@ pub fn mutate(p: &Project) -> GateResult {
                     ),
                 )
             }
-            "caught" if r.contract_failure == Some(false) => f.warn(
+            "caught" if r.contract_failure == Some(false) && !built_in(r) => f.warn(
                 mfile,
                 format!(
                     "{} [{}] {}: rejected, but Verus reported no postcondition failure in a function \
@@ -807,12 +833,17 @@ pub fn mutate(p: &Project) -> GateResult {
     let n = |f: &dyn Fn(&&MutantResult) -> bool| results.iter().filter(f).count();
     let by_contract = n(&|r| r.status == "caught" && r.contract_failure == Some(true));
     let by_lemma = n(&|r| r.status == "caught" && r.expect_fail_in.is_some());
-    let inside = n(&|r| r.status == "caught" && r.contract_failure == Some(false));
+    let by_built_in = n(&|r| r.status == "caught" && built_in(r));
+    let inside = n(&|r| r.status == "caught" && r.contract_failure == Some(false) && !built_in(r));
     // "Rejected" is not "the specification noticed": say which it was.
     let mut parts = Vec::new();
     for (k, what) in [
         (by_contract, "by a bound contract"),
         (by_lemma, "by a named lemma"),
+        (
+            by_built_in,
+            "by the built-in check its requirement rests on",
+        ),
         (
             inside,
             "only by an internal check, which does not show the specification notices",
@@ -836,6 +867,7 @@ pub fn mutate(p: &Project) -> GateResult {
         "total": total,
         "by_contract": by_contract,
         "by_lemma": by_lemma,
+        "by_built_in": by_built_in,
         "internal_only": inside,
         "mutants": results,
     });

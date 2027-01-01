@@ -1731,7 +1731,7 @@ def check(crate: pathlib.Path, allow_simulated: bool = False,
             for f in defaults[review]:
                 if f not in latest:
                     errors.append(f"{f}: no {review} approval recorded, but the crate has moved past "
-                                  f"{review} ({', '.join(reached)} exists)")
+                                  f"{review} (a later stage's files exist)")
                 elif latest[f]["review"] != review:
                     errors.append(f"{f}: its latest approval is recorded as {latest[f]['review']}, but this "
                                   f"file is approved at {review}")

@@ -116,24 +116,14 @@ pub fn proof_links(p: &Project) -> BTreeMap<String, Vec<Link>> {
                 }
             }
         }
-        return out;
-    }
-    if p.backend.name() != "verus" {
-        return out;
     }
 
     // Spec functions, and which of them the bound contracts reach.
-    let specs: Vec<(&SourceFile, FnHeader)> = p
-        .sources
-        .iter()
-        .filter(|s| s.role == Role::Spec)
-        .flat_map(|s| rust::fn_headers(&s.code).into_iter().map(move |h| (s, h)))
-        .filter(|(_, h)| h.kind == FnKind::Spec)
-        .collect();
+    let specs = spec_defs(p);
     let by_name: BTreeMap<&str, usize> = specs
         .iter()
         .enumerate()
-        .map(|(i, (_, h))| (h.name.as_str(), i))
+        .map(|(i, d)| (d.name.as_str(), i))
         .collect();
     let mut reached: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
     for c in &cfg.contracts {
@@ -149,26 +139,25 @@ pub fn proof_links(p: &Project) -> BTreeMap<String, Vec<Link>> {
                 continue;
             }
             reached.entry(i).or_default().insert(c.func.as_str());
-            let (s, h) = &specs[i];
-            let code = s.code.get(h.start..h.end).unwrap_or("");
-            queue.extend(rust::words(code).filter_map(|w| by_name.get(w).copied()));
+            queue.extend(rust::words(&specs[i].code).filter_map(|w| by_name.get(w).copied()));
         }
     }
     for (i, fns) in &reached {
-        let (s, h) = &specs[*i];
-        for id in p.citations(item(s, h)) {
+        let d = &specs[*i];
+        for id in p.citations(&d.text) {
             let fns: Vec<&str> = fns.iter().copied().collect();
             out.entry(id).or_default().push(Link {
                 kind: LinkKind::Clause,
-                name: h.name.clone(),
-                location: format!("{}:{}", s.rel, h.line),
+                name: d.name.clone(),
+                location: format!("{}:{}", d.rel, d.line),
                 requires: vec![],
                 ensures: vec![format!("part of the contract of {}", fns.join(", "))],
-                locked: locked(&s.rel),
+                locked: locked(d.rel),
             });
         }
     }
-    for s in p.verified_sources() {
+    let verus = p.backend.name() == "verus";
+    for s in p.verified_sources().filter(|_| verus) {
         for h in rust::fn_headers(&s.code) {
             let ensures = one_line(h.clauses("ensures"));
             if h.kind != FnKind::Proof || ensures.iter().all(|c| c == "true") {
@@ -193,14 +182,10 @@ pub fn proof_links(p: &Project) -> BTreeMap<String, Vec<Link>> {
     }
     // Built-in checks: the file-level comment of a core file may cite a
     // requirement that asks for no more than them, by its own words.
+    let checks = built_in_checks(p);
     for s in p.sources.iter().filter(|s| s.role == Role::Core) {
-        let head: String = s
-            .text
-            .lines()
-            .take_while(|l| l.trim().is_empty() || l.trim_start().starts_with("//"))
-            .filter(|l| l.trim_start().starts_with("//!"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let Some(checks) = checks else { break };
+        let head = file_comment(&s.text);
         for id in p.citations(&head) {
             let asks = p.requirements.iter().any(|r| {
                 r.id == id && {
@@ -214,16 +199,97 @@ pub fn proof_links(p: &Project) -> BTreeMap<String, Vec<Link>> {
                     name: s.rel.clone(),
                     location: s.rel.clone(),
                     requires: vec![],
-                    ensures: vec![
-                        "no arithmetic overflow, no out-of-bounds access, no reachable panic, every loop ends"
-                            .into(),
-                    ],
+                    ensures: vec![checks.into()],
                     locked: false,
                 });
             }
         }
     }
     out
+}
+
+/// A definition in a spec file: a Verus `spec fn`, a plain function for
+/// Kani, or an ACSL predicate or logic function for C.
+struct SpecDef<'a> {
+    rel: &'a str,
+    line: usize,
+    name: String,
+    /// With its comment, for the requirement it cites.
+    text: String,
+    code: String,
+}
+
+fn spec_defs(p: &Project) -> Vec<SpecDef<'_>> {
+    let verus = p.backend.name() == "verus";
+    let specs = p.sources.iter().filter(|s| s.role == Role::Spec);
+    if p.loaded.cfg.backend.language != "c" {
+        return specs
+            .flat_map(|s| rust::fn_headers(&s.code).into_iter().map(move |h| (s, h)))
+            .filter(|(_, h)| !verus || h.kind == FnKind::Spec)
+            .map(|(s, h)| SpecDef {
+                rel: &s.rel,
+                line: h.line,
+                text: item(s, &h).to_string(),
+                code: s.code.get(h.start..h.end).unwrap_or("").to_string(),
+                name: h.name,
+            })
+            .collect();
+    }
+    // The comment right before the annotation block, then the definition.
+    let def = regex::Regex::new(
+        r"(?s)((?:/\*(?:[^*]|\*[^/])*\*/\s*|//[^\n]*\n\s*)*)/\*@\s*(?:predicate|logic\s+[\w ]+?)\s+(\w+)\s*(?:\{[^}]*\}\s*)?(?:\([^)]*\))?\s*=([^;]*);",
+    )
+    .expect("valid pattern");
+    specs
+        .flat_map(|s| {
+            def.captures_iter(&s.text).filter_map(move |c| {
+                let (all, name) = (c.get(0)?, c.get(2)?);
+                Some(SpecDef {
+                    rel: &s.rel,
+                    line: s.text[..name.start()].matches('\n').count() + 1,
+                    name: name.as_str().to_string(),
+                    text: all.as_str().to_string(),
+                    code: c.get(3)?.as_str().to_string(),
+                })
+            })
+        })
+        .collect()
+}
+
+/// What the prover checks without being asked, or `None` when this project
+/// does not have it do so.
+fn built_in_checks(p: &Project) -> Option<&'static str> {
+    match p.backend.name() {
+        "verus" => Some("no arithmetic overflow, no out-of-bounds access, no reachable panic, every loop ends"),
+        "kani" => Some("no arithmetic overflow, no out-of-bounds access and no reachable panic in what the harnesses run"),
+        "frama-c" => {
+            // WP proves the absence of runtime errors only when told to, on
+            // the command line or in a script the command runs.
+            let cmd = &p.loaded.cfg.verify.command;
+            let scripts = cmd.iter().filter_map(|a| {
+                std::fs::read_to_string(p.loaded.workspace().join(a)).ok()
+            });
+            let asked = cmd.iter().cloned().chain(scripts).any(|t| {
+                t.lines()
+                    .any(|l| !l.trim_start().starts_with('#') && l.contains("-wp-rte"))
+            });
+            asked.then_some("no runtime error (division by zero, invalid memory access, signed overflow; unsigned overflow if -warn-unsigned-overflow is set)")
+        }
+        _ => None,
+    }
+}
+
+/// The comment that opens a file: `//!` lines, or for C the first block.
+fn file_comment(text: &str) -> String {
+    let t = text.trim_start();
+    if t.starts_with("/*") && !t.starts_with("/*@") {
+        return t.split("*/").next().unwrap_or("").to_string();
+    }
+    t.lines()
+        .take_while(|l| l.trim().is_empty() || l.trim_start().starts_with("//"))
+        .filter(|l| l.trim_start().starts_with("//!"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The test functions of the configured test files (Rust only), each with

@@ -11,6 +11,8 @@ Arguments: `$ARGUMENTS` (the crate directory).
 
 **Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `{{WORKFLOW}}/modes.md` (`TOOLS` in double braces there means `{{TOOLS}}`) wherever it says to ask, wait for or hand over to a person.
 
+**Prover.** This step is written for Verus. If `[backend] prover` in `open-pdd.toml` is another (`kani`, `frama-c`, `cbmc`), also follow `{{WORKFLOW}}/provers.md`.
+
 ## Preconditions
 
 - `intent.md` has an R1 approval and is **unchanged** since it: `python3 {{TOOLS}}/pdd_approve.py status <crate>` shows `R1  intent.md ... unchanged`. If it is not approved, or shows `CHANGED since approval` or `MISSING`, stop: the requirements you would formalise are not the approved ones. A changed intent goes back to review R1 first.
@@ -19,7 +21,9 @@ Arguments: `$ARGUMENTS` (the crate directory).
 
 ## What to produce
 
-- `<crate>/src/spec.rs`, following `{{WORKFLOW}}/templates/spec.rs`, and `src/lib.rs` declaring `pub mod spec;` (the code modules come at stage 4).
+- `<crate>/src/spec.rs`, following `{{WORKFLOW}}/templates/spec.rs`: **only the definitions**, the part a person has to read and agree with. Keep it short.
+- `<crate>/src/spec_proofs.rs`, following `{{WORKFLOW}}/templates/spec_proofs.rs`: the examples, satisfiability lemmas and properties (steps 5 to 7). Verus checks these, so the reviewer reads what they state and not how they are proved. It is a spec file too: list it in `[sources] spec` and `[lock] files`.
+- `src/lib.rs` declaring `pub mod spec;` and `mod spec_proofs;` (the code modules come at stage 4).
 - `<crate>/open-pdd.toml`, the gate configuration, following `{{WORKFLOW}}/templates/open-pdd.toml` (format: docs/cli.md section 3), with one `[[contract]]` entry per public function. Stage 1 created it with `open-pdd init`: complete that file rather than starting again, and keep the `profile`, `assurance_level` and `[register] require_signoff` values `init` wrote, since they record the person's choice and what its profile requires (fix `workspace`, which `init` sets to `"."`, if the crate is not at the workspace root). If there is no `open-pdd.toml`, or it has no `profile`, ask the person for the standards profile as `/pdd-intent` does and run `open-pdd init` (or add the line) before drafting the spec.
 
 No implementation yet: `src/verified.rs` must not exist.
@@ -40,7 +44,7 @@ No implementation yet: `src/verified.rs` must not exist.
    ```
    Leave out `requires` when there is no precondition. Write the arguments exactly as the implementation will name them (`s@` for a slice `s`). The implementation at stage 4 must state exactly these clauses; the `contract` gate checks it, and the file is locked at R2.
 4. **Preconditions are requirements too.** If `pre_f` can be false, the intent must say what the caller does in that case. If it does not, raise it as an open question rather than inventing a precondition. Prefer total functions (no precondition, `Option` or `Result` for bad input) at the boundary of the core.
-5. **Spec examples.** From the requirements (not from any implementation), write concrete cases the spec must accept and reject, as proof functions Verus checks:
+5. **Spec examples**, in `src/spec_proofs.rs`. From the requirements (not from any implementation), write concrete cases the spec must accept and reject, as proof functions Verus checks:
    ```rust
    /// [TLC-05] Example: QNH "1013", TA 3000 ft gives FL40.
    proof fn example_tlc05_standard()
@@ -62,7 +66,7 @@ No implementation yet: `src/verified.rs` must not exist.
    ```
    For a postcondition of the form `r == spec_f(...)` the first is immediate; still write it, it costs one line. A contract with no result for some admitted input, or a precondition no input meets, makes every proof that uses it vacuous. `pdd_spec.py check` requires `sat_f` for every contract and `sat_f_pre` for every contract with `requires`.
 7. **Properties of the spec itself.** Where a requirement states a property (for example "never below the transition altitude plus the buffer"), prove it as a lemma about the spec functions. This turns part of "does the spec mean what the requirement says" into a proved result.
-8. **No escape hatches** in `spec.rs`: no `assume`, `admit`, `external_body`, `uninterp` without a body, or `#[verifier::...]` switches.
+8. **No escape hatches** in either spec file: no `assume`, `admit`, `external_body`, `uninterp` without a body, or `#[verifier::...]` switches.
 9. **Check what you can.** Run `python3 {{TOOLS}}/pdd_spec.py check <crate>` (contract clauses call spec fns, IDs and English on every item, an example per formalised requirement, a satisfiability lemma per contract and a precondition witness where there is a precondition). Run the gate runner for the `verify` gate if Verus is available (`python3 {{TOOLS}}/pdd_gates.py <crate> verify`): examples, satisfiability and spec lemmas must all verify before review.
 
 ## Finish

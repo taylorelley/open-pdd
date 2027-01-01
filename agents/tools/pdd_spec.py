@@ -7,11 +7,15 @@ Usage:
   pdd_spec.py formal  <crate>   the spec with every comment removed, plus the
                                 contracts: the input for independent
                                 back-translation
-  pdd_spec.py table   <crate>   markdown table of spec items for the R2 pack
+  pdd_spec.py decisions <crate> the R2 pack's main part: one section and one
+                                decision per requirement, with its formal
+                                definitions, what is proved about it and its
+                                worked examples, without proof bodies
+  pdd_spec.py table   <crate>   markdown table of every spec item
   pdd_spec.py pack    <crate> <template>
                                 write (or refresh) <crate>/spec-review.md from
                                 the template, filling the check output and the
-                                clause table between their markers and keeping
+                                decisions between their markers and keeping
                                 everything else as it is
 
 The contracts are the `[[contract]]` entries in the crate's open-pdd.toml
@@ -22,6 +26,10 @@ the spec side before any code exists: every clause calls a spec fn that
 exists, every contract has a satisfiability lemma (and a precondition witness
 where it has `requires`), every formalised
 requirement has an example, and every spec item has plain English and an ID.
+
+For Kani the spec items are the plain functions in the spec files, and for C the
+ACSL predicates and logic functions. Examples and satisfiability lemmas are
+checked for Verus only; for the others the check says so, and a reviewer looks.
 """
 
 import html
@@ -141,17 +149,33 @@ def input_files(cfg: dict) -> tuple[str, list[str]]:
             cfg.get("sources", {}).get("spec", ["src/spec.rs"]))
 
 
+class SpecText(str):
+    """The spec files joined, which remembers which file each line came from."""
+    starts: list[tuple[int, str]] = []
+
+    def at(self, line: int) -> str:
+        start, name = max((s for s in self.starts if s[0] <= line), default=(1, "spec"))
+        return f"{name}:{line - start + 1}"
+
+
+def prover_of(cfg: dict) -> str:
+    return cfg.get("backend", {}).get("prover", "verus")
+
+
 def read_crate(crate: pathlib.Path):
     requirements, specs = input_files(load_config(crate))
     intent_file = crate / requirements
     intent = intent_file.read_text() if intent_file.exists() else ""
-    text = ""
+    text, starts = "", []
     for s in specs:
         sp = crate / s
         if not sp.exists():
             sys.exit(f"{sp} not found")
+        starts.append((text.count("\n") + 1, s))
         text += sp.read_text() + "\n"
-    return set(REQ_HEADING.findall(intent)), text
+    spec = SpecText(text)
+    spec.starts = starts
+    return set(REQ_HEADING.findall(intent)), spec
 
 
 def spec_items(spec: str):
@@ -169,11 +193,34 @@ def spec_items(spec: str):
         yield m.group(2), m.group(3), doc, line_no + 1
 
 
+PLAIN_FN = re.compile(r"^\s*pub(?:\([^)]*\))?\s+(?:const\s+)?fn\s+(\w+)", re.M)
+ACSL_DEF = re.compile(r"\b(?:predicate|logic\s+[\w ]+?)\s+(\w+)\s*(?:\{[^}]*\}\s*)?(?:\([^)]*\))?\s*=[^;]*;", re.S)
+
+
+def items_of(spec: str, prover: str) -> list[dict]:
+    """Every spec item: kind (spec, proof), name, doc (English), line, text, statement."""
+    if prover == "verus":
+        return [{"kind": k, "name": n, "doc": " ".join(d), "line": l, "text": item_text(spec, l),
+                 "statement": item_text(spec, l, body=k == "spec")} for k, n, d, l in spec_items(spec)]
+    out, lines = [], spec.splitlines()
+    for m in (PLAIN_FN if prover == "kani" else ACSL_DEF).finditer(spec):
+        line = spec.count("\n", 0, m.start() + len(m.group(0)) - len(m.group(0).lstrip())) + 1
+        doc, i = [], line - 2
+        while i >= 0 and re.match(r"\s*(///|//|\*(?!/)|/\*(?!@))", lines[i]):
+            doc.insert(0, re.sub(r"^\s*(///?|/?\*+)\s?|\s*\*/\s*$", "", lines[i]).strip())
+            i -= 1
+        text = item_text(spec, line) if prover == "kani" else m.group(0).strip()
+        out.append({"kind": "spec", "name": m.group(1), "doc": " ".join(doc), "line": line, "text": text,
+                    "statement": text})
+    return out
+
+
 CLAUSE_KW = re.compile(r"\b(requires|ensures|recommends|decreases|returns|opens_invariants|no_unwind)\b")
 
 
-def item_text(spec: str, start_line: int) -> str:
+def item_text(spec: str, start_line: int, body: bool = True) -> str:
     """The item from its `fn` line to the closing brace of its body, comments removed.
+    Without `body`, only what it states: everything before the body.
 
     Braces inside a `requires`/`ensures` expression (`if b { .. } else { .. }`)
     do not end the item: the body is the first `{` outside brackets that comes
@@ -217,6 +264,8 @@ def item_text(spec: str, start_line: int) -> str:
             continue
         i += 1
     end = i
+    if body_at is not None and not body:
+        return strip_comments(code[begin:body_at], drop_blank=True)
     if body_at is not None:
         depth, j = 0, body_at
         while j < len(code):
@@ -234,7 +283,44 @@ def contracts(crate: pathlib.Path) -> list[dict]:
     return load_config(crate).get("contract", [])
 
 
+def cmd_check_other(crate: pathlib.Path, prover: str) -> int:
+    """The check for Kani and C: what can be said about the spec from its text."""
+    reqs, spec = read_crate(crate)
+    items = items_of(spec, prover)
+    names = {i["name"] for i in items}
+    problems = [f"{spec.at(i['line'])}: {i['name']} has no comment in plain English" for i in items if not i["doc"]]
+    cited = set(ID_CITE.findall(spec))
+    problems += [f"{i} is cited in the spec but not defined in the requirements file" for i in sorted(cited - reqs)]
+    cs = contracts(crate)
+    if not cs:
+        problems.append("open-pdd.toml has no [[contract]] entries")
+    for c in cs:
+        name = c.get("fn", "?")
+        cited |= {c["req"]} if c.get("req") else set()
+        if c.get("req") and c["req"] not in reqs:
+            problems.append(f"contract {name}: req {c['req']} is not defined in the requirements file")
+        if not c.get("ensures"):
+            problems.append(f"contract {name}: no ensures clauses")
+        for clause in [*c.get("requires", []), *c.get("ensures", [])] if prover == "kani" else []:
+            if not names & set(re.findall(r"(\w+)\s*\(", clause)):
+                problems.append(f"contract {name}: clause '{clause}' calls no function in the spec files")
+    for r_ in sorted(reqs - cited):
+        print(f"note: {r_}: neither cited in the spec nor bound to a contract (fine only if it is planned as tested)")
+    print("note: worked examples and satisfiability are not checked for this prover; the reviewer looks for "
+          "preconditions nothing meets and clauses that are always true")
+    if problems:
+        print("Spec check FAILED:")
+        for p in problems:
+            print(f"  - {p}")
+        return 1
+    print(f"Spec check passed: {len(cs)} contracts, {len(items)} spec definitions.")
+    return 0
+
+
 def cmd_check(crate: pathlib.Path) -> int:
+    prover = prover_of(load_config(crate))
+    if prover != "verus":
+        return cmd_check_other(crate, prover)
     reqs, spec = read_crate(crate)
     problems, notes = [], []
     spec_fns = {name for kind, name, _, _ in spec_items(spec) if kind == "spec"}
@@ -244,13 +330,13 @@ def cmd_check(crate: pathlib.Path) -> int:
         ids = set(ID_CITE.findall(" ".join(doc)))
         cited |= ids
         if not doc:
-            problems.append(f"spec.rs:{line}: {kind} fn {name} has no /// comment in plain English")
+            problems.append(f"{spec.at(line)}: {kind} fn {name} has no /// comment in plain English")
         elif not ids and kind == "proof":
-            problems.append(f"spec.rs:{line}: proof fn {name} cites no requirement ID like [ABC-01]")
+            problems.append(f"{spec.at(line)}: proof fn {name} cites no requirement ID like [ABC-01]")
         elif not ids:
             uncited_spec.append((line, name))
         for i in sorted(ids - reqs):
-            problems.append(f"spec.rs:{line}: {name} cites {i}, which intent.md does not define")
+            problems.append(f"{spec.at(line)}: {name} cites {i}, which intent.md does not define")
     cs = contracts(crate)
     if not cs:
         problems.append("open-pdd.toml has no [[contract]] entries")
@@ -277,9 +363,9 @@ def cmd_check(crate: pathlib.Path) -> int:
                             "proving some input meets it (otherwise sat_" + name + " holds vacuously)")
     for line, f in uncited_spec:
         if f in used_preds:
-            problems.append(f"spec.rs:{line}: spec fn {f} is a contract predicate but cites no requirement ID")
+            problems.append(f"{spec.at(line)}: spec fn {f} is a contract predicate but cites no requirement ID")
         else:
-            notes.append(f"spec.rs:{line}: spec fn {f} cites no requirement ID (fine for shared vocabulary)")
+            notes.append(f"{spec.at(line)}: spec fn {f} cites no requirement ID (fine for shared vocabulary)")
     for f in sorted(spec_fns):
         if re.match(r"(pre|post)_|.*_(pre|post)$", f) and f not in used_preds:
             problems.append(f"spec fn {f} looks like a contract predicate but no [[contract]] uses it")
@@ -294,7 +380,7 @@ def cmd_check(crate: pathlib.Path) -> int:
     code = strip_comments(spec)
     for n, line in enumerate(code.splitlines(), 1):
         if ESCAPES.search(line):
-            problems.append(f"spec.rs:{n}: escape hatch or verifier switch in the spec: {line.strip()}")
+            problems.append(f"{spec.at(n)}: escape hatch or verifier switch in the spec: {line.strip()}")
     if re.search(r"^\s*(?:pub\s+)?fn\s", code, re.M):
         problems.append("spec.rs contains an exec fn; implementation belongs in verified.rs")
     for n in notes:
@@ -325,6 +411,89 @@ def cmd_formal(crate: pathlib.Path) -> int:
     return 0
 
 
+def requirement_text(crate: pathlib.Path) -> list[tuple[str, str]]:
+    """(ID, text) of each requirement, in order."""
+    f = crate / input_files(load_config(crate))[0]
+    text = re.sub(r"<!--.*?-->", "", f.read_text() if f.exists() else "", flags=re.S)
+    out, lines = [], text.splitlines()
+    for i, line in enumerate(lines):
+        m = REQ_HEADING.match(line)
+        if m:
+            end = next((j for j in range(i + 1, len(lines)) if re.match(r"#+\s", lines[j])), len(lines))
+            head = line.lstrip("# ")[len(m.group(1)):].strip(" :.-")
+            out.append((m.group(1), "\n".join([*([head] if head else []), *lines[i + 1:end]]).strip()))
+    return out
+
+
+def cmd_decisions(crate: pathlib.Path) -> int:
+    """One section per requirement: its text, what the spec says, and one decision."""
+    cfg = load_config(crate)
+    prover = prover_of(cfg)
+    _, spec = read_crate(crate)
+    items = items_of(spec, prover)
+    cs = contracts(crate)
+    reqs = requirement_text(crate)
+    lang = "c" if cfg.get("backend", {}).get("language") == "c" else "rust"
+    bound = {f for c in cs for cl in [*c.get("requires", []), *c.get("ensures", [])] for f in re.findall(r"(\w+)\s*\(", cl)}
+
+    def ids(i: dict) -> set[str]:
+        return set(ID_CITE.findall(i["doc"]))
+
+    def english(i: dict) -> str:
+        return re.sub(r"\[[A-Z]{2,}-\d+[a-z]?\]\s*", "", i["doc"]).strip()
+
+    defs = [i for i in items if i["kind"] == "spec"]
+    shared = [i for i in defs if not ids(i)]
+    one_case = [i for i in items if i["kind"] == "proof" and i["name"].startswith(("example_", "sat_"))]
+    lemmas = [i for i in items if i["kind"] == "proof" and i not in one_case]
+    size = lambda xs: sum(len(i["statement"].splitlines()) for i in xs)
+    print(f"{len(reqs)} requirements, one decision each. The formal text to read is {size(defs)} lines of definitions"
+          + (f" and {size(lemmas)} lines of lemma statements" if lemmas else "")
+          + ". Proof bodies are left out: the prover checks those.\n")
+    if shared:
+        print("### Shared vocabulary\n\nUsed below and tied to no single requirement.\n")
+        for i in shared:
+            print(f"- {english(i) or '**no English**'} ({spec.at(i['line'])})\n\n```{lang}\n{i['text']}\n```\n")
+    shown: dict[str, str] = {}  # each definition and lemma in full once, then by name
+    for rid, text in reqs:
+        mine = [i for i in defs if rid in ids(i)]
+        con = [c for c in cs if c.get("req") == rid]
+        # A contract of another requirement may call this one's definitions.
+        via = [c for c in cs if c not in con and {i["name"] for i in mine}
+               & {f for cl in [*c.get("requires", []), *c.get("ensures", [])] for f in re.findall(r"(\w+)\s*\(", cl)}]
+        lem = [i for i in lemmas if rid in ids(i)]
+        ex = [i for i in one_case if rid in ids(i)]
+        print(f"### {rid}\n\n**The requirement**\n")
+        print("\n".join("> " + l if l else ">" for l in text.splitlines()) + "\n")
+        if not (mine or con or lem):
+            label = next(iter(re.findall(r"(?im)^\**evidence:?\**:?\s*(\w+)", text)), "")
+            print(f"**Nothing formal states this requirement.**{' It is planned as ' + label + '.' if label else ''} "
+                  "Is that right?\n")
+        for i in [i for i in mine if i["name"] not in shown]:
+            print(f"- {english(i) or '**no English**'} ({spec.at(i['line'])})\n\n```{lang}\n{i['text']}\n```\n")
+        seen = [f"`{i['name']}` (under {shown[i['name']]})" for i in mine + lem if i["name"] in shown]
+        if seen:
+            print(f"- Also, shown above: {', '.join(seen)}")
+        for c in con + via:
+            pre = f" given {', '.join(f'`{x}`' for x in c['requires'])}" if c.get("requires") else ""
+            print(f"- Promised by `{c.get('fn')}`{pre}: {', '.join(f'`{x}`' for x in c.get('ensures', []))}"
+                  + ("" if c in con else f" (bound under {c.get('req')})"))
+        loose = [i["name"] for i in mine if i["name"] not in bound and not
+                 any(re.search(rf"\b{i['name']}\b", o["text"]) for o in items if o is not i)]
+        if loose:
+            print(f"- **Used by nothing, so it promises nothing:** {', '.join(loose)}")
+        lem = [i for i in lem if i["name"] not in shown]
+        shown.update({i["name"]: rid for i in mine + lem if i["name"] not in shown})
+        if lem:
+            print(f"\nProved about it:\n\n```{lang}\n" + "\n".join(i["statement"] for i in lem) + "\n```")
+        if ex:
+            print(f"\n<details><summary>{len(ex)} worked example(s), each one case</summary>\n\n```{lang}\n"
+                  + "\n".join(i["statement"] for i in ex) + "\n```\n</details>")
+        print(f"\n**Decision {rid}:** does the formal text say this, no more and no less? "
+              "`[ ] yes   [ ] no:`\n")
+    return 0
+
+
 def cmd_table(crate: pathlib.Path) -> int:
     _, spec = read_crate(crate)
     print("| Requirement | Item | Formal text | Author's English |")
@@ -348,7 +517,9 @@ def cmd_pack(crate: pathlib.Path, template: pathlib.Path) -> int:
     import io
     out = crate / "spec-review.md"
     text = out.read_text() if out.exists() else template.read_text().replace("<crate>", crate.name)
-    for marker, fn in (("check", cmd_check), ("table", cmd_table)):
+    # `decisions` is the template's main part; packs written earlier have `table`.
+    main_part = "decisions" if "<!-- pdd:decisions -->" in text or "<!-- pdd:table -->" not in text else "table"
+    for marker, fn in (("check", cmd_check), (main_part, cmd_decisions if main_part == "decisions" else cmd_table)):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             fn(crate)
@@ -362,17 +533,18 @@ def cmd_pack(crate: pathlib.Path, template: pathlib.Path) -> int:
             body = "```\n" + body + "\n```"
         text = text[:a] + "\n" + body + "\n" + text[b:]
     out.write_text(text)
-    print(f"Wrote {out}: mechanical check and clause table filled; the other sections are for the author.")
+    print(f"Wrote {out}: mechanical check and decisions filled; the other sections are for the author.")
     return 0
 
 
 def main() -> int:
     if len(sys.argv) == 4 and sys.argv[1] == "pack":
         return cmd_pack(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]))
-    if len(sys.argv) != 3 or sys.argv[1] not in ("check", "formal", "table"):
+    if len(sys.argv) != 3 or sys.argv[1] not in ("check", "formal", "table", "decisions"):
         print(__doc__)
         return 2
-    return {"check": cmd_check, "formal": cmd_formal, "table": cmd_table}[sys.argv[1]](pathlib.Path(sys.argv[2]))
+    return {"check": cmd_check, "formal": cmd_formal, "table": cmd_table,
+            "decisions": cmd_decisions}[sys.argv[1]](pathlib.Path(sys.argv[2]))
 
 
 if __name__ == "__main__":

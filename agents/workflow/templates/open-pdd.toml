@@ -27,7 +27,9 @@ require_signoff = false
 
 [sources]
 src = "src"
-spec = ["src/spec.rs"]
+# spec.rs: definitions, which a person reads. spec_proofs.rs: examples and
+# lemmas, which Verus checks.
+spec = ["src/spec.rs", "src/spec_proofs.rs"]
 core = ["src/verified.rs"]
 tests = ["tests"]
 
@@ -41,6 +43,9 @@ files = [
     "intent.md",
     "trusted.md",
     "src/spec.rs",
+    "src/spec_proofs.rs",
+    # What is compiled, and how.
+    "Cargo.toml",
     # The Verus pin, relative to this crate. The installer creates
     # toolchain/verus.env at the project root if the project has none; the
     # file must exist before `open-pdd lock`.

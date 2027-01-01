@@ -47,6 +47,20 @@
       "code": "ae7f0735ea",
       "note": "Commit 04ab121 only adds profile = \"generic\" and a comment to open-pdd.toml; generic was already the default, so gate behaviour is unchanged. spec.rs is unchanged and pdd_spec.py check passes. Recorded at the maintainer's request; no person reviewed the files as part of this record.",
       "autonomous": true
+    },
+    {
+      "review": "R2",
+      "approver": "Claude Code (autonomous agent)",
+      "author": "",
+      "date": "2027-01-01",
+      "files": {
+        "open-pdd.toml": "713a30e26577fb5db90ef8fd64f358694032b3fd5d20d24904a3ad853df37584"
+      },
+      "via": "autonomous:claude-code",
+      "code": "8fa67e5b49",
+      "change_request": "CR-002",
+      "note": "Only the lock list changes: Cargo.toml, src/lib.rs and mutants.json are added. Read all three: lib.rs holds module declarations and re-exports, Cargo.toml has no build script, custom target or extra dependency, and each mutant is a single edit to src/verified.rs. Nothing that was locked is unlocked. Not checked by a person.",
+      "autonomous": true
     }
   ],
   "decisions": [
@@ -59,6 +73,17 @@
       "code": "a165cce122",
       "autonomous": true,
       "note": "The proposed change (explicit generic profile) was already applied in commit 04ab121 and is covered by the R2 record made today. Accepted at the maintainer's request."
+    },
+    {
+      "change_request": "CR-002",
+      "decision": "accepted",
+      "approver": "Claude Code (autonomous agent)",
+      "date": "2027-01-01",
+      "via": "autonomous:claude-code",
+      "code": "8fa67e5b49",
+      "autonomous": true,
+      "proposal_sha256": "49496ede570e96423f5b055d2c4ff04bb506aeb2f70a62624f2f676d8acfd71a",
+      "note": "Only the lock list changes: Cargo.toml, src/lib.rs and mutants.json are added. Read all three: lib.rs holds module declarations and re-exports, Cargo.toml has no build script, custom target or extra dependency, and each mutant is a single edit to src/verified.rs. Nothing that was locked is unlocked. Not checked by a person."
     }
   ]
 }

@@ -1,0 +1,110 @@
+# Runs every open-pdd gate on every crate that has an open-pdd.toml.
+# Written by `open-pdd init --ci`; this file is yours to change.
+#
+# A green run on a commit is the evidence for that commit. Keep the uploaded
+# receipts with your records: GitHub deletes them after a while.
+name: open-pdd
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Pin this to a commit of open-pdd before you rely on the result: the gates
+  # are part of what the evidence rests on.
+  OPEN_PDD_REV: main
+
+jobs:
+  crates:
+    runs-on: ubuntu-24.04
+    outputs:
+      crates: ${{ steps.find.outputs.crates }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: find
+        run: |
+          crates="$(git ls-files -- 'open-pdd.toml' '**/open-pdd.toml' | xargs -rn1 dirname | jq -Rnc '[inputs]')"
+          echo "crates=$crates" >> "$GITHUB_OUTPUT"
+          [ "$crates" != "[]" ] || { echo "::error::no open-pdd.toml in this repository"; exit 1; }
+
+  gates:
+    needs: crates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: ${{ fromJSON(needs.crates.outputs.crates) }}
+    env:
+      CRATE: ${{ matrix.crate }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache the prover
+        uses: actions/cache@v4
+        with:
+          path: |
+            .verus
+            ~/.opam
+          key: prover-${{ runner.os }}-${{ hashFiles('**/toolchain/*.env') }}
+
+      - name: Install open-pdd (stable Rust)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          case "$OPEN_PDD_REV" in
+            main) at=(--branch main);;
+            *) at=(--rev "$OPEN_PDD_REV");;
+          esac
+          cargo +stable install --locked -q --git https://github.com/taylorelley/open-pdd "${at[@]}" open-pdd
+
+      - name: Install the pinned prover
+        run: |
+          prover="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb")).get("backend", {}).get("prover", "verus"))' "$CRATE/open-pdd.toml")"
+          case "$prover" in
+            verus) script=setup-verus.sh;;
+            kani) script=setup-kani.sh;;
+            *) script=setup-c-tools.sh;;
+          esac
+          for dir in "$CRATE" .; do
+            [ -f "$dir/scripts/$script" ] && break
+          done
+          args=()
+          [ "$prover" = verus ] && args=("$PWD/.verus")
+          bash "$dir/scripts/$script" "${args[@]}" | tee setup.log
+          sed -nE 's/^(VERUS_HOME|C_TOOLS_BIN)=//p' setup.log >> "$GITHUB_PATH"
+          if [ "$prover" = kani ]; then
+            sed -nE 's/^KANI_NIGHTLY=/RUSTUP_TOOLCHAIN=/p' "$dir/toolchain/kani.env" >> "$GITHUB_ENV"
+          fi
+
+      - name: Is everything installed?
+        run: open-pdd --config "$CRATE" doctor
+
+      - name: Every gate
+        run: open-pdd --config "$CRATE" check --all
+
+      - name: The committed receipt is up to date
+        run: open-pdd --config "$CRATE" receipt --check
+
+      - name: Approvals
+        if: hashFiles('pdd/agent/tools/pdd_approve.py') != ''
+        run: python3 pdd/agent/tools/pdd_approve.py verify "$CRATE"
+
+      - name: Receipt for this commit
+        if: always()
+        run: |
+          open-pdd --config "$CRATE" receipt --with-results \
+            --out pdd/results/receipt.md --json pdd/results/receipt.json
+          cat "$CRATE/pdd/results/receipt.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: open-pdd-record-${{ strategy.job-index }}
+          path: ${{ matrix.crate }}/pdd/results/
+          if-no-files-found: warn

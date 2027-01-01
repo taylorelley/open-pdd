@@ -16,13 +16,19 @@ Usage:
   open-pdd [--config <path>] check [--gate <name>]... [--all] [--baseline <git-ref>] [--json]
   open-pdd [--config <path>] lock
   open-pdd [--config <dir>] init --name <text> --package <name> [--profile <profile>]
-                                [--assurance-level <AL>] [--prover <prover>]
+                                [--assurance-level <AL>] [--prover <prover>] [--starter] [--ci]
+  open-pdd [--config <dir>] init --ci [--prover <prover>]
+  open-pdd [--config <path>] doctor [--prover <prover>]
   open-pdd profiles
   open-pdd [--config <path>] cite --req <ID> --kind <diff-run|analysis-run|proof-import>
                                 --id <record id> --path <record file> --producer <tool>
   open-pdd qualify [--out <report.md>] [--json <report.json>]
   open-pdd [--config <path>] receipt [--check] [--with-results] [--out <path>] [--json <path>]
   open-pdd --version | --help
+
+New here? `open-pdd init --starter` writes a small working project to change
+into yours, and `open-pdd doctor` says what is missing on this machine.
+--ci writes a GitHub Actions workflow that runs every gate.
 
 Profiles: the compliance standard a project follows, chosen at init and
           written to open-pdd.toml. `open-pdd profiles` lists them; the
@@ -50,6 +56,8 @@ struct Args {
     profile: Option<String>,
     assurance_level: Option<String>,
     prover: Option<String>,
+    starter: bool,
+    ci: bool,
     req: Option<String>,
     kind: Option<String>,
     id: Option<String>,
@@ -75,6 +83,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         profile: None,
         assurance_level: None,
         prover: None,
+        starter: false,
+        ci: false,
         req: None,
         kind: None,
         id: None,
@@ -110,6 +120,8 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--profile" => a.profile = Some(value(&mut it, &arg)?),
             "--assurance-level" => a.assurance_level = Some(value(&mut it, &arg)?),
             "--prover" => a.prover = Some(value(&mut it, &arg)?),
+            "--starter" => a.starter = true,
+            "--ci" => a.ci = true,
             "--req" => a.req = Some(value(&mut it, &arg)?),
             "--kind" => a.kind = Some(value(&mut it, &arg)?),
             "--id" => a.id = Some(value(&mut it, &arg)?),
@@ -127,7 +139,16 @@ fn parse_args() -> Result<Option<Args>, String> {
         "check" => &["gates", "all", "baseline", "json"],
         "lock" => &[],
         "receipt" => &["check", "with_results", "out", "json_out"],
-        "init" => &["name", "package", "profile", "assurance_level", "prover"],
+        "init" => &[
+            "name",
+            "package",
+            "profile",
+            "assurance_level",
+            "prover",
+            "starter",
+            "ci",
+        ],
+        "doctor" => &["prover"],
         "profiles" => &[],
         "cite" => &["req", "kind", "id", "path", "producer"],
         "qualify" => &["out", "json_out"],
@@ -147,6 +168,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         ("profile", a.profile.is_some()),
         ("assurance_level", a.assurance_level.is_some()),
         ("prover", a.prover.is_some()),
+        ("starter", a.starter),
+        ("ci", a.ci),
         ("req", a.req.is_some()),
         ("kind", a.kind.is_some()),
         ("id", a.id.is_some()),
@@ -212,8 +235,30 @@ fn run(a: Args) -> Result<bool, String> {
                 prover: a.prover.clone().unwrap_or_else(|| "verus".into()),
                 workspace: None,
             };
-            for w in open_pdd::init::init(&dir, &o)? {
-                println!("open-pdd init: wrote {w}");
+            let existing = Loaded::load(a.config.as_deref()).ok();
+            let only_ci = a.ci && a.name.is_none() && a.package.is_none() && !a.starter;
+            if !only_ci {
+                let wrote = if a.starter {
+                    open_pdd::starter::write(&dir, &o)?
+                } else {
+                    open_pdd::init::init(&dir, &o)?
+                };
+                for w in wrote {
+                    println!("open-pdd init: wrote {w}");
+                }
+            }
+            if a.ci {
+                let prover = match &existing {
+                    Some(l) if a.prover.is_none() => l.cfg.backend.prover.clone(),
+                    _ => o.prover.clone(),
+                };
+                for w in open_pdd::starter::write_ci(&dir, &prover)? {
+                    println!("open-pdd init: wrote {w}");
+                }
+                println!("open-pdd init: set OPEN_PDD_REV in the workflow to a commit before you rely on its result");
+            }
+            if only_ci {
+                return Ok(true);
             }
             println!(
                 "open-pdd init: standards profile {}{}",
@@ -224,7 +269,30 @@ fn run(a: Args) -> Result<bool, String> {
                     ""
                 }
             );
+            let at = a
+                .config
+                .as_deref()
+                .map_or(String::new(), |c| format!("--config {c} "));
+            println!("\nNext:");
+            if a.starter {
+                println!("  open-pdd {at}doctor        what is missing on this machine");
+                println!("  open-pdd {at}check --all   every gate; only spec-lock should fail");
+                println!(
+                    "  Then change intent.md and the spec into yours. spec-lock passes once you"
+                );
+                println!("  have read the locked files and run, as approver, open-pdd {at}lock");
+            } else {
+                println!(
+                    "  Write the requirements in intent.md, then the spec and code, and name the"
+                );
+                println!("  files in open-pdd.toml. To begin from a working project instead, use --starter.");
+            }
             return Ok(true);
+        }
+        "doctor" => {
+            let r = open_pdd::doctor::check(a.config.as_deref(), a.prover.as_deref());
+            print!("open-pdd doctor:\n{}", r.text());
+            return Ok(r.healthy());
         }
         _ => {}
     }
@@ -257,6 +325,12 @@ fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
     };
     if a.baseline.is_some() && !selected.contains(&"spec-lock") {
         return Err("--baseline applies only to the spec-lock gate, which is not selected".into());
+    }
+    let src = &loaded.cfg.sources;
+    if src.spec.is_empty() && src.core.is_empty() && !loaded.resolve(&src.src).exists() {
+        eprintln!("open-pdd check: nothing to check yet. This project has no spec and no code.");
+        eprintln!("Write the requirements in {}, then the spec and code, and name them under [sources] in open-pdd.toml.", loaded.cfg.requirements.file);
+        return Ok(false);
     }
     let project = Project::load(loaded)?;
     let mut results: Vec<GateResult> = Vec::new();
