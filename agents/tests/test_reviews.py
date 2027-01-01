@@ -119,3 +119,16 @@ class ReviewTests(T.Base):
         self.assertEqual(pdd_gates.overall(["skipped", "FAILED"]), "fail")
         self.assertEqual(pdd_gates.overall([]), "incomplete")
         self.assertEqual(pdd_gates.skip_why("x\n  SKIP  coverage      not configured\n"), "not configured")
+        self.assertIsNone(pdd_gates.skip_why("  FAIL  test  1 failed\n  SKIP  coverage  quoted\n"))
+
+    def test_a_gate_that_is_not_configured_is_skipped_not_failed(self):
+        # The real CLI exits 1 here, because it checked nothing.
+        cli = pdd_gates.find_cli(ROOT)
+        if cli is None:
+            self.skipTest("open-pdd CLI not available")
+        for flags in ([], ["--json"]):
+            r = T.run([sys.executable, str(T.AGENTS / "tools" / "pdd_gates.py"), "examples/transition-level",
+                       "trace", "coverage", "mutate-tested", *flags], ROOT, env={"OPEN_PDD": cli[0]})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("FAILED", r.stdout)
+            self.assertIn("incomplete" if flags else "INCOMPLETE", r.stdout)

@@ -139,7 +139,7 @@ The receipt lists every requirement with its evidence label, the exact statement
 | Code | Meaning |
 |---|---|
 | 0 | All requested gates passed (warnings allowed). For `receipt --check`, the receipt is up to date. |
-| 1 | At least one gate failed, or the receipt is stale. |
+| 1 | At least one gate failed, or the receipt is stale. Also when every requested gate was skipped as not configured: nothing was checked, so nothing passed. |
 | 2 | Usage or configuration error (bad flag, missing or invalid config, unreadable file). |
 
 ## 3. Configuration: `open-pdd.toml`

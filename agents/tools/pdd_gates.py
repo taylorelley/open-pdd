@@ -219,8 +219,9 @@ def overall(states) -> str:
 
 def skip_why(out: str) -> str | None:
     """Why the CLI itself skipped a gate (`SKIP  coverage  not configured`), or None."""
-    m = re.search(r"^\s+SKIP\s+\S+\s+(.*)$", out, re.M)
-    return m.group(1) if m else None
+    # The first result line is the gate's own; anything later could be quoted output.
+    m = re.search(r"^\s+(PASS|FAIL|SKIP)\s+\S+\s+(.*)$", out, re.M)
+    return m.group(2) if m and m.group(1) == "SKIP" else None
 
 
 def main() -> int:
@@ -325,7 +326,9 @@ def main() -> int:
                 marks[gate] = output_mark(crate, gate)
         code, out = run(cmd, root)
         show(gate, gate, out)
-        if code == 0 and (details.get(gate, {}).pop("skipped", False) or gate in CLI and skip_why(out)):
+        # Run alone, a gate that is not configured exits 1: nothing was checked.
+        # The CLI says SKIP, which is neither a pass nor a failure.
+        if details.get(gate, {}).pop("skipped", False) or gate in CLI and skip_why(out):
             results.append((gate, "skipped", skip_why(out) or details.get(gate, {}).get("summary") or "not configured"))
             continue
         results.append((gate, "passed" if code == 0 else "FAILED", f"exit {code}"))
