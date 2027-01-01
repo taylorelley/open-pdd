@@ -272,6 +272,16 @@ class GuardTests(Base):
         r = self.guard("bash", {"command": "rsync -a /tmp/empty/ examples/other/"})
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_rsync_options_that_write_outside_the_destination_refused(self):
+        self.approve("R2")
+        for cmd in ("rsync --remove-source-files examples/demo/src/spec.rs /tmp/",
+                    "rsync -a --remove-source-files examples/demo/ /tmp/demo-copy/",
+                    "rsync --remove-sent-files examples/demo/src/spec.rs /tmp/",
+                    "rsync -a --log-file=examples/demo/src/spec.rs /tmp/a /tmp/b",
+                    "rsync -a --log-file examples/demo/src/spec.rs /tmp/a /tmp/b"):
+            r = self.guard("bash", {"command": cmd})
+            self.assertEqual(r.returncode, 2, cmd)
+
     def test_malformed_approval_record_refuses_edits(self):
         self.approve("R1")
         (self.crate / "approvals.json").write_text("{not json")

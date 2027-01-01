@@ -330,6 +330,8 @@ def check_bash(command: str, cwd: pathlib.Path, root: pathlib.Path, cfg: dict) -
 # Commands that write only their destination (the last argument, or the
 # directory given with -t): copying *from* a locked file is a read.
 COPY_CMDS = {"cp", "rsync", "install", "ln"}
+RSYNC_WRITE_OPTS = {"--remove-source-files", "--remove-sent-files", "--log-file", "--write-batch",
+                    "--only-write-batch", "--backup-dir", "--partial-dir", "--temp-dir"}
 WRAPPERS = {"sudo", "doas", "env", "command", "nohup", "time", "nice", "exec"}
 
 
@@ -344,6 +346,9 @@ def written_words(words: list[str]) -> list[str]:
     # A nested command, a target-directory option or anything unusual: stay strict.
     if any(w.startswith(("-t", "--target-directory")) or ">" in w or " " in w for w in rest[1:]):
         return words
+    # rsync can also delete its sources, or write a file that an option names.
+    if any(w.split("=", 1)[0] in RSYNC_WRITE_OPTS for w in rest[1:]):
+        return words + [w.split("=", 1)[1] for w in rest[1:] if w.startswith("--") and "=" in w]
     positional = [w for w in rest[1:] if not w.startswith("-")]
     return positional[-1:] if len(positional) >= 2 else words
 
