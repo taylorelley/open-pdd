@@ -135,11 +135,16 @@ def load_config(crate: pathlib.Path) -> dict:
     return tomllib.loads(p.read_text())
 
 
+def input_files(cfg: dict) -> tuple[str, list[str]]:
+    """The requirements file and the spec files that the configuration names."""
+    return (cfg.get("requirements", {}).get("file", "intent.md"),
+            cfg.get("sources", {}).get("spec", ["src/spec.rs"]))
+
+
 def read_crate(crate: pathlib.Path):
-    cfg = load_config(crate)
-    intent_file = crate / cfg.get("requirements", {}).get("file", "intent.md")
+    requirements, specs = input_files(load_config(crate))
+    intent_file = crate / requirements
     intent = intent_file.read_text() if intent_file.exists() else ""
-    specs = cfg.get("sources", {}).get("spec", ["src/spec.rs"])
     text = ""
     for s in specs:
         sp = crate / s

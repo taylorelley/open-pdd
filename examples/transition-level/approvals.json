@@ -33,6 +33,32 @@
       },
       "simulated": true,
       "note": "Stand-in approval for a demo or workflow test. Not a review and not evidence."
+    },
+    {
+      "review": "R2",
+      "approver": "Claude Code (autonomous agent)",
+      "author": "",
+      "date": "2027-01-01",
+      "files": {
+        "src/spec.rs": "729fbadbc1bc11e4addd071429d01e68155a9ce113d9d093665bcffa0af5c87b",
+        "open-pdd.toml": "e1384fdf179334bf4ed156b161d4f77da6beabd9e9fa8b674c0a011fa8a8571f"
+      },
+      "via": "autonomous:claude-code",
+      "code": "ae7f0735ea",
+      "note": "Commit 04ab121 only adds profile = \"generic\" and a comment to open-pdd.toml; generic was already the default, so gate behaviour is unchanged. spec.rs is unchanged and pdd_spec.py check passes. Recorded at the maintainer's request; no person reviewed the files as part of this record.",
+      "autonomous": true
+    }
+  ],
+  "decisions": [
+    {
+      "change_request": "CR-001",
+      "decision": "accepted",
+      "approver": "Claude Code (autonomous agent)",
+      "date": "2027-01-01",
+      "via": "autonomous:claude-code",
+      "code": "a165cce122",
+      "autonomous": true,
+      "note": "The proposed change (explicit generic profile) was already applied in commit 04ab121 and is covered by the R2 record made today. Accepted at the maintainer's request."
     }
   ]
 }

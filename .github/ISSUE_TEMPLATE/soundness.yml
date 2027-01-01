@@ -1,0 +1,45 @@
+name: Soundness problem
+description: A gate passes when it should fail, or the receipt claims more than was checked.
+labels: ["soundness"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If this could let unreviewed or unproved work pass as approved in a real project, please report it privately instead: see SECURITY.md (Security tab, "Report a vulnerability").
+        Use synthetic data only.
+  - type: dropdown
+    id: gate
+    attributes:
+      label: Which check is affected?
+      options:
+        - spec-lock / pdd.lock
+        - approvals (pdd_approve.py verify)
+        - trace
+        - escape-hatch
+        - contract
+        - evidence
+        - verify (prover)
+        - test / mutate / mutate-tested / coverage
+        - receipt
+        - guard hook
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What passed that should have failed?
+      description: A minimal reproduction (files, commands) and the output you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should the check have done?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: open-pdd commit, prover and version
+      placeholder: "e.g. commit abc1234; Verus as pinned in toolchain/verus.env"

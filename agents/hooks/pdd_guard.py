@@ -29,7 +29,10 @@ What it refuses:
     `open-pdd lock`; that skip git hooks, force
     push, write to a locked, protected or sign-off path with a common write
     command or a `>` redirection, or delete, move or restore a directory that
-    holds locked files;
+    holds locked files. Each simple command (between `|`, `;`, `&&` and so on)
+    is judged on its own, so reading a locked file (`cat`, `git log`, `grep`)
+    is allowed even when another part of the line redirects output; a
+    `cd DIR` earlier in the line is followed;
   * the model invoking a human-only command (/pdd-approve) as a tool.
 
 This is an early warning, not the enforcement. The CI gates (approvals,
@@ -84,12 +87,12 @@ HUMAN_ONLY_COMMANDS = ("pdd-approve",)
 TABLE_RULE = re.compile(r"\|[\s:|-]*\|?")
 SIGNOFF_HEADING = re.compile(r"^#+\s.*\b(sign-?off|decision|approval)", re.I)
 WRITE_CMD = re.compile(
-    r"(^|[\s;&|(])(>>?|tee|sed\s+(-[a-zA-Z]*i|--in-place)|perl\s+-[a-zA-Z]*i|mv|cp|rm|truncate|dd|install|ln|chmod|"
+    r"(^|[\s;&|('\"`])(>>?|tee|sed\s+(-[a-zA-Z]*i|--in-place)|perl\s+-[a-zA-Z]*i|mv|cp|rm|truncate|dd|install|ln|chmod|"
     r"git\s+(checkout|restore|mv|rm|apply|stash|reset)|patch)(?=[\s>]|$)")
 # Commands that can delete, move or overwrite everything under a directory.
-TREE_CMD = re.compile(r"(^|[\s;&|(])(rm|mv|cp|rsync|git\s+(checkout|restore|reset|stash|clean|rm|mv))(?=\s|$)")
-LOCK_HINT = ("If the change is needed, raise a change request (/pdd-change-request) and let a person "
-             "decide; see the rules in AGENTS.md.")
+TREE_CMD = re.compile(r"(^|[\s;&|('\"`])(rm|mv|cp|rsync|git\s+(checkout|restore|reset|stash|clean|rm|mv))(?=\s|$)")
+LOCK_HINT = ("If the change is needed, raise a change request (/pdd-change-request). A person decides it, or in "
+             "autonomous mode you do, with pdd_auto.py; see the rules in AGENTS.md.")
 
 
 def deny(msg: str) -> None:
@@ -180,6 +183,10 @@ def locked_paths(root: pathlib.Path) -> dict[str, str]:
     return out
 
 
+def lock_reason(source: str) -> str:
+    return "it is listed in pdd.lock" if source == "pdd.lock" else f"it was approved at review {source}"
+
+
 def rel_path(path: str, cwd: pathlib.Path, root: pathlib.Path) -> str | None:
     p = pathlib.Path(path)
     if not p.is_absolute():
@@ -265,7 +272,7 @@ def check_write(tool: str, args: dict, path: str, cwd: pathlib.Path, root: pathl
         return
     locks = locked_paths(root)
     if rel in locks:
-        deny(f"{rel} is locked: it was approved at review {locks[rel]} and agents may not change it.")
+        deny(f"{rel} is locked: {lock_reason(locks[rel])}, and agents may not change it.")
     pat = matches(rel, cfg["protected"])
     if pat:
         deny(f"{rel} is protected (pattern '{pat}' in pdd-agent.json): agents may not change it.")
@@ -289,39 +296,239 @@ def check_bash(command: str, cwd: pathlib.Path, root: pathlib.Path, cfg: dict) -
              "files with pdd_change.py.")
     if re.search(r"\bopen-pdd\b[^|;&]*\slock\b", command):
         deny("writing the lock file (open-pdd lock) is the approver's action, not an agent's.")
+    if re.search(r"\bpdd_agents\.py\b[^|;&]*\s--mode\b", command):
+        deny("only a person chooses the mode (human or autonomous).")
     if re.search(r"\bgit\b[^|;&]*\s--no-verify\b", command):
         deny("skipping git hooks is not allowed.")
     if re.search(r"\bgit\s+push\b[^|;&]*\s(--force\b|--force-with-lease\b|-f\b)", command):
         deny("force-pushing is not allowed.")
-    if not (WRITE_CMD.search(command) or TREE_CMD.search(command) or ">" in command):
+    if not (WRITE_CMD.search(command) or TREE_CMD.search(command) or ">" in command
+            or re.search(r"\s-delete\b", command)):
         return
-    try:
-        tokens = shlex.split(command, posix=True)
-    except ValueError:
-        tokens = command.split()
     locks = locked_paths(root)
-    tree_wide = TREE_CMD.search(command)
+    segments = shell_segments(command)
+    if segments is None:
+        # Unparseable (unbalanced quotes): scan every word as a possible target.
+        check_targets(command.split(), [cwd], root, cfg, locks, tree_wide=bool(TREE_CMD.search(command)))
+        return
+    dirs = [cwd]
+    for words, redirect_targets in segments:
+        if len(words) == 2 and words[0] == "cd" and not redirect_targets:
+            # Later segments may run in the new directory. Keep the earlier ones
+            # too: resolving against every candidate only adds refusals.
+            d = pathlib.Path(words[1])
+            dirs.append(pathlib.Path(os.path.normpath(d if d.is_absolute() else dirs[-1] / d)))
+            continue
+        text = " ".join(words)
+        tree_wide = bool(TREE_CMD.search(text)) or "-delete" in words
+        # A quoted '>' is a redirection inside a nested command (bash -c "...").
+        writes = tree_wide or bool(WRITE_CMD.search(text)) or any(">" in w for w in words)
+        check_targets(redirect_targets + (written_words(words) if writes else []), dirs, root, cfg, locks,
+                      tree_wide)
+
+
+# Commands that write only their destination (the last argument, or the
+# directory given with -t): copying *from* a locked file is a read.
+COPY_CMDS = {"cp", "rsync", "install", "ln"}
+RSYNC_WRITE_OPTS = {"--remove-source-files", "--remove-sent-files", "--log-file", "--write-batch",
+                    "--only-write-batch", "--backup-dir", "--partial-dir", "--temp-dir"}
+WRAPPERS = {"sudo", "doas", "env", "command", "nohup", "time", "nice", "exec"}
+
+
+def written_words(words: list[str]) -> list[str]:
+    """The words of a write segment that may name a file it writes."""
+    i = 0
+    while i < len(words) and (words[i] in WRAPPERS or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[i])):
+        i += 1
+    rest = words[i:]
+    if not rest or os.path.basename(rest[0]) not in COPY_CMDS:
+        return words
+    # A nested command, a target-directory option or anything unusual: stay strict.
+    if any(w.startswith(("-t", "--target-directory")) or ">" in w or " " in w for w in rest[1:]):
+        return words
+    # rsync can also delete its sources, or write a file that an option names.
+    if any(w.split("=", 1)[0] in RSYNC_WRITE_OPTS for w in rest[1:]):
+        return words + [w.split("=", 1)[1] for w in rest[1:] if w.startswith("--") and "=" in w]
+    positional = [w for w in rest[1:] if not w.startswith("-")]
+    if os.path.basename(rest[0]) == "install" and any(
+            w == "--directory" or re.fullmatch(r"-[A-Za-z]*d[A-Za-z]*", w) for w in rest[1:]):
+        return positional  # install -d creates every directory it names
+    return positional[-1:] if len(positional) >= 2 else words
+
+
+SEGMENT_OPS = {"|", "||", "&&", ";", "&", "|&", ";;", "(", ")", ";&", ";;&"}
+REDIRECT_OPS = {">", ">>", ">|", "&>", "&>>", ">&", "<>"}
+INPUT_OPS = {"<", "<<", "<<<", "<&"}
+
+
+HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+# Commands whose here-document is itself shell code, so its lines are checked
+# as commands. Any other consumer (python3, cat, ...) reads it as data.
+SHELL_CONSUMERS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "eval", "source", ".", "sudo", "doas",
+                   "xargs", "env", "exec", "command", "nohup", "timeout", "nice", "time"}
+
+
+SHELLS = re.compile(r"\|&?\s*(?:\w+=\S*\s+|(?:sudo|doas|env|command|exec|nohup|time|nice)\s+)*(?:\S*/)?"
+                    r"(?:bash|sh|zsh|dash|ksh|fish)\b")
+
+
+def substitutions(text: str) -> list[str]:
+    """The commands in `$(...)` and backquotes, which the shell runs even inside
+    a here-document whose delimiter is not quoted."""
+    out = [m.group(1) for m in re.finditer(r"(?<!\\)`([^`]*)`", text)]
+    i = text.find("$(")
+    while i >= 0:
+        depth, j = 1, i + 2
+        while j < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[j], 0)
+            j += 1
+        out.append(text[i + 2:j - 1] if not depth else text[i + 2:])
+        i = text.find("$(", j)
+    return out
+
+
+def plain_commands(command: str) -> str:
+    """The command on one line, without what the shell does not run.
+
+    Comments go; newlines become `;`. A here-document body fed to a shell
+    stays, so its lines are checked as commands. A body fed to python3 or cat
+    is data, and its words (a path in a docstring, an apostrophe) would
+    otherwise be read as commands, so it goes, except for any command
+    substitution the shell would run in it. The redirection of
+    `cat > file <<EOF` is on the command line, so it is still checked. Code
+    run by an interpreter is not inspected, as with `python3 script.py`.
+    Quotes are followed, so a `#` or `<<EOF` inside a string is only text.
+    """
+    out: list[str] = []
+    pending: list[tuple[str, bool, bool]] = []  # (delimiter, quoted, fed to a shell)
+    quote, i, line = "", 0, 0  # line: where the current command line starts in out
+    while i < len(command):
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                out.append(command[i:i + 2])
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+            out.append(" ; " if c == "\n" else c)
+        elif c == "\\":
+            if command[i + 1:i + 2] != "\n":  # backslash-newline joins two lines
+                out.append(command[i:i + 2])
+            i += 2
+            continue
+        elif c in "'\"":
+            quote = c
+            out.append(c)
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;&|()"):
+            while i < len(command) and command[i] != "\n":
+                i += 1
+            continue
+        elif c == "<" and command.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            continue
+        elif c == "<" and (m := HEREDOC.match(command, i)):
+            before = re.split(r"[;&|(]", "".join(out[line:]))[-1].split()
+            end = command.find("\n", i)
+            rest = command[i:end if end >= 0 else len(command)]
+            shell = bool(before and os.path.basename(before[0]) in SHELL_CONSUMERS or SHELLS.search(rest))
+            pending.append((m.group(2), bool(m.group(1)), shell))
+            out.append(m.group(0))
+            i = m.end()
+            continue
+        elif c == "\n":
+            out.append(" ; ")
+            i += 1
+            for word, quoted, shell in pending:
+                lines = command[i:].split("\n")
+                end = next((n for n, x in enumerate(lines) if x.strip() == word), None)
+                if end is None:
+                    break  # no such delimiter: check what follows as commands
+                body = "\n".join(lines[:end])
+                if shell:
+                    out.append(plain_commands(body) + " ; ")
+                elif not quoted:
+                    out.extend(plain_commands(x) + " ; " for x in substitutions(body))
+                i += len("\n".join(lines[:end + 1])) + 1
+            pending, line = [], len(out)
+            continue
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def shell_segments(command: str) -> list[tuple[list[str], list[str]]] | None:
+    """Split a shell command into simple commands: (words, redirection targets).
+
+    A read such as `cat locked.rs 2>/dev/null | head` is then not mistaken for
+    a write because a `>` appears elsewhere in the line. Newlines separate
+    commands too. Returns None when the command cannot be tokenised.
+    """
+    lexer = shlex.shlex(plain_commands(command), posix=True, punctuation_chars=True)
+    lexer.commenters = ""
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    out, words, targets, i = [], [], [], 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in SEGMENT_OPS:
+            if words or targets:
+                out.append((words, targets))
+            words, targets = [], []
+        elif tok in REDIRECT_OPS:
+            if i + 1 < len(tokens):
+                nxt = tokens[i + 1]
+                if not (tok == ">&" and (nxt.isdigit() or nxt == "-")):
+                    targets.append(nxt)
+                i += 1
+            if words and words[-1].isdigit():
+                words.pop()  # the file descriptor of `2>`
+        elif tok in INPUT_OPS:
+            i += 1  # the file read or the here-document word: not written
+        else:
+            words.append(tok.lstrip("`").rstrip("`") if tok.startswith("`") or tok.endswith("`") else tok)
+        i += 1
+    if words or targets:
+        out.append((words, targets))
+    return out
+
+
+def check_targets(tokens: list[str], dirs: list[pathlib.Path], root: pathlib.Path, cfg: dict,
+                  locks: dict[str, str], tree_wide: bool) -> None:
     for tok in tokens:
-        for piece in re.split(r"[<>|;&]+", tok):
-            if not piece or piece.startswith("-"):
+        # The word itself (a quoted name may hold spaces), then the words of a
+        # quoted nested command.
+        for piece in dict.fromkeys([tok] + re.split(r"[<>|;&\s]+", tok)):
+            if not piece or piece.startswith("-") or len(piece) > 1000:
                 continue
-            rel = rel_path(piece, cwd, root)
-            if rel is None:
-                continue
-            if rel in locks:
-                deny(f"this command may write {rel}, which is locked (approved at {locks[rel]}).")
-            pat = matches(rel, cfg["protected"])
-            if pat:
-                deny(f"this command may write {rel}, which is protected (pattern '{pat}').")
-            if matches(rel, cfg["signoff_files"]):
-                deny(f"this command may write {rel}, which holds sign-offs. Change it with the edit or "
-                     "write tool so the change can be checked.")
-            if tree_wide and (root / rel).is_dir():
-                prefix = "" if rel == "." else rel.rstrip("/") + "/"
-                inside = sorted(f for f in locks if f.startswith(prefix))
-                if inside:
-                    deny(f"this command acts on the directory {rel}, which holds locked files "
-                         f"({', '.join(inside[:3])}{', ...' if len(inside) > 3 else ''}).")
+            for cwd in dirs:
+                check_target(piece, cwd, root, cfg, locks, tree_wide)
+
+
+def check_target(piece: str, cwd: pathlib.Path, root: pathlib.Path, cfg: dict, locks: dict[str, str],
+                 tree_wide: bool) -> None:
+    rel = rel_path(piece, cwd, root)
+    if rel is None:
+        return
+    if rel in locks:
+        deny(f"this command may write {rel}, which is locked ({lock_reason(locks[rel])}).")
+    pat = matches(rel, cfg["protected"])
+    if pat:
+        deny(f"this command may write {rel}, which is protected (pattern '{pat}').")
+    if matches(rel, cfg["signoff_files"]):
+        deny(f"this command may write {rel}, which holds sign-offs. Change it with the edit or "
+             "write tool so the change can be checked.")
+    if tree_wide and (root / rel).is_dir():
+        prefix = "" if rel == "." else rel.rstrip("/") + "/"
+        inside = sorted(f for f in locks if f.startswith(prefix))
+        if inside:
+            deny(f"this command acts on the directory {rel}, which holds locked files "
+                 f"({', '.join(inside[:3])}{', ...' if len(inside) > 3 else ''}).")
 
 
 def normalise_claude(event: dict) -> tuple[str, dict, str]:
@@ -353,7 +560,7 @@ def main() -> int:
         else:
             tool, args, cwd = event.get("tool", ""), event.get("args", {}) or {}, event.get("cwd") or os.getcwd()
         tool = tool.lower()
-        cwdp = pathlib.Path(cwd)
+        cwdp = pathlib.Path(cwd).resolve()  # a relative cwd would put every path "outside the project"
         root = pathlib.Path(event["root"]).resolve() if event.get("root") and "--claude" not in sys.argv \
             else find_root(cwdp)
         cfg = load_config(root)

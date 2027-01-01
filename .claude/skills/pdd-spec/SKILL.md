@@ -11,6 +11,8 @@ disable-model-invocation: true
 
 Arguments: `$ARGUMENTS` (the crate directory).
 
+**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `agents/workflow/modes.md` (`TOOLS` in double braces there means `agents/tools`) wherever it says to ask, wait for or hand over to a person.
+
 ## Preconditions
 
 - `intent.md` has an R1 approval and is **unchanged** since it: `python3 agents/tools/pdd_approve.py status <crate>` shows `R1  intent.md ... unchanged`. If it is not approved, or shows `CHANGED since approval` or `MISSING`, stop: the requirements you would formalise are not the approved ones. A changed intent goes back to review R1 first.

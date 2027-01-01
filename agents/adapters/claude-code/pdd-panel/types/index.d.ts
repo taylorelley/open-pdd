@@ -10,6 +10,7 @@ export type PddFile = {
   date?: string
   via?: string
   simulated?: boolean
+  autonomous?: boolean
   signed?: boolean
 }
 
@@ -29,6 +30,7 @@ export type PddAction = {
   kind: string
   label: string
   human_only?: boolean
+  optional?: boolean
   slow?: boolean
   args?: string[]
   tui?: string[]

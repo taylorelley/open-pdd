@@ -10,6 +10,8 @@ argument-hint: "<crate-dir>"
 
 Arguments: `$ARGUMENTS` (the crate directory; if empty, list crates that have an `intent.md`).
 
+**Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `agents/workflow/modes.md` (`TOOLS` in double braces there means `agents/tools`) wherever it says to ask, wait for or hand over to a person.
+
 ## Steps
 
 1. Run `python3 agents/tools/pdd_approve.py status <crate>` and `python3 agents/tools/pdd_gates.py <crate>`. Without `--all` the gate runner skips the slow `mutate` gate, so its output says nothing about mutants. If the crate has `mutants.json`, also run `python3 agents/tools/pdd_gates.py <crate> mutate` when the person agrees to the wait (it runs Verus once per mutant); otherwise report mutation as **not run (pending)** and give that command.

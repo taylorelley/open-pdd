@@ -84,11 +84,12 @@ What each level field does:
 | `min_*` | Floors for the `coverage` gate. |
 | `min_mutants_caught` | Floor for the `mutate-tested` gate's share caught. |
 | `labels` | The `trace` gate fails a requirement whose evidence label is not listed. |
-| `independent_reviews` | Printed in the receipt. `pdd_approve.py` already refuses an approver who is the author, at every level. |
+| `independent_reviews` | Printed in the receipt. A profile that lists independent reviews at any level makes `pdd_approve.py` refuse an approver who is the author, at every level of that profile. Under `generic` a person may approve their own work; the record is marked `self_approved` and `verify` reports it. `pdd-agent.json` can require independence for every crate with `"require_independent_approvals": true`. |
 
 `signed_approvals` is enforced by `agents/tools/pdd_approve.py`, which keeps
 its own list (`SIGNED_PROFILES`); a test fails if that list and the profile
-files differ.
+files differ. Independence is enforced the same way, from `INDEPENDENT_PROFILES`
+(the profiles that list `independent_reviews` at any level).
 
 A crate whose existing approvals were recorded unsigned cannot switch to a
 signed profile by change request: the approvals check would reject every

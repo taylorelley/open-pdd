@@ -29,8 +29,10 @@ sign-off), a change to approvals.json or pdd.lock, a path outside the crate,
 and a change request that is already decided. Running it again for the same
 change request replaces the proposal, until a person decides.
 
---author names the person who directed the agent, with their email: the
-person who decides must be someone else. The agent asks the person for it;
+--author names the person who directed the agent, with their email. Where
+independence is required (a standards profile, or pdd-agent.json sets
+require_independent_approvals) the person who decides must be someone else.
+The agent asks the person for it;
 it never makes up a name.
 """
 
@@ -72,7 +74,11 @@ def cmd_propose(args) -> int:
         return fail(f"{cr} is not open (Status: {status or 'missing'}); it needs a `- **Status:** open` line, and a "
                     "decided change request takes a new one.")
     name, email = A.parse_person(args.author or "")
-    if not email:
+    try:
+        autonomous = A.human_mode_reason(crate) is None
+    except A.ConfigError as exc:
+        return fail(str(exc))
+    if not email and (name or not autonomous):
         return fail("give --author \"Name <email>\": the person who directed you. Ask them; do not guess.")
     latest = A.locked_files(A.load(crate))
     cli = A.cli_locked(crate)
@@ -113,7 +119,9 @@ def cmd_propose(args) -> int:
                     "sha256": hashlib.sha256(new.encode()).hexdigest(), "content": new}
     prop = {"change_request": cr, "author": A.show((name, email)),
             "date": datetime.date.today().isoformat(), "files": files,
-            "note": "Proposal drafted by a coding agent. Not applied. A person decides with /pdd-approve."}
+            "note": "Proposal drafted by a coding agent. Not applied. "
+                    + ("The agent decides with pdd_auto.py (autonomous mode)." if autonomous
+                       else "A person decides with /pdd-approve.")}
     problem = A.proposal_problem(crate, prop)
     if problem:
         return fail(problem)
@@ -126,6 +134,10 @@ def cmd_propose(args) -> int:
     for n in notes:
         print(f"Note: {n}")
     print(f"Proposed {len(files)} file change(s) for {cr}: {', '.join(files)}.")
+    if autonomous:
+        print(f"Wrote {out} and {cr}.diff. Nothing is applied. Autonomous mode: decide it with")
+        print(f"  pdd_auto.py {args.crate} {cr} accept --reason \"...\"    (or reject)")
+        return 0
     print(f"Wrote {out} and {cr}.diff. Nothing is applied. The person reviews it with:")
     print(f"  /pdd-approve {args.crate} {cr} accept    (or reject)")
     return 0
@@ -166,7 +178,7 @@ def main() -> int:
     p.add_argument("crate")
     p.add_argument("cr")
     p.add_argument("changes", nargs="+", metavar="FILE=DRAFT")
-    p.add_argument("--author", required=True)
+    p.add_argument("--author", help="required, except in autonomous mode")
     s = sub.add_parser("show")
     s.add_argument("crate")
     s.add_argument("cr", nargs="?")

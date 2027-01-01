@@ -326,7 +326,7 @@ export const register: Register = on => {
               $.ui.toast(`open-pdd: ${r.out.split('\n')[0]}`)
             })} />
           </Box>
-          {people.length ? <Text bold>Waiting on a person</Text> : null}
+          {people.length ? <Text bold>{people.every(a => a.optional) ? 'A person may also decide (optional)' : 'Waiting on a person'}</Text> : null}
           <Box flexWrap="wrap">{people.map(a => <Button key={a.id} label={a.label} onPress={() => startFlow($, a)} />)}</Box>
         </Box>
       )
@@ -359,7 +359,7 @@ export const register: Register = on => {
               </Box>
               {r.files.map(f => (
                 <Text key={`f:${r.review}:${f.file}`} dimColor>
-                  {'    '}{f.file}: {f.state}{f.approver ? ` by ${f.approver} on ${f.date}` : ''}{f.via && f.via !== 'shell' ? ` via ${f.via}` : ''}{f.signed ? ', signed' : ''}{f.simulated ? ', SIMULATED' : ''}
+                  {'    '}{f.file}: {f.state}{f.approver ? ` by ${f.approver} on ${f.date}` : ''}{f.via && f.via !== 'shell' ? ` via ${f.via}` : ''}{f.signed ? ', signed' : ''}{f.simulated ? ', SIMULATED' : ''}{f.autonomous ? ', AGENT (not a person\'s review)' : ''}
                 </Text>
               ))}
             </Box>

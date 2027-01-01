@@ -261,3 +261,30 @@ fn a_directive_after_a_leading_comment_is_placed_at_its_own_line() {
     let (code, out) = check(&dir, &["check", "--gate", "escape-hatch"]);
     assert_eq!(code, 0, "{out}");
 }
+
+#[test]
+fn the_receipt_says_when_only_an_agent_approved() {
+    let dir = fixture();
+    let receipt = || {
+        let (code, out) = check(&dir, &["receipt"]);
+        assert_eq!(code, 0, "{out}");
+        std::fs::read_to_string(dir.join("receipt.md")).unwrap()
+    };
+    let agent = r#"{"review": "R1", "autonomous": true, "files": {"intent.md": "0"}}"#;
+    let person = r#"{"review": "R1", "approver": "Rae", "files": {"intent.md": "0"}}"#;
+    let write = |records: &str| {
+        let text = format!(r#"{{"approvals": [{records}]}}"#);
+        std::fs::write(dir.join("approvals.json"), text).unwrap();
+    };
+    write(agent);
+    let text = receipt();
+    assert!(text.contains("no person has reviewed this"), "{text}");
+    assert!(text.contains("R1 (`intent.md`)"), "{text}");
+    // A person's later review of the same file supersedes the agent's.
+    write(&format!("{agent}, {person}"));
+    assert!(!receipt().contains("no person has reviewed"));
+    std::fs::write(dir.join("approvals.json"), "{").unwrap();
+    let text = receipt();
+    assert!(text.contains("Approval status unknown"), "{text}");
+    assert!(!text.contains("An agent approved"), "{text}");
+}

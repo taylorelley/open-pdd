@@ -1,0 +1,19 @@
+name: Idea or feedback
+description: A new backend, gate, profile or agent; a step that got in your way; a correction to our reading of a standard.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do, and what gets in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+  - type: textarea
+    id: standard
+    attributes:
+      label: Standard reference (if this is about a standard)
+      description: Clause numbers help. Please do not paste copyrighted text at length.
