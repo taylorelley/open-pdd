@@ -26,10 +26,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import tomllib
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import pdd_approve as A  # noqa: E402
+import pdd_spec as S  # noqa: E402
 
 
 def agent_name() -> tuple[str, str]:
@@ -63,17 +65,29 @@ def check_proposal(crate: pathlib.Path, cr: str) -> None:
     """Hold an accepted proposal to what R2 and R3 would need, on the result of applying it."""
     prop = A.load_proposal(crate, cr)[0]
     files = prop["files"] if prop else {}
-    if any(f in files for f in A.DEFAULT_FILES["R2"]):
+
+    def after(f: str) -> str | None:
+        """The file's text once the proposal is applied."""
+        if A.norm(f) in files:
+            return files[A.norm(f)]["content"]
+        return (crate / f).read_text() if (crate / f).is_file() else None
+
+    requirements, specs = S.input_files(tomllib.loads(after("open-pdd.toml") or ""))
+    if any(A.norm(f) in files for f in [*A.DEFAULT_FILES["R2"], *specs]):
         require_review(crate, "R1", files)
         with tempfile.TemporaryDirectory() as tmp:
-            after = pathlib.Path(tmp) / crate.resolve().name
-            for f in {*A.DEFAULT_FILES["R1"], *A.DEFAULT_FILES["R2"], "spec-review.md"}:
-                text = files[f]["content"] if f in files else (
-                    (crate / f).read_text() if (crate / f).is_file() else None)
+            # The copy keeps the crate's full path, so "../" in a configured path still works.
+            def copied(p: pathlib.Path) -> pathlib.Path:
+                p = pathlib.Path(os.path.normpath(p))
+                return pathlib.Path(tmp) / p.relative_to(p.anchor)
+
+            real = crate.resolve()
+            for f in {"open-pdd.toml", "spec-review.md", requirements, *specs}:
+                text = after(f)
                 if text is not None:
-                    (after / f).parent.mkdir(parents=True, exist_ok=True)
-                    (after / f).write_text(text)
-            check_spec(after, " with the proposal applied")
+                    copied(real / f).parent.mkdir(parents=True, exist_ok=True)
+                    copied(real / f).write_text(text)
+            check_spec(copied(real), " with the proposal applied")
     if "trusted.md" in files:
         require_review(crate, "R2", files)
 

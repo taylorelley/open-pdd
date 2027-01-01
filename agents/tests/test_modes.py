@@ -177,6 +177,23 @@ class ModeTests(T.Base):
         self.ok(self.auto("CR-001", "accept"))
         self.ok(self.verify())
 
+    def test_change_request_check_covers_configured_spec_files(self):
+        (self.crate / "src" / "more.rs").write_text("// more\n")
+        (self.crate.parent / "shared.rs").write_text("// shared\n")
+        (self.crate / "open-pdd.toml").write_text(
+            T.CONFIG + '\n[sources]\nspec = ["src/spec.rs", "./src/more.rs", "../shared.rs"]\n')
+        self.through_r3()
+        (self.crate / "pdd.lock").write_text(f"{sha(self.crate / 'src/more.rs')}  src/more.rs\n")
+        self.propose(**{"src/more.rs": "pub fn incomplete() {}\n"})
+        self.refused(self.auto("CR-001", "accept"), "fails with the proposal applied")
+        self.assertEqual((self.crate / "src/more.rs").read_text(), "// more\n")
+        self.propose(**{"src/more.rs": "// reworded\n"})
+        self.ok(self.auto("CR-001", "accept"))
+        # A change to the default spec file is checked with the other spec files in place.
+        (self.crate / "pdd.lock").write_text(f"{sha(self.crate / 'src/more.rs')}  src/more.rs\n")
+        self.propose(**{"src/spec.rs": T.SPEC_RS.replace("The answer: twice", "The result: twice")})
+        self.ok(self.auto("CR-001", "accept"))
+
     def test_change_request_may_not_change_the_mode(self):
         self.through_r3()
         self.propose(**{"pdd-agent.json": '{"mode": "autonomous"}'})
