@@ -4,6 +4,19 @@ Status: draft, 8 December 2026 (NZDT). Builds on [research.md](research.md) and 
 
 **Read this first.** Every statement here about DO-278A, DO-330 or DO-333 is our reading of secondary sources (tool-vendor notes, articles and summaries), not of the standards themselves. Items marked **[verify]** must be checked against the standards text by someone competent in software assurance before they inform a plan for software aspects of approval. open-pdd produces drafts and evidence; it does not make anything approvable on its own. Approval is a decision for the applicant's approval authority, and any use of this design in safety work must be reviewed and approved under the applicant's own safety processes.
 
+**Design, not description.** This is the target design, and parts of it are not built. What exists today is in [cli.md](cli.md) and [agents.md](agents.md). The differences that matter most:
+
+| In this design | Today |
+|---|---|
+| `dataflow`, `kani` cross-check and `lint` gates | Not built. Kani is a back end of its own, not a second check on Verus code. |
+| `verify` re-runs each proof with several solver seeds | Not built: one run, with pinned versions. |
+| `contract` reads Verus's own view of a function | Reads the source text. |
+| `pdd/roles.yaml` names who may approve what | Not built: approver and author must differ under a standards profile, and who may approve is left to branch protection and code owners. |
+| `pdd/hlr.yaml`, `pdd/trusted.yaml`, `pdd/design.md`, `spec/examples/` | `intent.md` and `trusted.md` in each crate; examples are lemmas in the spec files; no architecture document. |
+| `SPEC-nnn` IDs and `#[pdd::implements]` tags | Requirement IDs (`[ID]`) in comments and `[[contract]]` entries. |
+| `pdd/toolchain.lock`, a container image, `pdd reverify <tag>` | `toolchain/*.env` pins, listed in each crate's lock; no container and no re-verify command. CI runs every gate on each commit. |
+| Output coverage and leakage checks on the spec | Not built. |
+
 **Profiles.** This document describes the `do-278a` standards profile. open-pdd itself is not tied to one standard: each project chooses its profile at start (`open-pdd init --profile`, or `profile` in `open-pdd.toml`), and the default is `generic`. See docs/cli.md section 3.
 
 ## 1. Summary
@@ -92,19 +105,19 @@ flowchart TD
 
 ### Stage 5: verification gates (automated, deterministic)
 
-All of these run in CI on every change. All must pass for a baseline.
+All of these are meant to run in CI on every change, and all must pass for a baseline. Gates marked *planned* are not built.
 
 | Gate | What it checks | Credit it supports |
 |---|---|---|
-| `verify` | Verus accepts every proof, with pinned versions and resource limits. Each proof is re-run with several solver seeds to catch unstable proofs. | Source code complies with the LLRs (formal spec); LLRs comply with HLRs where module properties are proved. |
+| `verify` | Verus accepts every proof, with pinned versions and resource limits. Each proof is re-run with several solver seeds to catch unstable proofs *(planned)*. | Source code complies with the LLRs (formal spec); LLRs comply with HLRs where module properties are proved. |
 | `escape-hatch` | Finds every `assume`, `admit`, `external_body`, `external`, `assume_specification`, `#[verifier::...]` attribute that turns off checking, `unsafe` block, and `verus!`-excluded code. Fails unless each matches a signed-off TB entry. | The trusted base is exactly what was reviewed. |
 | `spec-lock` | Spec, register and configuration hashes match the approved baseline. | The approved spec files are unchanged. |
 | `contract` | For every exec function tagged with a SPEC ID, the `requires` and `ensures` Verus actually checks (read from Verus's own view of the function, not from comments or tags) are exactly the locked spec predicates for that clause, with no extra or missing conjuncts. Any public core function without a bound contract fails. | Together with `spec-lock` and `verify`: the code was proved against the approved spec. |
 | `trace` | Every SPEC traces to an HLR, every HLR to intent or a system requirement, every exec function in the core to a SPEC or the register, every requirement has an evidence label. | Traceability objectives; DO-333 "extraneous code" analysis (code with no requirement). |
 | `mutate` | One mutant per `ensures` clause (and per branch for critical functions); Verus must reject each. Survivors are reported against the clause. | Supports DO-333 "complete coverage of each requirement" and "completeness of the requirement set" analyses; not a substitute for them. |
-| `dataflow` | Compares the inputs each output depends on (from the code) with the inputs the spec says it may depend on. | DO-333 "no unintended dataflow" analysis. |
-| `kani` | Bounded model checking for panics, overflow and undefined behaviour, especially in registered `unsafe` code. | Independent, diverse evidence; robustness. |
-| `lint` | Coding standard rules (Clippy config plus open-pdd rules). | Source code conforms to the code standard. |
+| `dataflow` *(planned)* | Compares the inputs each output depends on (from the code) with the inputs the spec says it may depend on. | DO-333 "no unintended dataflow" analysis. |
+| `kani` *(planned)* | Bounded model checking for panics, overflow and undefined behaviour, especially in registered `unsafe` code. | Independent, diverse evidence; robustness. |
+| `lint` *(planned)* | Coding standard rules (Clippy config plus open-pdd rules). | Source code conforms to the code standard. |
 
 The four DO-333 alternatives to structural coverage **[verify wording and clause numbers]** are: each requirement is fully covered with all assumptions justified; the set of requirements is complete; there is no unintended dataflow; and there is no extraneous code, including dead and deactivated code. The `trace`, `dataflow` and `mutate` gates produce the evidence; a person still reviews the results. Our understanding is that extraneous code must also be checked by review or non-formal analysis, and that formal methods cannot find every missing requirement **[verify]**, so R7 includes a short review against that.
 
@@ -166,7 +179,7 @@ INT-nnn  (your words)
 TB-nnn (trusted item) ─ covers ─ fn or crate; ─ verified by ─ TEST-nnn | analysis
 ```
 
-Links are bidirectional: `pdd trace` builds the full matrix from tags in source, YAML and test attributes, and fails on any requirement without evidence, any code without a requirement, or any orphan test. Change impact analysis follows the same links: a changed HLR marks its SPECs, functions, proofs and tests for re-verification. Proofs re-run in full on every change anyway, which makes regression verification cheap compared with re-testing.
+The tags above are the proposed form; today's are requirement IDs (see the table at the top). Links are bidirectional: the `trace` gate builds the full matrix from tags in source, YAML and test attributes, and fails on any requirement without evidence, any code without a requirement, or any orphan test. Change impact analysis follows the same links: a changed HLR marks its SPECs, functions, proofs and tests for re-verification. Proofs re-run in full on every change anyway, which makes regression verification cheap compared with re-testing.
 
 ## 5. Assurance levels
 
@@ -238,7 +251,7 @@ DO-278A requires some objectives to be met with independence at higher assurance
 
 - **An agent is never an independent reviewer.** Reviewer agents may use a different model from the coding agent, which gives some diversity, but no independence credit.
 - **The person who directs the agent is the author.** If you prompted the agent that drafted a spec, you are its author for independence purposes, and someone else must do R2 where independence is required.
-- **Roles are enforced, not trusted.** `pdd/roles.yaml` names authors and approvers per artefact; the gates check that each approval record's signer differs from the author and is allowed to approve at that AL. Branch protection and code owners back this up.
+- **Roles are enforced, not trusted** *(planned)*. `pdd/roles.yaml` names authors and approvers per artefact; the gates check that each approval record's signer differs from the author and is allowed to approve at that AL. Branch protection and code owners back this up.
 - **Quality assurance** is a separate role at every level **[verify]**.
 - **Tool qualification** activities are done by people other than the open-pdd developers where DO-330 requires it **[verify]**.
 
@@ -252,7 +265,7 @@ DO-278A requires some objectives to be met with independence at higher assurance
   - *Release baseline*: the full receipt (every requirement with its evidence label and links, every TB entry with sign-off and covering test, gate results, tool versions and hashes, review records), the R7 review records and the SQA audit.
 - **Change control:** spec, HLR or register changes need a change request and re-review at R1, R2 or R3. A changed HLR is re-reviewed at R1, and **every SPEC clause that traces to it is re-approved at R2 against the new HLR** before the spec baseline is kept; passing hashes, links and proofs do not show that a clause still matches a changed requirement. Code-only changes re-run all gates; no human re-review is needed for proved code, which is the main productivity gain.
 - **Toolchain lock:** Rust toolchain, Verus commit, Z3 version, `vstd` version, Kani version, open-pdd version, container image digest. A change to any of these is a change request, because it changes the qualified tool configuration. An accepted source-to-object argument (section 6.3) covers only the toolchain configuration it was accepted for. After a toolchain change, formal credit is withheld (requirements fall back to *proved (no credit)*) until the argument is reviewed and accepted for the new configuration.
-- **Reproducibility:** `pdd reverify <tag>` rebuilds the pinned container and re-runs every gate. The resulting receipt must match the stored one. Unstable proofs (pass or fail by seed) fail the `verify` gate rather than being left to chance.
+- **Reproducibility** *(planned)*: `pdd reverify <tag>` rebuilds the pinned container and re-runs every gate. The resulting receipt must match the stored one. Unstable proofs (pass or fail by seed) fail the `verify` gate rather than being left to chance.
 - **Records:** approval evidence must also be kept in the applicant's records system under its records obligations; the Git repository is not a records system on its own.
 
 ## 9. Where agents plug in
@@ -275,7 +288,7 @@ DO-278A requires some objectives to be met with independence at higher assurance
 
 1. Have this reading of DO-278A, DO-330 and DO-333 checked against the standards by someone competent in software assurance, and agreed with the approval authority before any project relies on it.
 2. Confirm whether erased Verus code can be built with Ferrocene, and how to argue erasure is correct.
-3. Draft the TQL-5 tool operational requirements for Verus and for each open-pdd gate, and design the gates small enough to qualify.
+3. Complete the draft TQL-5 tool operational requirements ([qualification/](qualification/README.md)) for Verus and for each open-pdd gate, and design the gates small enough to qualify.
 4. Track certified SMT answers for Verus as a route to AL1/AL2.
 5. Decide how `dataflow` is computed (from MIR, or from Verus's own information) and how precise it must be.
 6. Check structural coverage tooling for Rust at the levels needed for fallback testing.

@@ -6,19 +6,66 @@ Standards profile: Generic (no compliance standard) (`generic`).
 
 Assurance level (from the configuration): AL4 (illustrative example, no safety assessment done).
 
-Each requirement is **proved** (Verus checks the bound contract or cited spec for every input), **tested** (requirement-based tests, with any trusted code listed below) or **assumed** (a trusted-boundary entry, with its own covering evidence and sign-off).
+The evidence planned for each requirement is **proved** (Verus checks the bound contract or cited spec for every input), **tested** (requirement-based tests, with any trusted code listed below) or **assumed** (a trusted-boundary entry, with its own covering evidence and sign-off).
+
+**This receipt is the evidence plan, not a result.** It does not say that any proof or test passed. The receipt of a run (`open-pdd receipt --with-results`) says that, for one commit.
 
 ## Requirements
 
-| Requirement | Summary | Evidence | Where |
+| Requirement | Summary | Planned evidence | Where |
 |---|---|---|---|
-| FPV-01 | SSR code. Accept text that is exactly four characters, each `0` to `7`, and give its value as an octal number ... | proved | contract of `parse_ssr_code`; spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M01, M02, M03 |
-| FPV-02 | Emergency codes. Report whether an accepted SSR code is octal 7500, 7600 or 7700, and no other code. | proved | contract of `is_emergency_code`; spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M04 |
-| FPV-03 | Cruising level. Accept `F` followed by three decimal digits as a flight level from 1 to 600, and `A` followed ... | proved | contract of `parse_cruising_level`; spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M05, M06 |
-| FPV-03a | Derived requirement: a level of zero (`F000`, `A000`) is rejected. Not stated by the user; added when ... | proved | spec cited in `src/spec.rs`; mutants M07 |
-| FPV-04 | Aircraft identification. Accept two to seven characters, where the first is a letter `A` to `Z` and every ... | proved | contract of `is_valid_aircraft_id`; spec cited in `src/spec.rs`; tests in `tests/compiled.rs`; mutants M08, M09 |
-| FPV-05 | Robustness. For every possible input, the validators never panic, never overflow and never read outside the ... | proved | spec cited in `src/verified.rs`; tests in `tests/compiled.rs`; mutants M10 |
+| FPV-01 | SSR code. Accept text that is exactly four characters, each `0` to `7`, and give its value as an octal number ... | proved | contract of `parse_ssr_code`; tests in `tests/compiled.rs`; mutants M01, M02, M03 |
+| FPV-02 | Emergency codes. Report whether an accepted SSR code is octal 7500, 7600 or 7700, and no other code. | proved | contract of `is_emergency_code`; tests in `tests/compiled.rs`; mutants M04 |
+| FPV-03 | Cruising level. Accept `F` followed by three decimal digits as a flight level from 1 to 600, and `A` followed ... | proved | contract of `parse_cruising_level`; 1 lemma; tests in `tests/compiled.rs`; mutants M05, M06 |
+| FPV-03a | Derived requirement: a level of zero (`F000`, `A000`) is rejected. Not stated by the user; added when ... | proved | part of a contract (below); mutants M07 |
+| FPV-04 | Aircraft identification. Accept two to seven characters, where the first is a letter `A` to `Z` and every ... | proved | contract of `is_valid_aircraft_id`; tests in `tests/compiled.rs`; mutants M08, M09 |
+| FPV-05 | Robustness. For every possible input, the validators never panic, never overflow and never read outside the ... | proved | built-in checks on `src/verified.rs`; tests in `tests/compiled.rs`; mutants M10 |
 | FPV-06 | Typed text. Ignore leading and trailing whitespace, treat lower case letters as upper case, and reject any ... | tested | tests in `tests/shell.rs`; trusted TCB-01 |
+
+## What Verus checks for each requirement
+
+These statements, and nothing else, are what "proved" means here. Compare each with the requirement: the prover cannot tell whether they say what was wanted.
+
+### FPV-01
+
+SSR code. Accept text that is exactly four characters, each `0` to `7`, and give its value as an octal number ...
+
+- Contract of `parse_ssr_code`: ensures `parse_ssr_post(s@, r)`, `ssr_result_in_range(r)`
+- Defined by: `well_formed_ssr` (src/spec.rs:67), `ssr_value` (src/spec.rs:76), `spec_parse_ssr` (src/spec.rs:82), `parse_ssr_post` (src/spec.rs:92), `ssr_result_in_range` (src/spec.rs:98)
+
+### FPV-02
+
+Emergency codes. Report whether an accepted SSR code is octal 7500, 7600 or 7700, and no other code.
+
+- Contract of `is_emergency_code`: ensures `emergency_post(code, r)`
+- Defined by: `emergency_post` (src/spec.rs:118)
+
+### FPV-03
+
+Cruising level. Accept `F` followed by three decimal digits as a flight level from 1 to 600, and `A` followed ...
+
+- Contract of `parse_cruising_level`: ensures `parse_level_post(s@, r)`
+- Lemma `lemma_accepted_levels_in_range` (src/spec.rs:174): ensures `spec_parse_level(s) matches Some(CruisingLevel::FlightLevel(v)) ==> 1 <= v <= MAX_FLIGHT_LEVEL`, `spec_parse_level(s) matches Some(CruisingLevel::Altitude(v)) ==> 1 <= v <= MAX_ALTITUDE`
+- Defined by: `level_shape_ok` (src/spec.rs:141), `level_number` (src/spec.rs:146), `spec_parse_level` (src/spec.rs:151), `parse_level_post` (src/spec.rs:167)
+
+### FPV-03a
+
+Derived requirement: a level of zero (`F000`, `A000`) is rejected. Not stated by the user; added when ...
+
+- Defined by, as part of the contract of `parse_cruising_level`: `spec_parse_level` (src/spec.rs:151)
+
+### FPV-04
+
+Aircraft identification. Accept two to seven characters, where the first is a letter `A` to `Z` and every ...
+
+- Contract of `is_valid_aircraft_id`: ensures `aircraft_id_post(s@, r)`
+- Defined by: `valid_aircraft_id` (src/spec.rs:188), `aircraft_id_post` (src/spec.rs:195)
+
+### FPV-05
+
+Robustness. For every possible input, the validators never panic, never overflow and never read outside the ...
+
+- Built-in checks on `src/verified.rs` only: no arithmetic overflow, no out-of-bounds access, no reachable panic, every loop ends
 
 ## Trusted items
 
@@ -28,6 +75,12 @@ Each requirement is **proved** (Verus checks the bound contract or cited spec fo
 | TCB-02 | the Verus release pinned in `toolchain/verus.env`, with its bundled Z3 and its pinned Rust ... | - | pinned version and checksum, the mutation check (`open-pdd check --gate mutate`), and ... | _pending_ |
 | TCB-03 | ghost-code erasure and compilation. Verus erases specs and proofs, then rustc compiles ... | - | `tests/compiled.rs` runs against the compiled code, including all 4096 valid SSR codes. | _pending_ |
 | TCB-04 | the `open-pdd` gates (`crates/open-pdd`): spec-lock, trace, escape-hatch, contract and ... | - | the tool's own tests (`cargo test -p open-pdd`), including tests that plant each kind of ... | _pending_ |
+
+## Code review (R7)
+
+No prover checks these files, so they rest on tests and on a person reading them: `src/lib.rs`, `src/shell.rs`, `tests/compiled.rs`, `tests/shell.rs`.
+
+Status: **not recorded**.
 
 ## Verification run
 

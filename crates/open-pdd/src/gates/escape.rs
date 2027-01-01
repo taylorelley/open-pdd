@@ -26,6 +26,35 @@ pub fn run(p: &Project) -> GateResult {
         (Role::Core, role_re(Role::Core)),
         (Role::Other, role_re(Role::Other)),
     ];
+    // Lines already reported or accepted below, so one construct counts once.
+    let mut done: std::collections::BTreeSet<(String, usize)> = Default::default();
+    for pr in crate::structure::check(p) {
+        if pr.taggable && !done.insert((pr.file.clone(), pr.line)) {
+            continue;
+        }
+        let loc = if pr.line == 0 {
+            pr.file.clone()
+        } else {
+            format!("{}:{}", pr.file, pr.line)
+        };
+        let tag = pr
+            .taggable
+            .then(|| p.sources.iter().find(|s| s.rel == pr.file))
+            .flatten()
+            .and_then(|s| {
+                let lines: Vec<&str> = s.text.lines().collect();
+                [pr.line, pr.line.saturating_sub(1)]
+                    .into_iter()
+                    .filter_map(|n| lines.get(n.checked_sub(1)?))
+                    .find_map(|l| p.reg_tag_re.captures(l))
+                    .map(|c| c[1].to_string())
+            });
+        match tag {
+            Some(id) if registered.contains(&id) => hatches += 1,
+            Some(id) => f.error(loc, format!("{id} is not an entry in {reg_file}")),
+            None => f.error(loc, pr.message),
+        }
+    }
     for s in &p.sources {
         let extra_re = role_res
             .iter()
@@ -36,13 +65,19 @@ pub fn run(p: &Project) -> GateResult {
                 f.error(s.rel.as_str(), p.backend.unverified_source_message());
             }
             trusted_files += 1;
-            if !p.register_text.contains(&s.rel) {
+            if !p.register_names(&s.rel) {
                 f.error(
                     s.rel.as_str(),
                     format!("not inside verus! and not named in {reg_file}"),
                 );
             }
             continue;
+        }
+        if p.backend.name() == "verus" && s.role == Role::Other && !p.register_names(&s.rel) {
+            f.error(
+                s.rel.as_str(),
+                "has a verus! block but is not listed under [sources] spec or core, so no gate binds its contracts",
+            );
         }
         let lines: Vec<&str> = s.text.lines().collect();
         let source_view = p.backend.escape_source(&s.code);
@@ -99,6 +134,9 @@ pub fn run(p: &Project) -> GateResult {
                 continue;
             };
             reported.push((first, n - 1));
+            if done.contains(&(s.rel.clone(), first + 1)) {
+                continue;
+            }
             hatches += 1;
             check_tag(&mut f, first, m.as_str().trim());
         }

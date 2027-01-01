@@ -230,7 +230,7 @@ async function crateMenu(host: Host, path: string) {
       let msg = r.out.split("\n")[0] ?? ""
       try {
         const res = JSON.parse(r.out)
-        msg = res.error ? `Error: ${res.error}` : `gates ${res.status === "pass" ? "passed" : "FAILED"}`
+        msg = res.error ? `Error: ${res.error}` : `gates ${res.status === "pass" ? "passed" : res.status === "incomplete" ? "incomplete: some did not run" : "FAILED"}`
       } catch { /* raw output */ }
       host.toast(`open-pdd ${c.path}: ${msg}`, msg.includes("passed") ? "success" : "warning")
     })

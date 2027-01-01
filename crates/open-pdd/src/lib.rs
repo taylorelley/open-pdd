@@ -10,14 +10,18 @@
 pub mod backend;
 pub mod c;
 pub mod config;
+pub mod doctor;
 pub mod gates;
 pub mod init;
+pub mod links;
 pub mod profile;
 pub mod project;
 pub mod qualify;
 pub mod receipt;
 pub mod report;
 pub mod rust;
+pub mod starter;
+pub mod structure;
 
 pub use config::{Config, Loaded};
 pub use gates::{ALL_GATES, STATIC_GATES};

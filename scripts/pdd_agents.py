@@ -30,6 +30,7 @@ it for each supported agent:
   All agents   AGENTS.md                          the rules (managed block)
                pdd-agent.json                     guard configuration (created once)
                toolchain/verus.env                Verus pin the crate templates lock (created once)
+               scripts/setup-verus.sh             installs that release (created once)
 
 For another project, the workflow, tools and hook are copied into
 <project>/pdd/agent/. For the open-pdd repository itself they are used in
@@ -167,9 +168,11 @@ def render(target: pathlib.Path) -> dict[str, str]:
     files["CLAUDE.md"] = merge_claude_md(target / "CLAUDE.md")
     files[".claude/settings.json"] = merge_claude_settings(target / ".claude" / "settings.json", p)
     files["opencode.json"] = merge_opencode(target / "opencode.json")
-    if not p["in_place"] and not (target / "toolchain" / "verus.env").exists():
-        # The Verus pin the crate templates lock (created once; the project owns it after that).
-        files["toolchain/verus.env"] = (SRC.parent / "toolchain" / "verus.env").read_text(encoding="utf-8")
+    # The Verus pin the crate templates lock, and the script that installs it
+    # (each created once; the project owns them after that).
+    for rel in ("toolchain/verus.env", "scripts/setup-verus.sh"):
+        if not p["in_place"] and not (target / rel).exists():
+            files[rel] = (SRC.parent / rel).read_text(encoding="utf-8")
     if not (target / "pdd-agent.json").exists():
         cfg = json.loads((SRC / "adapters" / "pdd-agent.default.json").read_text(encoding="utf-8"))
         if not p["in_place"]:
@@ -479,7 +482,13 @@ def main() -> int:
         for tool in (target / "pdd/agent/tools").glob("*.py"):
             tool.chmod(0o755)
         (target / "pdd/agent/hooks/pdd_guard.py").chmod(0o755)
+        (target / "scripts/setup-verus.sh").chmod(0o755)
     print(f"Installed open-pdd agent integrations into {target} ({len(files)} files).")
+    if not paths_for(target)["in_place"]:
+        print("Next, in that project:")
+        print("  open-pdd doctor        what is missing (the CLI: cargo install --path crates/open-pdd --locked)")
+        print("  open-pdd init --ci     a GitHub Actions workflow that runs every gate")
+        print("  then /pdd-quick for something small, or /pdd-intent for the full workflow, in your agent.")
     return 0
 
 

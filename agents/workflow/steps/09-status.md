@@ -33,6 +33,7 @@ Arguments: `$ARGUMENTS` (the crate directory; if empty, list crates that have an
 | `mutate` failing (a mutant survived, was invalid or was missed) | 6 | change request against the clause, or fix the mutant (`/pdd-tests`) |
 | `mutate` not run, or a mutant caught only by a private check (`contract_failure: false`) | 6, mutation pending | run `pdd_gates.py <crate> mutate`; a person reviews the flagged mutants |
 | all of the above, `mutate` passed, receipt missing or stale | 8 | `/pdd-receipt` |
+| receipt current, R7 not recorded or out of date | waiting on R7 | a person reads the files `status` lists and records R7, then `/pdd-receipt` |
 | any approved file changed since approval | blocked | change request, re-review |
 | open change requests | blocked on decision | a person decides |
 

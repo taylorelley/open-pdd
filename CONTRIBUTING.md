@@ -24,7 +24,8 @@ cargo run -q -p open-pdd -- --config examples/flight-plan-validator check   # st
 To run the provers locally:
 
 - **Verus:** `bash scripts/setup-verus.sh`, then put `.verus/verus-x86-linux` on `PATH`.
-- **Kani and the C tools:** use the versions pinned in `toolchain/`.
+- **Kani:** `bash scripts/setup-kani.sh`, then set `RUSTUP_TOOLCHAIN` to `KANI_NIGHTLY` from `toolchain/kani.env`.
+- **Frama-C and CBMC:** `bash scripts/setup-c-tools.sh`, then put the directory it prints on `PATH`.
 
 CI (`.github/workflows/verify.yml`) runs all of the above, then every prover, on each push and pull request.
 

@@ -110,7 +110,7 @@ function runGates($: Dollar, crate: PddCrate, which: string) {
     let text = r.out
     try {
       const res = JSON.parse(r.out) as { status?: string; error?: string }
-      text = res.error ? `Error: ${res.error}` : `Gates ${res.status === 'pass' ? 'passed' : 'FAILED'}`
+      text = res.error ? `Error: ${res.error}` : `Gates ${res.status === 'pass' ? 'passed' : res.status === 'incomplete' ? 'incomplete: some did not run' : 'FAILED'}`
     } catch {
       /* keep the raw output */
     }

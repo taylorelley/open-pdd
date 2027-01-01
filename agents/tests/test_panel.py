@@ -80,7 +80,7 @@ class PanelTests(Base):
         lock = {"present": True, "files": []}
         for f in ("intent.md", "src/spec.rs", "spec-review.md", "trusted.md", "src/verified.rs", "mutants.json"):
             (self.crate / f).parent.mkdir(parents=True, exist_ok=True)
-            (self.crate / f).write_text("x\n")
+            (self.crate / f).write_text("### DEM-01\nx\n" if f == "intent.md" else "x\n")
         cfg = {}
 
         def stage(gates, receipt="current"):

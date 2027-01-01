@@ -11,6 +11,8 @@ Arguments: `$ARGUMENTS` (the crate directory).
 
 **Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `{{WORKFLOW}}/modes.md` (`TOOLS` in double braces there means `{{TOOLS}}`) wherever it says to ask, wait for or hand over to a person.
 
+**Prover.** This step is written for Verus. If `[backend] prover` in `open-pdd.toml` is another (`kani`, `frama-c`, `cbmc`), also follow `{{WORKFLOW}}/provers.md`.
+
 Formal proof does not remove testing. Write tests **from the requirements in `intent.md`**, not from the code: a test copied from the implementation only checks that the code does what it does.
 
 ## Tests

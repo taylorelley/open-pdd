@@ -29,13 +29,16 @@ tests = ["tests"]
 
 [lock]
 file = "pdd.lock"
-# Written by the approver with `open-pdd lock` after review R3. Add
-# "mutants.json" once the mutants have been reviewed, and lock again.
+# Written by the approver with `open-pdd lock` after review R3.
 files = [
     "open-pdd.toml",
     "intent.md",
     "trusted.md",
     "src/spec.rs",
+    "mutants.json",
+    # What is compiled, and how.
+    "Cargo.toml",
+    "src/lib.rs",
     "../../toolchain/verus.env",
 ]
 

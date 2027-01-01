@@ -1,7 +1,6 @@
 //! The Verus backend: everything the gates knew about Verus before the
 //! [`Backend`](super::Backend) trait existed, moved here unchanged.
-//! Behaviour for `rust`/`verus` configurations is byte-identical to the
-//! pre-trait code.
+//! [`crate::structure`] adds the checks that read the crate as a whole.
 
 use super::{Backend, ContractClauses, MutantOutcome, VerifyParse};
 use crate::gates::tools::run_command;
@@ -12,8 +11,16 @@ use std::sync::OnceLock;
 
 /// Verus and Rust constructs that add unchecked assumptions to a proof.
 pub const ESCAPE_HATCHES: &[&str] = &[
-    r"\bassume\s*\(",
-    r"\badmit\s*\(",
+    // The words alone, not only calls: `use vstd::prelude::admit as done;`
+    // renames the function and never calls it by this name.
+    r"\bassume\b",
+    r"\badmit\b",
+    // `axiom fn` states a fact without a proof; `uninterp spec fn` has no
+    // body, so nothing shows what it means.
+    r"\baxiom\b",
+    r"\buninterp\b",
+    r"\bexternal_type_specification\b",
+    r"\bexternal_trait_specification\b",
     r"\bexternal_body\b",
     r"\bexternal_fn_specification\b",
     r"\bassume_specification\b",
@@ -64,7 +71,7 @@ impl Backend for Verus {
         h.kind == FnKind::Spec
     }
     fn is_contract_target(&self, h: &FnHeader) -> bool {
-        h.kind == FnKind::Exec && h.public
+        h.kind == FnKind::Exec && (h.public || h.restricted || h.trait_impl)
     }
     fn contract_clauses(&self, h: &FnHeader, _ctx: super::ContractContext) -> ContractClauses {
         let mut ensures = h.clauses("ensures");

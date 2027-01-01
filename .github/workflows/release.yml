@@ -1,0 +1,50 @@
+# Builds open-pdd and publishes a draft release when a version tag is pushed.
+# A maintainer reads the draft and publishes it.
+#
+#   git tag v0.2.0 && git push origin v0.2.0
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux x86_64 binary
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tag matches the crate's version
+        run: |
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "open-pdd") | .version')"
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME, crate version $version"; exit 1; }
+
+      - name: Test, build, and run the known-answer suite with the released binary
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup target add x86_64-unknown-linux-musl --toolchain stable
+          cargo +stable test --locked -p open-pdd
+          cargo +stable build --release --locked -p open-pdd --target x86_64-unknown-linux-musl
+          mkdir dist
+          cp target/x86_64-unknown-linux-musl/release/open-pdd dist/
+          dist/open-pdd qualify --out dist/known-answer-report.md
+
+      - name: Package
+        run: |
+          name="open-pdd-$GITHUB_REF_NAME-x86_64-linux"
+          mv dist "$name"
+          cp LICENSE README.md CHANGELOG.md "$name/"
+          tar czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+            --title "open-pdd $GITHUB_REF_NAME" --notes "See CHANGELOG.md." \
+            open-pdd-*.tar.gz open-pdd-*.tar.gz.sha256

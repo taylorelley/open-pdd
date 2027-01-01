@@ -4,7 +4,7 @@
 
 | | `human` (default) | `autonomous` |
 |---|---|---|
-| Who decides R1, R2, R3, sign-offs and change requests | A named person, with `/pdd-approve` | You, with `pdd_auto.py` |
+| Who decides R1, R2, R3, R7, sign-offs and change requests | A named person, with `/pdd-approve` | You, with `pdd_auto.py` |
 | Where you stop | At every review | Only when you are done or blocked (below) |
 | What the record says | The person's name and email | The agent, marked `autonomous` |
 | Deterministic gates | All | All, unchanged |
@@ -22,6 +22,7 @@ Where a step tells you to stop for a person, ask them, or wait for an approval, 
 - **R1, R2, R3.** Re-read the files as a reviewer would, against the request and what the step says the reviewer checks. Fix what you find, then record the decision:
   `python3 {{TOOLS}}/pdd_auto.py <crate> R1 --reason "what you checked, and what you are unsure of"`
   R2 needs `spec-review.md` and a passing `pdd_spec.py check`. Resolve every difference the back-translation found, or record why it stands.
+- **R7.** Read every file `pdd_approve.py status <crate>` lists for R7, fix what you find, then `pdd_auto.py <crate> R7 --reason "..."`. It needs R3. Record it again if one of them changes.
 - **Register entries.** `pdd_auto.py <crate> TCB-nn --reason "..."` for each entry, then R3. R3 also writes `pdd.lock`.
 - **Change requests.** Write the change request and stage it with `pdd_change.py propose` (no `--author`), then `pdd_auto.py <crate> CR-nnn accept|reject --reason "..."`. Accepting applies it and records the new approvals. If the proposal adds or changes an entry in `trusted.md`, add `--signoff TCB-nn,...` to sign those entries off as you accept. A change to `pdd-agent.json` is always a person's decision. If requirements changed, redo R2 (add the word `again` if its files did not change).
 - **Proofs.** If a clause will not prove, first change the code or the proof. Weaken a clause only when the clause is wrong against the request, never just to get a green build, and say in the reason what it no longer guarantees.

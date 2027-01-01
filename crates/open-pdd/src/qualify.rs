@@ -199,6 +199,7 @@ fn outcome(dir: &Path, gate: &str) -> (String, Vec<String>) {
     let got = match r.status {
         Status::Pass => "pass",
         Status::Fail => "fail",
+        Status::Skipped => "skipped",
     };
     (got.into(), detail)
 }
@@ -340,11 +341,14 @@ mod tests {
                 c.gate
             );
             assert!(
-                matches!(c.expect.as_str(), "pass" | "fail" | "config-error"),
+                matches!(
+                    c.expect.as_str(),
+                    "pass" | "fail" | "skipped" | "config-error"
+                ),
                 "{}",
                 c.id
             );
-            if c.expect != "pass" {
+            if !matches!(c.expect.as_str(), "pass" | "skipped") {
                 assert!(
                     c.finding.is_some(),
                     "{}: a failing case names its finding",

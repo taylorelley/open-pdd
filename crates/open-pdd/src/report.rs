@@ -15,6 +15,9 @@ pub enum Severity {
 pub enum Status {
     Pass,
     Fail,
+    /// Nothing was checked, because the gate is not configured. Not a pass:
+    /// it does not fail the run, and it is never counted as evidence.
+    Skipped,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,6 +39,10 @@ pub struct GateResult {
     /// credits a result from an earlier configuration.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_sha256: Option<String>,
+    /// SHA-256 over every file the gates read ([`crate::project::Project::inputs_sha256`]),
+    /// so a receipt never credits a result from earlier sources.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inputs_sha256: Option<String>,
 }
 
 /// Collects findings for one gate.
@@ -76,8 +83,24 @@ impl Findings {
             findings: self.0,
             data,
             config_sha256: None,
+            inputs_sha256: None,
         }
     }
+
+    /// A gate that had nothing configured to check. Errors still fail it.
+    pub fn not_configured(self, gate: &str) -> GateResult {
+        let mut r = self.into_result(gate, "not configured", Value::Null);
+        if r.status == Status::Pass {
+            r.status = Status::Skipped;
+        }
+        r
+    }
+}
+
+/// The verdict of a run: no gate failed and at least one checked something.
+pub fn passed(results: &[GateResult]) -> bool {
+    results.iter().all(|r| r.status != Status::Fail)
+        && results.iter().any(|r| r.status == Status::Pass)
 }
 
 pub fn print_text(project: &str, results: &[GateResult]) {
@@ -86,6 +109,7 @@ pub fn print_text(project: &str, results: &[GateResult]) {
         let tag = match r.status {
             Status::Pass => "PASS",
             Status::Fail => "FAIL",
+            Status::Skipped => "SKIP",
         };
         println!("  {tag}  {:<13} {}", r.gate, r.summary);
         for f in &r.findings {
@@ -101,8 +125,36 @@ pub fn print_text(project: &str, results: &[GateResult]) {
         }
     }
     let failed = results.iter().filter(|r| r.status == Status::Fail).count();
-    if failed == 0 {
-        println!("Result: PASS ({} gates)", results.len());
+    let skipped: Vec<&str> = results
+        .iter()
+        .filter(|r| r.status == Status::Skipped)
+        .map(|r| r.gate.as_str())
+        .collect();
+    if failed == 0 && skipped.len() == results.len() {
+        println!(
+            "Result: NOTHING CHECKED (not configured: {})",
+            skipped.join(", ")
+        );
+    } else if failed == 0 {
+        let ran = results.len() - skipped.len();
+        let missing: Vec<&str> = crate::gates::ALL_GATES
+            .iter()
+            .copied()
+            .filter(|g| !results.iter().any(|r| r.gate == *g))
+            .collect();
+        println!(
+            "Result: PASS ({ran} gates){}{}",
+            if skipped.is_empty() {
+                String::new()
+            } else {
+                format!("; not configured: {}", skipped.join(", "))
+            },
+            if missing.is_empty() {
+                String::new()
+            } else {
+                format!("; not run: {}", missing.join(", "))
+            }
+        );
     } else {
         println!("Result: FAIL ({failed} of {} gates failed)", results.len());
     }

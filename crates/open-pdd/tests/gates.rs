@@ -56,6 +56,7 @@ impl Fixture {
             root.join("toolchain/verus.env"),
         )
         .unwrap();
+        std::fs::copy(repo.join("Cargo.toml"), root.join("Cargo.toml")).unwrap();
         Fixture { root, krate }
     }
 
@@ -293,7 +294,7 @@ fn escape_hatch_catches_unregistered_assume() {
     );
     assert_fails(
         f.check("escape-hatch"),
-        "escape hatch 'assume(' without a 'TRUSTED: <ID>' tag",
+        "escape hatch 'assume' without a 'TRUSTED: <ID>' tag",
     );
 }
 

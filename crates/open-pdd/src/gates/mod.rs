@@ -32,6 +32,9 @@ pub fn run_one(
     project: &crate::project::Project,
     baseline: Option<&str>,
 ) -> Option<crate::report::GateResult> {
+    // Before the gate runs: a file changed while it runs makes the result
+    // stale, never wrongly current.
+    let inputs = project.inputs_sha256();
     let mut r = match name {
         "spec-lock" => spec_lock::run(&project.loaded, baseline),
         "trace" => trace::run(project),
@@ -39,12 +42,13 @@ pub fn run_one(
         "contract" => contract::run(project),
         "evidence" => evidence::run(project),
         "verify" => tools::verify(project),
-        "test" => tools::test(&project.loaded),
+        "test" => tools::test(project),
         "coverage" => coverage::run(project),
         "mutate" => tools::mutate(project),
         "mutate-tested" => mutate_tested::run(project),
         _ => return None,
     };
     r.config_sha256 = Some(project.loaded.config_sha256.clone());
+    r.inputs_sha256 = Some(inputs);
     Some(r)
 }

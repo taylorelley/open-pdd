@@ -10,11 +10,15 @@ Arguments: `$ARGUMENTS`. The first word is the crate directory (for example `exa
 
 **Mode.** This step is written for human mode. In autonomous mode (`pdd_approve.py status <crate>` prints the mode), follow `agents/workflow/modes.md` (`TOOLS` in double braces there means `agents/tools`) wherever it says to ask, wait for or hand over to a person.
 
+**Prover.** This step is written for Verus. If `[backend] prover` in `open-pdd.toml` is another (`kani`, `frama-c`, `cbmc`), also follow `agents/workflow/provers.md`.
+
 ## What to produce
 
 `<crate>/intent.md`, following `agents/workflow/templates/intent.md`. If the crate does not exist yet, create the directory, a `Cargo.toml` following `agents/workflow/templates/Cargo.toml`, a `src/lib.rs` holding only a one-line inner doc comment (`//! ...`) (so the workspace still builds) and an empty `tests/`, and add the crate to the workspace `members` in the root `Cargo.toml`. Do not change any other line of the root `Cargo.toml`. Then run `cargo update --workspace` so `Cargo.lock` gains the new package (CI builds with `--locked`, which fails if the lock file is missing a member), and commit `Cargo.lock` with the crate.
 
-The crate template inherits its edition, licence, `vstd` dependency and lints from the workspace. If the root `Cargo.toml` has no `[workspace]` table, or lacks `[workspace.package]` `edition` and `license`, `[workspace.dependencies]` `vstd` or `[workspace.lints]`, stop before creating the crate: setting up the workspace is a one-off step for a person (`agents/workflow/templates/workspace-Cargo.toml` has the block to add), not something to do inside this stage.
+That template takes its edition, licence, `vstd` dependency and lints from the workspace. If the root `Cargo.toml` has no `[workspace]` table, or lacks `[workspace.package]` `edition` and `license`, `[workspace.dependencies]` `vstd` or `[workspace.lints]`, use `agents/workflow/templates/standalone-Cargo.toml` instead, which needs nothing from the root, and leave the root file alone.
+
+If the crate holds the starter project's example content (its `intent.md` says so), replace all of it: none of those requirements are the person's.
 
 If `intent.md` is listed in `approvals.json`, it is locked: stop and use `/pdd-change-request` instead.
 

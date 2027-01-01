@@ -2,11 +2,11 @@
 """Record and check review approvals that lock open-pdd artefacts.
 
 Usage:
-  pdd_approve.py approve <crate> --review R1|R2|R3 --approver NAME --author NAME [--file F ...]
+  pdd_approve.py approve <crate> --review R1|R2|R3|R7 --approver NAME --author NAME [--file F ...]
                          [--sign KEY [--signer PRINCIPAL]]
   pdd_approve.py tui     <crate> <target> [accept|reject] [key=value ...]
   pdd_approve.py status  <crate>
-  pdd_approve.py verify  <crate> [--allow-simulated]
+  pdd_approve.py verify  <crate> [--allow-simulated] [--require-code-review]
 
 Add --simulated to `approve` to record a stand-in approval for a demo or a
 test of the workflow (for example an agent driving an example end to end).
@@ -20,8 +20,16 @@ locked: agent hooks refuse edits to them, and `verify` fails if any of them
 has changed since its latest approval. Default files per review:
 
   R1  intent.md       (high-level requirements)
-  R2  src/spec.rs     (formal spec) and open-pdd.toml (contract bindings)
+  R2  src/spec.rs     (formal spec: every file in `[sources] spec`) and
+                      open-pdd.toml (contract bindings)
   R3  trusted.md      (trusted-boundary register)
+  R7  every source and test file no prover checks (code review)
+
+R7 is different: it records that a person read those files, with their hashes,
+but does not lock them. They may change; then `verify` fails, because the
+review no longer covers them, until R7 is recorded again. A file added later
+counts as a change. Until there is an R7 record, `verify` says so as a note,
+or fails with --require-code-review (use that for a release).
 
 These review records sit beside the open-pdd CLI's own lock file
 (pdd.lock, written by `open-pdd lock`, checked by the `spec-lock` gate; see
@@ -33,7 +41,8 @@ also runs `open-pdd --config <crate> lock`.
 `tui` is the same act, started by a person from inside a coding agent's TUI
 with the human-only `/pdd-approve` command (docs/agents.md section 3). The
 agent's own tools are refused it (guard hook, OpenCode permissions). Its
-target is R1, R2 or R3 (a review), TCB-nn (sign off a trusted-register
+target is R1, R2, R3 or R7 (a review), ALL (R1, R2 and R3 in one act, for a
+first approval under the generic profile), TCB-nn (sign off a trusted-register
 entry), or CR-nnn with accept or reject (decide a change request; accepting
 applies the agent's proposal, see pdd_change.py, records the approvals and
 re-locks). It works in two steps: without code=..., it records nothing and
@@ -213,8 +222,71 @@ def cli_locked(crate: pathlib.Path) -> set[str]:
     return out
 
 
-def owner_review(f: str) -> str | None:
-    return next((r for r, fs in DEFAULT_FILES.items() if f in fs), None)
+def crate_config(crate: pathlib.Path) -> dict:
+    import tomllib
+    try:
+        return tomllib.loads((crate / "open-pdd.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def default_files(crate: pathlib.Path) -> dict[str, list[str]]:
+    """The files each locking review covers. R2 covers every spec file the configuration names."""
+    specs = crate_config(crate).get("sources", {}).get("spec")
+    # A spec file outside the crate is locked by pdd.lock alone: reviews record files of this crate.
+    specs = [norm(s) for s in specs if isinstance(s, str) and norm(s).split("/")[0] != ".."] \
+        if isinstance(specs, list) else []
+    return {**DEFAULT_FILES, "R2": [*(specs or ["src/spec.rs"]), "open-pdd.toml"]}
+
+
+def owner_review(crate: pathlib.Path, f: str) -> str | None:
+    return next((r for r, fs in default_files(crate).items() if f in fs), None)
+
+
+CODE_REVIEW = "R7"
+LANGUAGE_EXTS = {"rust": (".rs",), "c": (".c", ".h")}
+
+
+def code_review_files(crate: pathlib.Path) -> list[str]:
+    """What R7 covers: every source that is not locked spec and not proved by
+    Verus, and every test. The same rule as crates/open-pdd/src/receipt.rs
+    (code_review_files); a test keeps them in step."""
+    sys.path.insert(0, str(HERE))
+    from pdd_spec import mask_comments
+    cfg = crate_config(crate)
+    backend = cfg.get("backend", {})
+    exts = LANGUAGE_EXTS.get(backend.get("language", "rust"), (".rs",))
+    verus = backend.get("prover", "verus") == "verus"
+    sources = cfg.get("sources", {})
+    specs = {norm(s) for s in sources.get("spec", ["src/spec.rs"])}
+
+    def under(rel: str) -> list[pathlib.Path]:
+        p = crate / rel
+        return [p] if p.is_file() else sorted(x for x in p.rglob("*") if x.suffix in exts and x.is_file())
+
+    out = set()
+    for p in under(sources.get("src", "src")):
+        rel = norm(os.path.relpath(p, crate))
+        if rel in specs or verus and "verus!" in mask_comments(p.read_text(encoding="utf-8", errors="replace")):
+            continue
+        out.add(rel)
+    for root in sources.get("tests", ["tests"]):
+        out.update(norm(os.path.relpath(p, crate)) for p in under(root))
+    return sorted(out)
+
+
+def code_review_state(crate: pathlib.Path, data: dict | None = None) -> dict:
+    """The latest R7 record against the files as they are: state is
+    `none` (nothing to review), `not recorded`, `current` or `out of date`."""
+    data = load(crate) if data is None else data
+    now = {f: sha256(crate / f) for f in code_review_files(crate)}
+    rec = next(iter(reversed(data.get("code_reviews", []))), None)
+    if rec is None:
+        return {"state": "not recorded" if now else "none", "files": sorted(now), "changed": [], "record": None}
+    then = rec.get("files", {})
+    changed = sorted(f for f in now.keys() | then.keys() if now.get(f) != then.get(f))
+    return {"state": "out of date" if changed else "current", "files": sorted(now), "changed": changed,
+            "record": rec}
 
 
 def project_root(crate: pathlib.Path) -> pathlib.Path:
@@ -453,6 +525,8 @@ def evidence_records(data: dict) -> list[tuple[str, dict]]:
         out.append((f"{rec.get('review')} approval by {rec.get('approver')} on {rec.get('date')}", rec))
     for rec in data.get("signoffs", []):
         out.append((f"{rec.get('entry')} sign-off by {rec.get('approver')} on {rec.get('date')}", rec))
+    for rec in data.get("code_reviews", []):
+        out.append((f"R7 code review by {rec.get('approver')} on {rec.get('date')}", rec))
     for rec in data.get("decisions", []):
         out.append((f"{rec.get('change_request')} decision by {rec.get('approver')} on {rec.get('date')}", rec))
     return out
@@ -465,7 +539,7 @@ def check_files(crate: pathlib.Path, review: str, files: list[str]) -> tuple[dic
         if pathlib.PurePosixPath(f).is_absolute() or f.split("/")[0] == "..":
             return {}, f"{f} is not inside the crate; give a path relative to {crate}."
     for f in files:
-        owner = owner_review(f)
+        owner = owner_review(crate, f)
         if owner and owner != review:
             return {}, f"{f} is approved at review {owner}, not {review}."
     hashes = {}
@@ -540,6 +614,15 @@ def run_lock(crate_arg: str) -> int:
     return subprocess.run(cli + ["--config", crate_arg, "lock"]).returncode
 
 
+def review_scope(crate: pathlib.Path, review: str) -> list[str]:
+    return code_review_files(crate) if review == CODE_REVIEW else default_files(crate)[review]
+
+
+def record_list(review: str) -> str:
+    """Where approvals.json keeps a review. R7 is apart: its files are not locked."""
+    return "code_reviews" if review == CODE_REVIEW else "approvals"
+
+
 def cmd_approve(args) -> int:
     agent_vars = [v for v in AGENT_ENV if os.environ.get(v)]
     if agent_vars and not args.simulated:
@@ -571,7 +654,11 @@ def cmd_approve(args) -> int:
         if problem:
             print(f"Refusing: {problem}", file=sys.stderr)
             return 2
-    files = list(dict.fromkeys(norm(f) for f in (args.file or DEFAULT_FILES[args.review])))
+    files = list(dict.fromkeys(norm(f) for f in (args.file or review_scope(crate, args.review))))
+    if args.review == CODE_REVIEW and (args.file or not files):
+        print("Refusing: R7 covers every source and test file no prover checks"
+              + ("; leave out --file." if args.file else ", and there are none."), file=sys.stderr)
+        return 2
     hashes, problem = check_files(crate, args.review, files)
     if problem:
         print(f"Refusing: {problem}", file=sys.stderr)
@@ -607,12 +694,13 @@ def cmd_approve(args) -> int:
 
     try:
         with ledger(crate, check=unchanged) as data:
-            data["approvals"].append(record)
+            data.setdefault(record_list(args.review), []).append(record)
     except Refuse as exc:
         print(f"Refusing: {exc}", file=sys.stderr)
         return 2
     kind = "SIMULATED approval" if args.simulated else ("signed approval" if key else "approval")
-    print(f"Recorded {args.review} {kind} by {record['approver']}; locked: {', '.join(files)}")
+    print(f"Recorded {args.review} {kind} by {record['approver']}; "
+          f"{'reviewed' if args.review == CODE_REVIEW else 'locked'}: {', '.join(files)}")
     if args.lock:
         return run_lock(args.crate)
     if args.review == "R3":
@@ -885,19 +973,84 @@ def drift_problem(crate: pathlib.Path, exclude: set[str]) -> str | None:
             "approve them without review. Settle those first (a change request, or restore them).")
 
 
-def review_files(latest: dict[str, dict], review: str) -> list[str]:
+def review_files(crate: pathlib.Path, latest: dict[str, dict], review: str) -> list[str]:
     """The files a review covers: its own, and any other file that only an agent
     approved under it (a change to a file that just pdd.lock lists)."""
-    return DEFAULT_FILES[review] + sorted(f for f, r in latest.items() if r["review"] == review
-                                          and r["autonomous"] and f not in DEFAULT_FILES[review])
+    own = default_files(crate)[review]
+    return own + sorted(f for f, r in latest.items() if r["review"] == review and r["autonomous"] and f not in own)
+
+
+def tui_code_review(crate: pathlib.Path, opts: dict, who: dict):
+    """R7: a person has read the files no prover checks. Recorded against their hashes; nothing is locked."""
+    st = code_review_state(crate)
+    if not st["files"]:
+        raise Refuse("there is no source or test file for R7: a prover checks them all, or none exists yet.")
+    author = parse_person(opts.get("author", ""))
+    problem = None if who.get("agent") else people_problem(who["person"], author, independence_required(crate))
+    if problem:
+        raise Refuse(problem)
+    hashes, problem = check_files(crate, CODE_REVIEW, st["files"])
+    if problem:
+        raise Refuse(problem)
+    rec0 = st["record"]
+    takes_over = rec0 and (rec0.get("simulated") or rec0.get("autonomous") and not who.get("agent"))
+    if st["state"] == "current" and not takes_over and not opts.get("again"):
+        raise Refuse("R7 is already recorded for these files as they are. To record a repeat review, add the word again.")
+    lines = [f"Code review R7 of {crate}: you have read these files line by line. No prover checks them.", ""]
+    for f, h in hashes.items():
+        n = len((crate / f).read_text(encoding="utf-8", errors="replace").splitlines())
+        state = ("" if rec0 is None else "  (changed or new since the last R7)" if f in st["changed"]
+                 else "  (unchanged since the last R7)")
+        lines.append(f"  {f}  {n} lines  sha256 {h}{state}")
+    gone = [f for f in st["changed"] if f not in hashes]
+    if gone:
+        lines.append(f"  no longer there or no longer covered: {', '.join(gone)}")
+    lines += ["", f"Reviewer: {who['approver']}    Author: {show(author)}",
+              "These files are not locked. If one changes, or one is added, the review is out of date."]
+
+    def unchanged() -> None:
+        if {f: sha256(crate / f) for f in code_review_files(crate)} != hashes:
+            raise Refuse("the files under review changed after the code was confirmed; nothing recorded.")
+
+    def apply(code: str) -> list[str]:
+        unchanged()
+        rec = new_record(CODE_REVIEW, who["person"], author, hashes, via=who["via"], code=code,
+                         note=opts.get("note"), **record_marker(who, author))
+        sign_or_refuse(crate, rec, who)
+        with ledger(crate, check=unchanged) as d:
+            d.setdefault("code_reviews", []).append(rec)
+        return [f"Recorded code review R7 by {who['approver']}{' (signed)' if 'signature' in rec else ''} of "
+                f"{len(hashes)} file(s)."]
+    return lines, [CODE_REVIEW, json.dumps(hashes, sort_keys=True), show(author)], apply
+
+
+def tui_all(crate: pathlib.Path, opts: dict, who: dict):
+    """R1, R2 and R3 in one act, for the first approval of a small crate under the generic profile."""
+    need = independence_required(crate) or signatures_required(crate)
+    if need:
+        raise Refuse(f"ALL is for the generic profile; here each review is separate ({need}).")
+    data = load(crate)
+    if data["approvals"] or (crate / "pdd.lock").exists():
+        raise Refuse("ALL is only for the first approval. Files are already approved or locked here: change them "
+                     "through a change request, or approve one review at a time.")
+    missing = [f for fs in default_files(crate).values() for f in fs if not (crate / f).is_file()]
+    if missing:
+        raise Refuse(f"{', '.join(missing)} missing; ALL approves the requirements, spec and register together.")
+    parts = [tui_review(crate, r, opts, who) for r in DEFAULT_FILES]
+    lines = [f"Reviews R1, R2 and R3 of {crate} in one act: the requirements, the formal spec and its contracts, "
+             "and what is trusted without proof.", ""]
+    for p in parts:
+        lines += [*p[0][:-3], ""]
+    lines += [parts[0][0][-2], "Then: lock the files with open-pdd lock"]
+    return lines, [x for p in parts for x in p[1]], lambda code: [x for p in parts for x in p[2](code)]
 
 
 def tui_review(crate: pathlib.Path, review: str, opts: dict, who: dict):
     data = load(crate)
     latest = locked_files(data)
-    files = [f for f in review_files(latest, review) if (crate / f).exists()]
+    files = [f for f in review_files(crate, latest, review) if (crate / f).exists()]
     if not files:
-        raise Refuse(f"none of the {review} files ({', '.join(DEFAULT_FILES[review])}) exist yet.")
+        raise Refuse(f"none of the {review} files ({', '.join(default_files(crate)[review])}) exist yet.")
     author = parse_person(opts.get("author", ""))
     problem = None if who.get("agent") else people_problem(who["person"], author, independence_required(crate))
     if problem:
@@ -1097,7 +1250,7 @@ def tui_change_request(crate: pathlib.Path, cr: str, decision: str, opts: dict, 
             base_hashes[f] = cur
             if cur != e["base_sha256"]:
                 stale.append(f)
-            review = latest[f]["review"] if f in latest else owner_review(f)
+            review = latest[f]["review"] if f in latest else owner_review(crate, f)
             if review:
                 by_review.setdefault(review, []).append(f)
             elif f in cli and who.get("agent"):
@@ -1394,7 +1547,7 @@ def cmd_tui(argv: list[str]) -> int:
         else:
             pos.append(a)
     if len(pos) < 2:
-        return done(["Usage: /pdd-approve <crate> R1|R2|R3 [again]|TCB-nn|CR-nnn accept|reject "
+        return done(["Usage: /pdd-approve <crate> R1|R2|R3|R7 [again]|ALL|TCB-nn|CR-nnn accept|reject "
                      "author=\"Name <email>\" [signoff=TCB-nn] [code=...] [note=\"...\"] [sign=<ssh key>]"], "NOTHING RECORDED")
     crate, target = pathlib.Path(pos[0]), pos[1].upper()
     extra = [p.lower() for p in pos[2:]]
@@ -1416,11 +1569,16 @@ def cmd_tui(argv: list[str]) -> int:
         if key and not signer_matches(who["signer"], {"approver_email": person[1]}):
             raise Refuse(f"the signer ({who['signer']}) must be the approver ({person[1] or 'no email'}): a record "
                          "is signed by the person it names as approver.")
-        if target in DEFAULT_FILES:
+        if target == "ALL":
+            if extra:
+                raise Refuse(f"unexpected words after ALL: {' '.join(pos[2:])}")
+            lines, basis, apply = tui_all(crate, opts, who)
+        elif target in (*DEFAULT_FILES, CODE_REVIEW):
             if extra not in ([], ["again"]):
                 raise Refuse(f"unexpected words after {target}: {' '.join(pos[2:])}")
             opts["again"] = extra == ["again"]
-            lines, basis, apply = tui_review(crate, target, opts, who)
+            lines, basis, apply = (tui_code_review(crate, opts, who) if target == CODE_REVIEW
+                                   else tui_review(crate, target, opts, who))
         elif re.fullmatch(r"TCB-\d+", target):
             if extra:
                 raise Refuse(f"unexpected words after {target}: {' '.join(pos[2:])}")
@@ -1430,7 +1588,7 @@ def cmd_tui(argv: list[str]) -> int:
                 raise Refuse(f"unexpected words after {target}: {' '.join(pos[2:])}")
             lines, basis, apply = tui_change_request(crate, target, extra[0] if extra else "", opts, who)
         else:
-            raise Refuse(f"unknown target {pos[1]}: use R1, R2, R3, TCB-nn or CR-nnn.")
+            raise Refuse(f"unknown target {pos[1]}: use R1, R2, R3, R7, ALL, TCB-nn or CR-nnn.")
         if opts.get("note"):
             lines.append(f"Note to record: {opts['note']}")
         if key:
@@ -1454,12 +1612,18 @@ def cmd_tui(argv: list[str]) -> int:
 
 # ---------------------------------------------------------------- verify and status
 
-def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str], list[str]]:
+def check(crate: pathlib.Path, allow_simulated: bool = False,
+          require_code_review: bool = False) -> tuple[list[str], list[str]]:
     data = load(crate)
     lines, errors = [], []
+    defaults = default_files(crate)
+    r7 = code_review_state(crate, data)
+    r7rec = r7["record"] or {}
     # Only simulated records still in force count: a real approval of the same
     # files supersedes a simulated one.
     sims = sorted({r["review"] for r in locked_files(data).values() if r["simulated"]})
+    if r7rec.get("simulated"):
+        sims.append(CODE_REVIEW)
     if sims and not allow_simulated:
         errors.append(f"simulated approvals ({', '.join(sims)}) are not evidence; a person must review and "
                       "approve (or pass --allow-simulated for a demo)")
@@ -1468,6 +1632,8 @@ def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str]
     agent_made = sorted(f"{r['review']} {f}" for f, r in locked_files(data).items() if r["autonomous"])
     last_signoff = {r.get("entry"): r for r in data.get("signoffs", [])}
     agent_made += sorted(f"{e} sign-off" for e, r in last_signoff.items() if r.get("autonomous"))
+    if r7rec.get("autonomous"):
+        agent_made.append("R7 code review")
     if agent_made and human:
         errors.append(f"approved only by an agent, so a person must review them ({human}): {', '.join(agent_made)}")
     elif agent_made:
@@ -1530,7 +1696,19 @@ def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str]
         via = f"  via {rec['via']}" if rec["via"] != "shell" else ""
         lines.append(f"{rec['review']}  {f}  approved by {rec['approver']} on {rec['date']}{via}{sim}  "
                      f"sha256 {rec['sha256'][:12]}  {state}")
-    for review, files in DEFAULT_FILES.items():
+    if r7rec:
+        sim = ("  SIMULATED (not a review)" if r7rec.get("simulated") else
+               "  AGENT (not a person's review)" if r7rec.get("autonomous") else "")
+        lines.append(f"R7  {len(r7['files'])} unproved source and test file(s)  reviewed by {r7rec.get('approver')} "
+                     f"on {r7rec.get('date')}{sim}  {r7['state']}")
+    elif r7["files"] and stage_reached(crate, "src/verified.rs"):
+        lines.append(f"R7  {len(r7['files'])} unproved source and test file(s)  not reviewed: {', '.join(r7['files'])}")
+    if r7["state"] == "out of date":
+        errors.append(f"R7 code review by {r7rec.get('approver')} on {r7rec.get('date')} is out of date: "
+                      f"{', '.join(r7['changed'])} changed, added or removed since; review again")
+    elif r7["state"] == "not recorded" and require_code_review:
+        errors.append(f"no R7 code review recorded for {', '.join(r7['files'])}")
+    for review, files in defaults.items():
         for f in files:
             if f not in locked_files(data):
                 lines.append(f"{review}  {f}  not approved")
@@ -1550,10 +1728,10 @@ def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str]
     for review, needed_by in REQUIRED_BY.items():
         reached = [x for x in needed_by if stage_reached(crate, x)]
         if reached:
-            for f in DEFAULT_FILES[review]:
+            for f in defaults[review]:
                 if f not in latest:
                     errors.append(f"{f}: no {review} approval recorded, but the crate has moved past "
-                                  f"{review} ({', '.join(reached)} exists)")
+                                  f"{review} (a later stage's files exist)")
                 elif latest[f]["review"] != review:
                     errors.append(f"{f}: its latest approval is recorded as {latest[f]['review']}, but this "
                                   f"file is approved at {review}")
@@ -1563,6 +1741,11 @@ def check(crate: pathlib.Path, allow_simulated: bool = False) -> tuple[list[str]
 def stage_reached(crate: pathlib.Path, artefact: str) -> bool:
     """Whether a later stage's artefact exists. `open-pdd init` writes a stub
     trusted.md at stage 1, so the register counts only once it has an entry."""
+    if artefact in ("src/spec.rs", "src/verified.rs"):
+        # The configured files stand for these default names.
+        src = crate_config(crate).get("sources", {})
+        names = (src.get("spec") if artefact == "src/spec.rs" else src.get("core")) or [artefact]
+        return any((crate / f).is_file() for f in names)
     p = crate / artefact
     if not p.is_file():
         return False
@@ -1582,7 +1765,7 @@ def cmd_status(args) -> int:
 
 
 def cmd_verify(args) -> int:
-    lines, errors = check(pathlib.Path(args.crate), allow_simulated=args.allow_simulated)
+    lines, errors = check(pathlib.Path(args.crate), args.allow_simulated, args.require_code_review)
     if errors:
         print("Approvals check FAILED:")
         for e in errors:
@@ -1591,7 +1774,7 @@ def cmd_verify(args) -> int:
     n = len(locked_files(load(pathlib.Path(args.crate))))
     print(f"Approvals check passed: {n} locked files unchanged since approval.")
     for line in lines:
-        if line.startswith(("SELF-APPROVED", "AGENT-APPROVED")):
+        if line.startswith(("SELF-APPROVED", "AGENT-APPROVED", "R7  ")):
             print(f"  note: {line}")
     return 0
 
@@ -1611,7 +1794,7 @@ def main_cli() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("approve")
     a.add_argument("crate")
-    a.add_argument("--review", required=True, choices=sorted(DEFAULT_FILES))
+    a.add_argument("--review", required=True, choices=[*DEFAULT_FILES, CODE_REVIEW])
     a.add_argument("--approver", required=True)
     a.add_argument("--author", required=True)
     a.add_argument("--file", action="append")
@@ -1625,6 +1808,8 @@ def main_cli() -> int:
     v = sub.add_parser("verify")
     v.add_argument("crate")
     v.add_argument("--allow-simulated", action="store_true")
+    v.add_argument("--require-code-review", action="store_true",
+                   help="fail when R7 is not recorded (for a release)")
     args = ap.parse_args()
     return {"approve": cmd_approve, "status": cmd_status, "verify": cmd_verify}[args.cmd](args)
 

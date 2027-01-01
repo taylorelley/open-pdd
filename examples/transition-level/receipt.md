@@ -8,19 +8,87 @@ Standards profile: Generic (no compliance standard) (`generic`).
 
 Assurance level (from the configuration): Not assigned (illustrative example, no safety assessment done).
 
-Each requirement is **proved** (Verus checks the bound contract or cited spec for every input), **tested** (requirement-based tests, with any trusted code listed below) or **assumed** (a trusted-boundary entry, with its own covering evidence and sign-off).
+The evidence planned for each requirement is **proved** (Verus checks the bound contract or cited spec for every input), **tested** (requirement-based tests, with any trusted code listed below) or **assumed** (a trusted-boundary entry, with its own covering evidence and sign-off).
+
+**This receipt is the evidence plan, not a result.** It does not say that any proof or test passed. The receipt of a run (`open-pdd receipt --with-results`) says that, for one commit.
 
 ## Requirements
 
-| Requirement | Summary | Evidence | Where |
+| Requirement | Summary | Planned evidence | Where |
 |---|---|---|---|
-| TLC-01 | QNH text, well formed. When the QNH text, after removing all padding at its start and its end, consists of 1 ... | proved | contract of `parse_qnh`; spec cited in `src/spec.rs`, `src/verified.rs`; tests in `tests/compiled.rs`, `tests/shell.rs`; mutants M01, M03, M04, M08 |
-| TLC-02 | QNH text, malformed. When the QNH text is not well formed under TLC-01, the result is the error **QNH not a ... | proved | spec cited in `src/spec.rs`, `src/verified.rs`; tests in `tests/compiled.rs`, `tests/shell.rs`; mutants M02, M05, M06, M07; trusted TCB-01, TCB-05 |
-| TLC-03 | QNH range. When the QNH text is well formed under TLC-01 and its value is below 950 hPa or above 1050 hPa, the ... | proved | spec cited in `src/spec.rs`, `src/verified.rs`; tests in `tests/compiled.rs`; mutants M10, M11 |
-| TLC-04 | Transition altitude range. The TA is supplied as a whole number of feet, not as text. When the TA is below ... | proved | spec cited in `src/spec.rs`, `src/verified.rs`; tests in `tests/compiled.rs`; mutants M12, M13 |
-| TLC-05 | Transition level. When the QNH is in range (TLC-01, TLC-03) and the TA is in range (TLC-04), the result is the ... | proved | spec cited in `src/spec.rs`, `src/verified.rs`; tests in `tests/compiled.rs`; mutants M14, M15, M16, M17, M18, M19 |
-| TLC-06 | Error precedence. Exactly one result is given for each pair of inputs, chosen in this order: 1. if the QNH ... | proved | contract of `transition_level`; spec cited in `src/spec.rs`, `src/verified.rs`; tests in `tests/compiled.rs`, `tests/shell.rs`; mutants M20, M21; trusted TCB-01 |
-| TLC-07 | Robustness. For every possible QNH text (of any length, including very long text) and every possible TA value ... | proved | spec cited in `src/spec.rs`, `src/verified.rs`; tests in `tests/compiled.rs`, `tests/shell.rs`; mutants M09 |
+| TLC-01 | QNH text, well formed. When the QNH text, after removing all padding at its start and its end, consists of 1 ... | proved | contract of `parse_qnh`; 4 lemmas; 8 worked examples; tests in `tests/compiled.rs`, `tests/shell.rs`; mutants M01, M03, M04, M08 |
+| TLC-02 | QNH text, malformed. When the QNH text is not well formed under TLC-01, the result is the error **QNH not a ... | proved | 16 worked examples; part of a contract (below); tests in `tests/compiled.rs`, `tests/shell.rs`; mutants M02, M05, M06, M07; trusted TCB-01, TCB-05 |
+| TLC-03 | QNH range. When the QNH text is well formed under TLC-01 and its value is below 950 hPa or above 1050 hPa, the ... | proved | 5 worked examples; part of a contract (below); tests in `tests/compiled.rs`; mutants M10, M11 |
+| TLC-04 | Transition altitude range. The TA is supplied as a whole number of feet, not as text. When the TA is below ... | proved | 11 worked examples; part of a contract (below); tests in `tests/compiled.rs`; mutants M12, M13 |
+| TLC-05 | Transition level. When the QNH is in range (TLC-01, TLC-03) and the TA is in range (TLC-04), the result is the ... | proved | 4 lemmas; 7 worked examples; part of a contract (below); tests in `tests/compiled.rs`; mutants M14, M15, M16, M17, M18, M19 |
+| TLC-06 | Error precedence. Exactly one result is given for each pair of inputs, chosen in this order: 1. if the QNH ... | proved | contract of `transition_level`; 1 lemma; 5 worked examples; tests in `tests/compiled.rs`, `tests/shell.rs`; mutants M20, M21; trusted TCB-01 |
+| TLC-07 | Robustness. For every possible QNH text (of any length, including very long text) and every possible TA value ... | proved | 1 lemma; 4 worked examples; built-in checks on `src/verified.rs`; part of a contract (below); tests in `tests/compiled.rs`, `tests/shell.rs`; mutants M09 |
+
+## What Verus checks for each requirement
+
+These statements, and nothing else, are what "proved" means here. Compare each with the requirement: the prover cannot tell whether they say what was wanted.
+
+### TLC-01
+
+QNH text, well formed. When the QNH text, after removing all padding at its start and its end, consists of 1 ...
+
+- Contract of `parse_qnh`: ensures `parse_qnh_post(s@, r)`
+- Lemma `lemma_all_digits_means_each_is_digit` (src/spec.rs:124): ensures `all_digits(digits) <==> (forall|i: int| 0 <= i < digits.len() ==> is_decimal_digit(#[trigger] digits[i]))`
+- Lemma `lemma_digits_value_bound` (src/spec.rs:212): given `all_digits(digits)`, ensures `0 <= digits_value(digits) < pow10(digits.len())`
+- Lemma `lemma_qnh_value_fits` (src/spec.rs:230): given `qnh_well_formed(s)`, ensures `0 <= qnh_value(s) <= 9999`
+- Lemma `lemma_pow10_at_most_10000` (src/verified.rs:43, **not locked**): given `n <= 4`, ensures `pow10(n) <= 10000`
+- Defined by: `is_padding` (src/spec.rs:63), `is_decimal_digit` (src/spec.rs:70), `digit_value` (src/spec.rs:75), `trim_start` (src/spec.rs:80), `trim_end` (src/spec.rs:91), `qnh_core` (src/spec.rs:103), `all_digits` (src/spec.rs:112), `qnh_well_formed` (src/spec.rs:159), `digits_value` (src/spec.rs:166), `qnh_value` (src/spec.rs:177), `spec_parse_qnh` (src/spec.rs:184), `parse_qnh_post` (src/spec.rs:195)
+- Worked examples, each one case: 8 (`open-pdd receipt --json` lists them)
+
+### TLC-02
+
+QNH text, malformed. When the QNH text is not well formed under TLC-01, the result is the error **QNH not a ...
+
+- Defined by, as part of the contract of `parse_qnh` and `transition_level`: `qnh_well_formed` (src/spec.rs:159), `spec_parse_qnh` (src/spec.rs:184), `parse_qnh_post` (src/spec.rs:195), `spec_transition_level` (src/spec.rs:383)
+- Worked examples, each one case: 16 (`open-pdd receipt --json` lists them)
+
+### TLC-03
+
+QNH range. When the QNH text is well formed under TLC-01 and its value is below 950 hPa or above 1050 hPa, the ...
+
+- Defined by, as part of the contract of `transition_level`: `qnh_in_range` (src/spec.rs:252), `spec_transition_level` (src/spec.rs:383)
+- Worked examples, each one case: 5 (`open-pdd receipt --json` lists them)
+
+### TLC-04
+
+Transition altitude range. The TA is supplied as a whole number of feet, not as text. When the TA is below ...
+
+- Defined by, as part of the contract of `transition_level`: `ta_in_range` (src/spec.rs:262), `spec_transition_level` (src/spec.rs:383)
+- Worked examples, each one case: 11 (`open-pdd receipt --json` lists them)
+
+### TLC-05
+
+Transition level. When the QNH is in range (TLC-01, TLC-03) and the TA is in range (TLC-04), the result is the ...
+
+- Lemma `lemma_level_is_lowest` (src/spec.rs:307): given `qnh_in_range(qnh)`, `ta_in_range(ta)`, ensures `is_transition_level(qnh, ta, spec_level(qnh, ta))`, `10 <= spec_level(qnh, ta) <= 230`
+- Lemma `lemma_lower_qnh_not_lower_level` (src/spec.rs:338): given `qnh_in_range(qnh_low)`, `qnh_in_range(qnh_high)`, `qnh_low <= qnh_high`, `ta_in_range(ta)`, ensures `spec_level(qnh_high, ta) <= spec_level(qnh_low, ta)`
+- Lemma `lemma_higher_ta_not_lower_level` (src/spec.rs:356): given `qnh_in_range(qnh)`, `ta_in_range(ta_low)`, `ta_in_range(ta_high)`, `ta_low <= ta_high`, ensures `spec_level(qnh, ta_low) <= spec_level(qnh, ta_high)`
+- Lemma `lemma_ok_result_is_transition_level` (src/spec.rs:410): ensures `spec_transition_level(qnh_text, ta) matches Ok(n) ==> ( 10 <= n <= 230 && is_transition_level(qnh_value(qnh_text), ta as int, n as int))`
+- Defined by, as part of the contract of `transition_level`: `required_ft` (src/spec.rs:291), `spec_level` (src/spec.rs:300), `spec_transition_level` (src/spec.rs:383)
+- Worked examples, each one case: 7 (`open-pdd receipt --json` lists them)
+
+### TLC-06
+
+Error precedence. Exactly one result is given for each pair of inputs, chosen in this order: 1. if the QNH ...
+
+- Contract of `transition_level`: ensures `transition_level_post(qnh_text@, ta, r)`
+- Lemma `lemma_ok_result_is_transition_level` (src/spec.rs:410): ensures `spec_transition_level(qnh_text, ta) matches Ok(n) ==> ( 10 <= n <= 230 && is_transition_level(qnh_value(qnh_text), ta as int, n as int))`
+- Defined by: `spec_transition_level` (src/spec.rs:383), `transition_level_post` (src/spec.rs:398)
+- Worked examples, each one case: 5 (`open-pdd receipt --json` lists them)
+
+### TLC-07
+
+Robustness. For every possible QNH text (of any length, including very long text) and every possible TA value ...
+
+- Lemma `lemma_ok_result_is_transition_level` (src/spec.rs:410): ensures `spec_transition_level(qnh_text, ta) matches Ok(n) ==> ( 10 <= n <= 230 && is_transition_level(qnh_value(qnh_text), ta as int, n as int))`
+- Built-in checks on `src/verified.rs` only: no arithmetic overflow, no out-of-bounds access, no reachable panic, every loop ends
+- Defined by, as part of the contract of `transition_level`: `spec_transition_level` (src/spec.rs:383)
+- Worked examples, each one case: 4 (`open-pdd receipt --json` lists them)
 
 ## Trusted items
 
@@ -31,6 +99,12 @@ Each requirement is **proved** (Verus checks the bound contract or cited spec fo
 | TCB-03 | ghost-code erasure and compilation. Verus erases specs and proofs, then rustc compiles ... | - | `tests/compiled.rs` runs against the compiled code. Planned cases: | _pending_ |
 | TCB-04 | the `open-pdd` gates (`crates/open-pdd`): spec-lock, trace, escape-hatch, contract and ... | - | the tool's own tests (`cargo test -p open-pdd`), including tests that plant each kind of ... | _pending_ |
 | TCB-05 | Rust's `&str` holds valid UTF-8, and `str::as_bytes` returns that UTF-8 encoding ... | TLC-02 | the Rust reference and standard library documentation for `str` and `as_bytes` ... | _pending_ |
+
+## Code review (R7)
+
+No prover checks these files, so they rest on tests and on a person reading them: `src/lib.rs`, `src/shell.rs`, `tests/compiled.rs`, `tests/shell.rs`.
+
+Status: **not recorded**.
 
 ## Verification run
 

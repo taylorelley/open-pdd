@@ -165,14 +165,68 @@ impl Project {
     /// like an ID but name no requirement are kept, so `trace` reports them.
     pub fn test_citations(&self, file: &SourceFile) -> BTreeSet<String> {
         let mut out = self.citations(&file.text);
-        for name in test_fn_names(&file.code) {
-            if let Some(id) = id_from_test_name(&name) {
-                if self.req_id_re.is_match(&id) && !self.reg_id_re.is_match(&id) {
-                    out.insert(id);
-                }
-            }
-        }
+        out.extend(
+            test_fn_names(&file.code)
+                .iter()
+                .filter_map(|n| self.test_name_citation(n)),
+        );
         out
+    }
+
+    /// The requirement a test function's name cites (`fpv01_..` is FPV-01).
+    pub fn test_name_citation(&self, name: &str) -> Option<String> {
+        id_from_test_name(name)
+            .filter(|id| self.req_id_re.is_match(id) && !self.reg_id_re.is_match(id))
+    }
+
+    /// One SHA-256 over every file the gates read: the configuration,
+    /// requirements, register, lock, mutants, manifests, sources and tests.
+    /// A missing file counts as missing, not as an error. Cargo.lock is left
+    /// out because the tools may rewrite it.
+    pub fn inputs_sha256(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let cfg = &self.loaded.cfg;
+        let mut files: BTreeSet<String> = [
+            self.loaded.config_rel(),
+            cfg.requirements.file.clone(),
+            cfg.register.file.clone(),
+            cfg.lock.file.clone(),
+            cfg.mutate.file.clone(),
+            "Cargo.toml".into(),
+            "build.rs".into(),
+            format!("{}/Cargo.toml", cfg.project.workspace),
+        ]
+        .into();
+        files.extend(cfg.lock.files.iter().cloned());
+        files.extend(
+            self.sources
+                .iter()
+                .chain(&self.tests)
+                .map(|s| s.rel.clone()),
+        );
+        let mut h = Sha256::new();
+        for f in files {
+            let sum = crate::gates::spec_lock::sha256_file(&self.loaded.resolve(&f))
+                .unwrap_or_else(|_| "missing".into());
+            h.update(format!("{sum}  {f}\n"));
+        }
+        format!("{:x}", h.finalize())
+    }
+
+    /// Whether a register entry names this path in its text. The characters
+    /// around the match must not continue a path, so an entry for
+    /// `src/shell.rs.bak` or `old/src/shell.rs` does not cover `src/shell.rs`.
+    pub fn register_names(&self, rel: &str) -> bool {
+        let t = &self.register_text;
+        let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-' || c == '/';
+        t.match_indices(rel).any(|(i, _)| {
+            let before = t[..i].chars().next_back();
+            let mut after = t[i + rel.len()..].chars();
+            let (a, b) = (after.next(), after.next());
+            !before.is_some_and(|c| part(c) || c == '.')
+                && !a.is_some_and(part)
+                && !(a == Some('.') && b.is_some_and(part))
+        })
     }
 
     pub fn verified_sources(&self) -> impl Iterator<Item = &SourceFile> {

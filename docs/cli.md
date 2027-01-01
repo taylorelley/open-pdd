@@ -19,7 +19,7 @@ cargo install --git https://github.com/taylorelley/open-pdd open-pdd --locked
 cargo run -q -p open-pdd -- --config examples/flight-plan-validator check
 ```
 
-The tool itself builds with stable Rust. The `verify` and `mutate` gates call the project's prover, so they need it on `PATH` at the pinned version: Verus (`scripts/setup-verus.sh`, pinned in `toolchain/verus.env`), Kani (`toolchain/kani.env`) or Frama-C/WP and CBMC (`toolchain/c-tools.env`); CI's `kani` and `c-gates` jobs in `.github/workflows/verify.yml` show the install steps. All other gates are plain text checks and run anywhere.
+The tool itself builds with stable Rust. The `verify` and `mutate` gates call the project's prover, so they need it on `PATH` at the pinned version: Verus (`scripts/setup-verus.sh`, pinned in `toolchain/verus.env`), Kani (`toolchain/kani.env`) or Frama-C/WP and CBMC (`toolchain/c-tools.env`); `scripts/setup-kani.sh` and `scripts/setup-c-tools.sh` install those two. `open-pdd doctor` says what is missing. All other gates are plain text checks and run anywhere.
 
 `crates/open-pdd` is also a Rust library (`open_pdd`, `src/lib.rs`): `open_pdd::check` runs the same gates and returns typed results, for tools that embed open-pdd. The command line interface below is the stable contract.
 
@@ -52,8 +52,8 @@ Gates:
 | Gate | What it checks | Needs Verus |
 |---|---|---|
 | `spec-lock` | Every locked file (spec, intent, register, gate configuration, mutants, toolchain pins) has the SHA-256 recorded in the lock file. With `--baseline`, the lock file itself is unchanged since that ref. | No |
-| `trace` | Every requirement in the intent file has an evidence label (`proved`, `tested` or `assumed`) and that evidence exists: *proved* is cited in a verified file, *tested* is cited by a test, *assumed* is covered by a register entry. No code, test or register entry cites an unknown requirement. Every contract binding names a real requirement. | No |
-| `escape-hatch` | Every Verus escape hatch (`assume`, `admit`, `external_body`, `external_fn_specification`, `assume_specification`, `#[verifier::external]`, `#[verifier::truncate]`, `unsafe`, and others) in a file containing `verus!` carries a `TRUSTED: <ID>` tag naming a register entry. Every source file outside `verus!` is named in the register. Optionally, every register entry is signed off. | No |
+| `trace` | Every requirement in the intent file has an evidence label (`proved`, `tested` or `assumed`) and that evidence exists. *Proved* needs something the prover checks that cites it: a `[[contract]]`, a lemma with an `ensures`, a definition that a bound contract uses, a proof harness, or, for a requirement that asks for no overflow or panic, the prover's built-in checks. A worked example (`example_`, `sat_`) or a comment elsewhere does not count. *Tested* is cited by a test, *assumed* is covered by a register entry. No code, test or register entry cites an unknown requirement. Every contract binding names a real requirement. | No |
+| `escape-hatch` | The files named in the configuration are the ones that are compiled: module declarations, `Cargo.toml` targets, macros and conditional compilation are checked, because code the gates never read could replace code they did. Only attributes and macros known to be safe are allowed in verified code. Every Verus escape hatch (`assume`, `admit`, `external_body`, `external_fn_specification`, `assume_specification`, `#[verifier::external]`, `#[verifier::truncate]`, `unsafe`, and others) in a file containing `verus!` carries a `TRUSTED: <ID>` tag naming a register entry. Every source file outside `verus!` is named in the register. Optionally, every register entry is signed off. | No |
 | `contract` | Every `pub fn` (exec) in the core files has a contract binding in the config, and its `requires` and `ensures` clauses are exactly the bound clauses, no more and no fewer. Each bound clause must call a `spec fn` defined in a locked spec file. | No |
 | `evidence` | Every external evidence record cited in `[[evidence]]` exists inside the workspace, still has the cited SHA-256, and is cited for a requirement the intent defines. open-pdd does not read the record. See [evidence.md](evidence.md). | No |
 | `verify` | Runs the configured Verus command. Passes if it exits 0 and reports `0 errors`. Keeps Verus's output in the results directory. | Yes |
@@ -64,17 +64,32 @@ Gates:
 
 The table describes the Verus backend, which is the default. Under Kani and the C backends the same gates run with backend-specific rules (section 3): "Needs Verus" then means the project's prover.
 
-Planned gates (from architecture.md, not built yet): `dataflow`, `lint`, spec examples and satisfiability checks.
+If there is no spec and no code yet, `check` says what to write first and exits 1.
+
+Planned gates (from architecture.md, not built yet): `dataflow` and `lint`. Spec examples and satisfiability are checked by `pdd_spec.py check` ([agents.md](agents.md)), not by a gate.
 
 ### `open-pdd init` and `open-pdd profiles`
 
 ```
 open-pdd [--config <dir>] init --name <text> --package <name> [--profile <profile>]
-                               [--assurance-level <AL>] [--prover <prover>]
+                               [--assurance-level <AL>] [--prover <prover>] [--starter] [--ci]
+open-pdd [--config <dir>] init --ci [--prover <prover>]
 open-pdd profiles
 ```
 
 `init` starts a project: it writes `open-pdd.toml` (and `intent.md` and `trusted.md` if they do not exist) in the `--config` directory, default `.`. It refuses to overwrite an existing `open-pdd.toml`. It sets `[project] workspace` to the path from the crate to the nearest directory at or above it whose `Cargo.toml` has a `[workspace]` table (`"../.."` for a crate in `crates/<name>`), or `"."` if there is none. The standards profile is chosen here, at project start, and always written into the file, so a project never follows a standard by accident. Without `--profile` it writes `profile = "generic"` and says so. `--prover` is `verus` (default), `kani`, `frama-c` or `cbmc`; the language follows from it. Agent commands that start a project do the same: for a new crate, `/pdd-intent` asks the person which profile applies and calls `init`.
+
+`--starter` writes a small working project instead of stubs: requirements, a spec, proved code, tests, planted bugs, the trusted register, and the pinned prover version with its setup script unless a directory above has them. It passes every gate except `spec-lock`, which needs a person. It overwrites nothing: if any file is in the way, it writes nothing. There is a starter for `verus`, `kani` and `frama-c`.
+
+`--ci` writes `.github/workflows/open-pdd.yml` at the root of the git repository. The workflow finds every `open-pdd.toml`, installs its prover, runs every gate and keeps the receipt. Set `OPEN_PDD_REV` in it to a commit of open-pdd before relying on its result: the gates are part of what the evidence rests on.
+
+### `open-pdd doctor`
+
+```
+open-pdd [--config <path>] doctor [--prover <prover>]
+```
+
+Lists what the project needs and whether it is there: the prover at its pinned version, the other tools its gates use, the files its configuration names, and the `vstd` version that goes with the pinned Verus. Each problem comes with what to do. It changes nothing. Exit 1 if there is a problem.
 
 `profiles` lists the profiles this version implements, with each one's source standard and edition, the profile data's version and verification status, its levels and the coverage criterion per level. See section 3 and [profiles.md](profiles.md).
 
@@ -111,20 +126,20 @@ open-pdd receipt [--check] [--with-results] [--out <path>] [--json <path>]
 
 | Option | Meaning |
 |---|---|
-| (none) | Write the receipt to the file named in `[receipt] file`. |
+| (none) | Write the receipt to the file named in `[receipt] file`. This is the evidence **plan**, and says so at the top: what each requirement rests on, not whether it holds. |
 | `--check` | Do not write. Regenerate in memory and fail if the committed receipt differs (it is stale or was edited by hand). |
-| `--with-results` | Add a "Verification run" section built from the gate results in the results directory, with tool versions and locked file hashes. Use this in CI for the receipt kept as a build artefact. Without it, the receipt contains only what is reviewed and committed. |
+| `--with-results` | Add a "Verification run" section built from the gate results in the results directory, with tool versions and locked file hashes, and say per requirement whether this run showed it. It names the commit and any uncommitted change, and credits no gate result made from other sources. Use this in CI for the receipt kept as a build artefact. Without it, the receipt contains only what is reviewed and committed. |
 | `--out <path>` | Write to this path instead of the configured one. |
 | `--json <path>` | Also write the receipt as JSON. |
 
-The receipt lists every requirement with its evidence label and where the evidence is (bound functions, verified files, tests, cited external evidence, register entries), then every register entry with its covering evidence and sign-off status, any cited external evidence and coverage exclusions, and, for a profile with objectives, a per-objective matrix: met by which gate or work product, open (with the reason), or not applicable at the project's level. Without `--with-results` an objective shown by gates reads "by gates"; the CI receipt says whether they passed. With `--with-results` it also lists the coverage tool version and tested-code mutants that survived. It contains no timestamps, so the same inputs always give the same receipt.
+The receipt lists every requirement with its evidence label, the exact statements that were proved for it, and the other evidence (tests, cited external evidence, register entries), then the files no prover checks and whether code review R7 is recorded for them as they are now, then every register entry with its covering evidence and sign-off status, any cited external evidence and coverage exclusions, and, for a profile with objectives, a per-objective matrix: met by which gate or work product, open (with the reason), or not applicable at the project's level. Without `--with-results` an objective shown by gates reads "by gates"; the CI receipt says whether they passed. With `--with-results` it also lists the coverage tool version and tested-code mutants that survived. It contains no timestamps, so the same inputs always give the same receipt.
 
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | All requested gates passed (warnings allowed). For `receipt --check`, the receipt is up to date. |
-| 1 | At least one gate failed, or the receipt is stale. |
+| 1 | At least one gate failed, or the receipt is stale. Also when every requested gate was skipped as not configured: nothing was checked, so nothing passed. |
 | 2 | Usage or configuration error (bad flag, missing or invalid config, unreadable file). |
 
 ## 3. Configuration: `open-pdd.toml`
@@ -435,7 +450,7 @@ Any other text in the entry is for people.
 }
 ```
 
-- `status` is `pass` or `fail`, for the whole run and for each gate. Warnings do not fail a gate.
+- `status` is `pass` or `fail` for the whole run, and `pass`, `fail` or `skip` for each gate. A gate that is not configured is `skip`: it does not fail the run, and it is never counted as passed. Warnings do not fail a gate.
 - A gate may add a `data` object with counts (for example `verify` gives `results`, `verus_version`; `test` gives `passed`, `failed`; `mutate` gives `mutants`). Treat its fields as informative; they may grow. These are stable for this version:
   - `coverage`: `command`, `tool` (`export_version`, `cargo_llvm_cov`), `criterion` (the profile level's, or null), `totals` (`lines`, `regions`, `branches`, `mcdc`, each `count` and `covered`), `thresholds` (each `metric`, `min`, `source`, `measured` in percent or null when not measured, `covered`, `count`, `ok`), `files` (the measured files with their counts) and `excluded` (`file`, `entry`). `coverage-output.txt` keeps the command's output.
   - `mutate-tested`: `tool`, `command`, `caught`, `missed`, `timeout`, `timeouts_caught`, `crashed`, `unviable`, `min_caught`, `min_source` and `survived` (one line per surviving mutant). The `planted` tool also writes `mutate-tested-mutants.json`, whose entries carry status `caught`, `crashed`, `survived` or `unviable`.
