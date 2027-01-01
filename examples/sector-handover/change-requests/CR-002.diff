@@ -1,0 +1,11 @@
+--- a/open-pdd.toml
++++ b/open-pdd.toml
+@@ -36,6 +36,8 @@
+     "trusted.md",
+     "src/spec.rs",
+     "mutants.json",
++    "Cargo.toml",
++    "src/lib.rs",
+     "../../toolchain/verus.env",
+ ]
+ 
