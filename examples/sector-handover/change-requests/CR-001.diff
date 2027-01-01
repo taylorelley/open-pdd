@@ -1,0 +1,12 @@
+--- a/open-pdd.toml
++++ b/open-pdd.toml
+@@ -7,6 +7,9 @@
+ [project]
+ name = "Sector handover state machine"
+ package = "sector-handover"
++# Standards profile (docs/cli.md section 3). Illustrative example, no
++# safety assessment done, no domain standard claimed.
++profile = "generic"
+ # Standards profile (docs/cli.md section 3). Illustrative example, no
+ # safety assessment done, no domain standard claimed.
+ profile = "generic"

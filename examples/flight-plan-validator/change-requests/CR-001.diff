@@ -1,0 +1,12 @@
+--- a/open-pdd.toml
++++ b/open-pdd.toml
+@@ -6,6 +6,9 @@
+ [project]
+ name = "Flight plan field validator"
+ package = "flight-plan-validator"
++# Standards profile (docs/cli.md section 3). Illustrative example, no
++# safety assessment done, no domain standard claimed.
++profile = "generic"
+ # Standards profile (docs/cli.md section 3). Illustrative example, no
+ # safety assessment done, no domain standard claimed.
+ profile = "generic"

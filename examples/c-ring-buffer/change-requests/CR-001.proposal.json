@@ -1,0 +1,13 @@
+{
+  "change_request": "CR-001",
+  "author": "Example Author <author@example.com>",
+  "date": "2027-01-01",
+  "files": {
+    "src/rb.h": {
+      "base_sha256": "4c5af10bdf11edcd6e7ebb098ec2bbe35a63d767896b342d5bea587e1a853b94",
+      "sha256": "e85ef4d4db7f3fd119ad0d300355c4c1baa71841d9586cd843919c60617c60ca",
+      "content": "/* Fixed-capacity byte ring buffer. [RB-001]\n *\n * Generic FVA example: neutral domain, no standards. The spec file holds\n * the type and the ACSL spec predicates; the contracts bind to the\n * definitions in src/rb.c. */\n#ifndef RB_H\n#define RB_H\n\n#include <stdbool.h>\n#include <stddef.h>\n\n#define RB_CAP 8\n\ntypedef struct {\n  unsigned char buf[RB_CAP];\n  size_t head;\n  size_t count;\n} rb_t;\n\n/* [RB-001] The buffer holds no more bytes than it has room for. */\n/*@ predicate rb_count_ok(rb_t *r) = r->count <= RB_CAP; */\n\n/* [RB-001] A buffer in a valid state: no more bytes than it has room for, and\n * the next byte to read is inside the array. */\n/*@ predicate rb_invariant(rb_t *r) = rb_count_ok(r) && r->head < RB_CAP; */\n\n/*@ assigns *r;\n    ensures rb_invariant(r);\n    ensures r->count == 0; */\nvoid rb_init(rb_t *r);\n\n/*@ requires rb_invariant(r) && r->count < RB_CAP;\n    assigns *r;\n    ensures \\result == true;\n    ensures r->count == \\old(r->count) + 1;\n    ensures rb_invariant(r); */\nbool rb_write(rb_t *r, unsigned char b);\n\n/*@ requires rb_invariant(r) && r->count > 0;\n    assigns *r, *out;\n    ensures \\result == true;\n    ensures r->count == \\old(r->count) - 1;\n    ensures rb_invariant(r); */\nbool rb_read(rb_t *r, unsigned char *out);\n\n/*@ requires rb_invariant(r);\n    assigns \\nothing;\n    ensures \\result == r->count;\n    ensures rb_invariant(r); */\nsize_t rb_count(const rb_t *r);\n\n#endif /* RB_H */\n"
+    }
+  },
+  "note": "Proposal drafted by a coding agent. Not applied. A person decides with /pdd-approve."
+}
