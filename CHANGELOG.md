@@ -13,6 +13,7 @@ All notable changes to open-pdd are listed here. The project has not yet had a s
 
 ### Added
 
+- **`examples/control-grant`**, a draft example of a protocol between components: designed and proved in Quint with Veil, written in Rust and proved with Verus and Kani, and linked to the design in Lean with Aeneas. The gates do not run Quint or Lean; their results are cited as external evidence. Not reviewed.
 - **`open-pdd status`** shows how far each project is and the exact command to type next. `/pdd-status` and the panels use the same logic.
 - **`open-pdd setup`** installs the project's pinned prover, and every command then finds it without a `PATH` change.
 - **macOS**: `scripts/setup-verus.sh` installs the pinned Verus on Apple silicon and Intel, with pinned checksums. Tested with macOS's bash version and the real archives, but not yet on a Mac.

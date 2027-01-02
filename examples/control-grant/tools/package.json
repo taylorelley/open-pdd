@@ -1,0 +1,8 @@
+{
+  "name": "control-grant-tools",
+  "private": true,
+  "description": "Pins Quint for ../verify.sh",
+  "dependencies": {
+    "@informalsystems/quint": "0.35.1"
+  }
+}

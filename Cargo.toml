@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/open-pdd",
+    "examples/control-grant/codec",
+    "examples/control-grant/core",
     "examples/flight-plan-validator",
     "examples/ring-buffer-kani",
     "examples/sector-handover",

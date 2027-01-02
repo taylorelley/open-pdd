@@ -1,0 +1,23 @@
+{
+  "file": "src/verified.rs",
+  "mutants": [
+    {"id": "M01", "req": "CG-03", "what": "a grant can be acted on twice",
+     "from": "g.epoch > s.seen", "to": "g.epoch >= s.seen"},
+    {"id": "M02", "req": "CG-03", "what": "any sector acts on any grant",
+     "from": "g.to == s.id && g.epoch", "to": "g.epoch"},
+    {"id": "M03", "req": "CG-03", "what": "the epoch is not remembered",
+     "from": "control: true, seen: g.epoch", "to": "control: true, seen: s.seen"},
+    {"id": "M04", "req": "CG-02", "what": "the giver keeps control",
+     "from": "id: s.id, control: false", "to": "id: s.id, control: true"},
+    {"id": "M05", "req": "CG-02", "what": "the grant repeats the last epoch",
+     "from": "epoch: s.seen + 1", "to": "epoch: s.seen"},
+    {"id": "M06", "req": "CG-02", "what": "control can go to an unknown sector",
+     "from": "to < NUM_SECTORS", "to": "to <= NUM_SECTORS"},
+    {"id": "M07", "req": "CG-07", "what": "the epoch can overflow",
+     "from": " && s.seen < u64::MAX", "to": ""},
+    {"id": "M08", "req": "CG-06", "what": "every sector starts with control",
+     "from": "control: first", "to": "control: true"},
+    {"id": "M09", "req": "CG-06", "what": "sector 8 can start",
+     "from": "if id < NUM_SECTORS", "to": "if id <= NUM_SECTORS"}
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "file": "src/codec.rs",
+  "mutants": [
+    {"id": "M01", "req": "GW-01", "what": "epoch written low byte first",
+     "from": "g.epoch.to_be_bytes()", "to": "g.epoch.to_le_bytes()"},
+    {"id": "M02", "req": "GW-01", "what": "epoch read low byte first",
+     "from": "u64::from_be_bytes", "to": "u64::from_le_bytes"},
+    {"id": "M03", "req": "GW-02", "what": "any version is accepted",
+     "from": " || f[1] != VERSION", "to": ""},
+    {"id": "M04", "req": "GW-03", "what": "the check byte is not checked",
+     "from": " || f[11] != check_byte(f)", "to": ""},
+    {"id": "M05", "req": "GW-03", "what": "the sector is left out of the check byte",
+     "from": "f[0] ^ f[1] ^ f[2]", "to": "f[0] ^ f[1]"},
+    {"id": "M06", "req": "GW-04", "what": "a check with one byte too many panics",
+     "from": "f[9] ^ f[10]\n", "to": "f[9] ^ f[10 + (f[2] / 255) as usize * 2]\n"}
+  ]
+}

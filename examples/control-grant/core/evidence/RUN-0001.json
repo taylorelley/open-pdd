@@ -1,0 +1,14 @@
+{
+  "checked": [
+    "controlReturns [CG-05]: with the fairness of takeAny, control always comes back",
+    "controlReturnsUnfair: without it, TLC finds a counterexample, as expected"
+  ],
+  "id": "RUN-0001",
+  "inputs": {
+    "design/grant.qnt": "f13640c4bd2b1d353e4fd4e2d1dc3d9c069dbb66d028903eb2b2edd7f6cae221",
+    "pins.env": "0dee97ef71fdf5048ef6fef78533da6b5fd3b15811011d22026d2fe17423318d"
+  },
+  "limits": "3 sectors and at most 4 handovers. Not a proof for larger systems.",
+  "result": "no violation in the complete state space of grant_3",
+  "tool": "TLC, run by Quint 0.35.1"
+}

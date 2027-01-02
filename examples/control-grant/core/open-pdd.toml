@@ -1,0 +1,96 @@
+# open-pdd gate configuration for this crate. See docs/cli.md.
+# ILLUSTRATIVE ONLY. Draft: not reviewed or locked. `profile` is not set
+# because the person has not chosen one (intent.md section 4).
+
+[project]
+name = "Control grant: one sector's logic"
+package = "control-grant"
+workspace = "../../.."
+
+[requirements]
+file = "intent.md"
+
+[register]
+file = "trusted.md"
+id_pattern = "TCB-[0-9]+"
+require_signoff = false
+
+[sources]
+src = "src"
+spec = ["src/spec.rs", "src/spec_proofs.rs"]
+core = ["src/verified.rs"]
+tests = ["tests"]
+
+[lock]
+file = "pdd.lock"
+files = [
+    "open-pdd.toml",
+    "intent.md",
+    "trusted.md",
+    "src/spec.rs",
+    "src/spec_proofs.rs",
+    "mutants.json",
+    "Cargo.toml",
+    "src/lib.rs",
+    "../design/grant.qnt",
+    "../pins.env",
+    "../../../toolchain/verus.env",
+]
+
+[results]
+dir = "pdd/results"
+
+[receipt]
+file = "receipt.md"
+
+[verify]
+command = ["cargo", "verus", "verify", "-p", "control-grant"]
+
+[test]
+command = ["cargo", "test", "-p", "control-grant"]
+
+[mutate]
+file = "mutants.json"
+
+[[contract]]
+fn = "start"
+req = "CG-06"
+ensures = ["start_post(id, first, r)"]
+
+[[contract]]
+fn = "give"
+req = "CG-02"
+ensures = ["give_post(s, to, r)"]
+
+[[contract]]
+fn = "take"
+req = "CG-03"
+ensures = ["take_post(s, g, r)"]
+
+# Evidence from outside the gates (docs/evidence.md). `evidence` checks only that
+# each record is unchanged. ../verify.sh writes them after the checks pass.
+
+[[evidence]]
+req = "CG-01"
+kind = "proof-import"
+id = "PROOF-0001"
+path = "evidence/PROOF-0001.json"
+sha256 = "16760201dff0189c1ed4e42b7e04d2118bbd4b617c3fc9956240609fb6af6e85"
+producer = "verify.sh-link"
+
+[[evidence]]
+req = "CG-04"
+kind = "proof-import"
+id = "PROOF-0001"
+path = "evidence/PROOF-0001.json"
+sha256 = "16760201dff0189c1ed4e42b7e04d2118bbd4b617c3fc9956240609fb6af6e85"
+producer = "verify.sh-link"
+
+[[evidence]]
+req = "CG-05"
+kind = "analysis-run"
+id = "RUN-0001"
+path = "evidence/RUN-0001.json"
+sha256 = "09e952fd847b68db99280e8b761e9cd36df7d3c4d4b87530fc6cb47e2ef6b590"
+producer = "verify.sh-design"
+

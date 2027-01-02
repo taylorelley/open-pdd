@@ -1,0 +1,10 @@
+[package]
+name = "control-grant-codec"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "open-pdd example: the message bytes of a control grant (synthetic), proved with Kani"
+publish = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

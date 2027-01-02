@@ -1,0 +1,24 @@
+{
+  "checked": [
+    "grant.neverTwo_holds: the design never has two controllers, for any number of sectors",
+    "grant.neverLost_holds: the design never loses control, for any number of sectors",
+    "Link.step_follows_design: every step of the translated Rust code is a step of the design",
+    "Link.rust_never_two [CG-01]: no two of sectors 0 to 7 running the translated Rust code both have control",
+    "Link.rust_never_lost [CG-04]: some sector has control, or a grant sent would be accepted"
+  ],
+  "id": "PROOF-0001",
+  "inputs": {
+    "core/src/spec.rs": "f7eb292e279132ecf226171139bc86a766d22f1d38eb34efc6db50f5b460b08a",
+    "core/src/verified.rs": "2f4cb6ef6144ee18ac237f9a12b3c81df10eae09b0b10de919b69d931fe4411c",
+    "design/grant.qnt": "f13640c4bd2b1d353e4fd4e2d1dc3d9c069dbb66d028903eb2b2edd7f6cae221",
+    "design/grant_proofs.lean": "74fdca911a7cdd4ba7e254c580f89faaea6d58d4a1d1bc72e03e503d98604f23",
+    "link/ControlGrant.lean": "3d3c829663960f20a26aa21e1bba82e37f3e7c4d087ab0e6476ec7d675796882",
+    "link/Refinement.lean": "d17704f0ce72825fb4c07faf67b17054bb2c2867493b74d2ca33d372044b3cb1",
+    "link/lake-manifest.json": "70130e354d357848ca6b6d0a9bc596fd7bc7829ca0a1342b81e7cd18162a6d7a",
+    "link/lakefile.lean": "9e57160a274e1d8f60724199574a5f8190c752c94205bf5c2f036f92c84ad5e7",
+    "pins.env": "0dee97ef71fdf5048ef6fef78533da6b5fd3b15811011d22026d2fe17423318d"
+  },
+  "limits": "About the Lean translation of src/verified.rs, not the compiled code. See TCB-04 and TCB-07.",
+  "result": "proved, on the axioms propext, Classical.choice and Quot.sound only",
+  "tool": "Lean 4.35.0, with Quint 0.35.1 (Veil) and Aeneas nightly-2026.10.22"
+}

@@ -136,6 +136,7 @@ All examples use synthetic data and are illustrative only. None is based on a re
 | [`transition-level`](examples/transition-level) | Rust, Verus | not set (generic) | Built end to end by Claude Code running the `/pdd-*` commands. Its approvals are **simulated** stand-ins, not reviews. |
 | [`ring-buffer-kani`](examples/ring-buffer-kani) | Rust, Kani | `generic` | The Kani backend, and what an honest label looks like: all three requirements are **tested**, not proved, because the harnesses start from a fresh buffer and run fixed sequences. [CR-001](examples/ring-buffer-kani/change-requests/CR-001.md) explains why. For harnesses that do cover every input, see `init --starter --prover kani`. |
 | [`c-ring-buffer`](examples/c-ring-buffer) | C, Frama-C/WP and CBMC | `generic` | The C backends, run together by `verify.sh`. RB-001 proved by Frama-C/WP (the buffer invariant is required and ensured by every function, so it holds for any buffer that meets it); RB-002 and RB-003 tested. |
+| [`control-grant`](examples/control-grant) | Quint and Veil, Rust with Verus and Kani, Aeneas | not chosen yet | **Draft, not reviewed.** A protocol between components: the design is proved for any number of sectors, the code is proved with Verus and Kani, and the code is proved in Lean to follow the design. |
 
 To run the Verus examples locally:
 

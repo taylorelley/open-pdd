@@ -80,7 +80,10 @@ class ReviewTests(T.Base):
         cli = next((p for p in (ROOT / "target/debug/open-pdd", ROOT / "target/release/open-pdd") if p.exists()), None)
         if cli is None:
             self.skipTest("open-pdd is not built")
-        for crate in sorted((ROOT / "examples").iterdir()):
+        # An example is one crate, or a folder of them (control-grant).
+        found = [p for g in ("*", "*/*") for p in (ROOT / "examples").glob(f"{g}/open-pdd.toml")]
+        self.assertGreaterEqual(len(found), 7)
+        for crate in sorted(p.parent for p in found):
             out = pathlib.Path(self.root / f"{crate.name}.json")
             subprocess.run([str(cli), "--config", str(crate), "receipt", "--out", str(self.root / "r.md"),
                             "--json", str(out)], check=True, capture_output=True)

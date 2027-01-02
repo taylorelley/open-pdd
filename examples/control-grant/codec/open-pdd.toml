@@ -1,0 +1,69 @@
+# open-pdd gate configuration for this crate. See docs/cli.md.
+# ILLUSTRATIVE ONLY. Draft: not reviewed or locked. `profile` is not set
+# because the person has not chosen one (intent.md section 4).
+
+[project]
+name = "Control grant message bytes"
+package = "control-grant-codec"
+workspace = "../../.."
+
+[backend]
+language = "rust"
+prover = "kani"
+
+[requirements]
+file = "intent.md"
+
+[register]
+file = "trusted.md"
+id_pattern = "TCB-[0-9]+"
+require_signoff = false
+
+[sources]
+src = "src"
+spec = ["src/spec.rs"]
+core = ["src/codec.rs"]
+tests = ["tests"]
+
+[lock]
+file = "pdd.lock"
+files = [
+    "open-pdd.toml",
+    "intent.md",
+    "trusted.md",
+    "src/spec.rs",
+    "src/harnesses.rs",
+    "mutants.json",
+    "Cargo.toml",
+    "src/lib.rs",
+    "../../../toolchain/kani.env",
+]
+
+[results]
+dir = "pdd/results"
+
+[receipt]
+file = "receipt.md"
+
+[verify]
+command = ["cargo", "kani", "-p", "control-grant-codec"]
+
+[test]
+command = ["cargo", "test", "-p", "control-grant-codec"]
+
+[mutate]
+file = "mutants.json"
+
+[[contract]]
+fn = "encode"
+req = "GW-01"
+ensures = ["encode_post(g, r)"]
+
+[[contract]]
+fn = "decode"
+req = "GW-02"
+ensures = [
+    "decode_post(f, any, r)",
+    "round_trip(g, back)",
+    "damage_refused(damaged)",
+]

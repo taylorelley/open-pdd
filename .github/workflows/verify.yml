@@ -388,6 +388,41 @@ jobs:
             examples/transition-level/pdd/results/
           if-no-files-found: warn
 
+  control-grant:
+    name: Design, link, Verus and Kani (control-grant, draft)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # A draft that nobody has approved, so it has no pdd.lock and is not in the
+    # gates matrix. Add it there once a person has locked it.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Free disk space for Lean and Mathlib
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - name: Install Lean's version manager
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/v4.5.0/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+      - name: Install pinned Verus and Kani
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          bash scripts/setup-verus.sh
+          bash scripts/setup-kani.sh
+      - name: Install pinned Quint, Veil and Aeneas
+        run: examples/control-grant/verify.sh setup
+      - name: Check every part
+        run: examples/control-grant/verify.sh all
+      - name: Generated files are up to date
+        run: |
+          git add -N examples/control-grant
+          git diff --exit-code examples/control-grant
+
   agents:
     name: Agent integrations (adapters current, guard and tool tests)
     runs-on: ubuntu-24.04
