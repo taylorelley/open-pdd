@@ -19,15 +19,15 @@ cargo install --git https://github.com/taylorelley/open-pdd open-pdd --locked
 cd your-repo                     # a git repository
 
 open-pdd init my-crate --starter # a small working project: a rate limiter
-open-pdd setup                   # installs the pinned prover, Verus
-open-pdd check --all             # proves it, tests it, and plants bugs to see them caught
-open-pdd status                  # where you are, and what to do next
+open-pdd setup my-crate          # installs the pinned prover, Verus
+open-pdd check my-crate --all    # proves it, tests it, and plants bugs to see them caught
+open-pdd status my-crate         # where you are, and what to do next
 ```
 
 The first proof takes a few minutes, because Verus builds its library. `check` ends with `WAITING for a person's approval`: that is you. Read the spec and answer the questions with:
 
 ```sh
-open-pdd review
+open-pdd review my-crate
 ```
 
 **Next: [the tutorial](docs/tutorial.md)** changes the starter into something of your own. `open-pdd status` always tells you the next command, and `open-pdd explain <gate>` says what to do about a failure.
@@ -44,9 +44,9 @@ Then, in your agent:
 |---|---|
 | `/pdd-quick my-crate <what you want>` | something small: one review, at the start |
 | `/pdd-intent my-crate <what you want>` | the full workflow, with a review at each stage |
-| `/pdd-auto my-crate <what you want>` | no reviews: the agent decides, and every record says that no person has looked |
+| `/pdd-auto my-crate <what you want>` | no reviews: the agent decides, and every record says that no person has looked. Needs `open-pdd agents install --mode autonomous` |
 
-A guard stops the agent from changing approved files or approving anything as you. It is a text check that an agent could get around, so CI checks the same things again: `open-pdd init --ci` writes that workflow. See [docs/agents.md](docs/agents.md).
+A guard stops the agent from changing approved files or approving anything as you. It is a text check that an agent could get around. CI (`open-pdd init --ci` writes the workflow) fails when a locked file no longer matches the lock or its approval record, but it cannot tell who wrote those: protect `approvals.json` and `pdd.lock` with code owners and branch protection. See [docs/agents.md](docs/agents.md).
 
 ## How it works
 

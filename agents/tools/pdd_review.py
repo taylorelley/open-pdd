@@ -130,14 +130,14 @@ class Review:
     # ------------------------------------------------------------ who
 
     def people(self) -> None:
-        name, mail = (approvals.git_config(self.crate, k) for k in ("user.name", "user.email"))
-        if not name:
+        git = all(approvals.git_config(self.crate, k) for k in ("user.name", "user.email"))
+        while not git and not all(approvals.parse_person(self.opts.get("approver", ""))):
             self.opts["approver"] = self.scr.line("Your name and email, as Name <email>:")
         self.who, self.need = approvals.who_is(self.crate, self.opts)
         self.who["via"] = "guided-review"
         self.scr.say(f"You are recorded as:  {self.who['approver']}"
                      + (f"  (from git config; signing with {self.who['key']})" if self.who["key"] else
-                        "  (from git config)" if name else ""))
+                        "  (from git config)" if git else ""))
 
     def author(self) -> None:
         """Who directed the agent. Asked once, then remembered in this clone."""
@@ -222,20 +222,29 @@ class Review:
 
     # ------------------------------------------------------------ recording
 
-    def snapshot(self) -> dict[str, str]:
+    def snapshot(self, cr: str | None = None) -> dict[str, str]:
+        """The files a decision rests on, by hash; with `cr`, that change
+        request and its proposal as well."""
         files = {f for fs in approvals.default_files(self.crate).values() for f in fs}
         files |= set(approvals.code_review_files(self.crate)) | set(approvals.locked_files(approvals.load(self.crate)))
+        if cr:
+            files |= {f"change-requests/{cr}{end}" for end in (".md", ".proposal.json")}
         return {f: approvals.sha256(self.crate / f) for f in sorted(files) if (self.crate / f).is_file()}
 
-    def same(self, then: dict[str, str]) -> None:
-        now = self.snapshot()
+    def same(self, then: dict[str, str], cr: str | None = None) -> None:
+        now = self.snapshot(cr)
         changed = sorted(f for f in now.keys() | then.keys() if now.get(f) != then.get(f))
         if changed:
-            raise Refuse(f"{', '.join(changed)} changed while you were reading. Nothing was recorded; start again.")
+            raise Refuse(f"{', '.join(changed)} changed while you were reading. "
+                         f"Nothing {'more ' if self.recorded else ''}was recorded; start again.")
 
-    def record(self, make) -> None:
-        """Apply one pdd_approve action, with the code it would have shown."""
+    def record(self, make, then: dict[str, str] | None = None, cr: str | None = None) -> None:
+        """Apply one pdd_approve action, with the code it would have shown.
+        The action holds the files as `make` read them and refuses if they
+        change after that, so `then` is compared once it has read them."""
         _, basis, apply = make()
+        if then is not None:
+            self.same(then, cr)
         who = self.who
         code = approvals.confirmation_code(self.crate, basis, who, self.opts)
         for l in apply(code):
@@ -247,11 +256,11 @@ class Review:
     def change_requests(self) -> None:
         folder = self.crate / "change-requests"
         for md in sorted(folder.glob("CR-*.md")) if folder.is_dir() else []:
+            cr = md.stem
+            then = self.snapshot(cr)
             text = md.read_text(encoding="utf-8")
             if not approvals.cr_status(text).lower().startswith("open"):
                 continue
-            cr = md.stem
-            then = self.snapshot()
             self.scr.head(f"Change request {cr}")
             self.scr.prose(readable(text))
             prop, _ = approvals.load_proposal(self.crate, cr)
@@ -260,12 +269,12 @@ class Review:
             else:
                 self.scr.say("\nThe agent has proposed no change to a file yet.")
             self.scr.say()
+            self.same(then, cr)  # what was printed is what `then` holds
             a = self.scr.choose(f"Decide {cr}?", a="accept", r="reject", s="skip")
-            if a == "s":
+            if a == "s" or a == "a" and not self.entries_of(cr, prop):
                 continue
             self.opts["note"] = self.scr.line("A note for the record (Enter for none):")
             decision = {"a": "accept", "r": "reject"}[a]
-            self.same(then)
             try:
                 lines, basis, apply = approvals.tui_change_request(self.crate, cr, decision, self.opts, self.who)
                 self.scr.say()
@@ -273,12 +282,31 @@ class Review:
                     if l.startswith(("WARNING", "STALE", "Then", "  ")) and not l.startswith("   "):
                         self.scr.say(l)
                 if self.scr.choose(f"Record: {cr} {decision}ed by {self.who['approver']}?", y="yes", n="no") == "y":
-                    self.same(then)
-                    self.record(lambda b=basis, x=apply: (None, b, x))
+                    self.record(lambda b=basis, x=apply: (None, b, x), then, cr)
             except Refuse as exc:
                 self.scr.prose(f"Not recorded: {exc}")
             finally:
                 self.opts.pop("note", None)
+                self.opts.pop("signoff", None)
+
+    def entries_of(self, cr: str, prop: dict | None) -> bool:
+        """Accepting a change to the register signs off the entries it adds or
+        changes, so each is asked about. False if the person does not accept one."""
+        new = ((prop or {}).get("files", {}).get("trusted.md") or {}).get("content")
+        if new is None:
+            return True
+        reg = self.crate / "trusted.md"
+        entries = approvals.unsigned_changed_entries(reg.read_text() if reg.is_file() else "", new)
+        for entry in entries:
+            self.scr.head(f"{entry}   new or changed by {cr}")
+            self.scr.prose(readable(approvals.entry_body(new, entry)[0]))
+            self.scr.say()
+            if not self.ask(f"{cr}, {entry}", "Do you accept trusting this without proof, and sign it off?"):
+                self.scr.say(f"\nYou said no, so {cr} is not accepted. It stays open.")
+                return False
+        if entries:
+            self.opts["signoff"] = ",".join(entries)
+        return True
 
     def waiting(self) -> list[str]:
         """The reviews whose files exist and are not approved as they are."""
@@ -301,6 +329,9 @@ class Review:
             return
         together = wait == list(approvals.DEFAULT_FILES) and not approvals.load(self.crate)["approvals"] and not (
             approvals.independence_required(self.crate) or approvals.signatures_required(self.crate))
+        # Signing an entry of a register that is already locked records R3 at
+        # once, and then the three can no longer be recorded as one.
+        together = together and not (self.unsigned() and "trusted.md" in approvals.cli_locked(self.crate))
         self.author()
         for group in [wait] if together else [[r] for r in wait]:
             # Find out now what would be refused, not after the questions.
@@ -346,26 +377,28 @@ class Review:
                 if plain[0] != plain[1]:
                     raise Refuse("trusted.md changed while the sign-offs were recorded. The review was not recorded.")
                 then["trusted.md"] = approvals.sha256(self.crate / "trusted.md")
-            self.same(then)
             if group == ["R3"] and sign and "R3" not in self.waiting():
                 continue  # signing a locked register already recorded R3
-            self.record(target)
+            self.record(target, then)
 
-    def signoffs(self) -> None:
-        """Entries of an approved register that nobody has signed off."""
+    def unsigned(self) -> list[str]:
+        """Entries of the register that nobody has signed off."""
         reg = self.crate / "trusted.md"
         text = reg.read_text(encoding="utf-8") if reg.is_file() else ""
-        pending = [e for e in re.findall(r"(?m)^#+\s+(TCB-\d+)", text)
-                   if not (approvals.entry_body(text, e) or ("", "x"))[1].replace("_pending_", "").strip()]
-        for entry in pending:
+        return [e for e in re.findall(r"(?m)^#+\s+(TCB-\d+)", text)
+                if not (approvals.entry_body(text, e) or ("", "x"))[1].replace("_pending_", "").strip()]
+
+    def signoffs(self) -> None:
+        """Sign off what is left in a register that is approved."""
+        for entry in self.unsigned():
             then = self.snapshot()
+            text = (self.crate / "trusted.md").read_text(encoding="utf-8")
             self.scr.head(f"{entry}   not signed off")
             self.scr.prose(readable(approvals.entry_body(text, entry)[0]))
             self.scr.say()
             a = self.scr.choose(f"Sign off {entry} as {self.who['approver']}?", y="yes", s="skip")
             if a == "y":
-                self.same(then)
-                self.record(lambda e=entry: approvals.tui_signoff(self.crate, e, self.opts, self.who))
+                self.record(lambda e=entry: approvals.tui_signoff(self.crate, e, self.opts, self.who), then)
 
     def code(self) -> None:
         """R7: the files no prover checks, once the three reviews stand."""
@@ -383,9 +416,12 @@ class Review:
         if self.scr.choose("Review them now?", y="yes", s="skip") == "s":
             return
         self.author()
+        # The files as they are now: one may have come or gone since the list.
         then = self.snapshot()
-        for n, f in enumerate(st["files"], 1):
-            self.scr.head(f"{f}   file {n} of {len(st['files'])}")
+        files = approvals.code_review_files(self.crate)
+        self.same(then)
+        for n, f in enumerate(files, 1):
+            self.scr.head(f"{f}   file {n} of {len(files)}")
             body = (self.crate / f).read_text(encoding="utf-8", errors="replace").splitlines()
             for i, l in enumerate(body, 1):
                 self.scr.say(f"{i:4}  {l}")
@@ -394,8 +430,7 @@ class Review:
                 self.scr.say(f"\nYou said no, so {title('R7')} is not recorded.")
                 return
         if self.scr.choose(f"Record {title('R7')} as {self.who['approver']}?", y="yes", n="no") == "y":
-            self.same(then)
-            self.record(lambda: approvals.tui_code_review(self.crate, self.opts, self.who))
+            self.record(lambda: approvals.tui_code_review(self.crate, self.opts, self.who), then)
 
     def run(self) -> int:
         self.scr.say(self.scr.bold(f"Review of {self.crate.resolve().name}"))

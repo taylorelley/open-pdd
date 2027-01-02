@@ -10,8 +10,8 @@ In a git repository:
 
 ```sh
 open-pdd init my-crate --starter
-open-pdd setup
-open-pdd check --all
+open-pdd setup my-crate
+open-pdd check my-crate --all
 ```
 
 The last lines say what you have:
@@ -87,7 +87,7 @@ proof fn example_req02_just_over_the_limit()
 ## 4. Watch the old code fail
 
 ```sh
-open-pdd check --gate verify --gate test
+open-pdd check my-crate --gate verify --gate test
 ```
 
 ```
@@ -139,7 +139,7 @@ And `my-crate/mutants.json` plants bugs by replacing text in the code, which has
 Run everything again:
 
 ```sh
-open-pdd check --all
+open-pdd check my-crate --all
 ```
 
 ```
@@ -155,7 +155,7 @@ Result: WAITING for a person's approval (spec-lock). Nothing else failed, but th
 Only a person can do this step.
 
 ```sh
-open-pdd review
+open-pdd review my-crate
 ```
 
 It shows each requirement beside its formal text and asks whether both are right, then asks about each thing that is trusted without proof. At the end it records your approval and locks the files. If you answer no, it records nothing and prints your reasons, ready to give to an agent.
@@ -163,13 +163,13 @@ It shows each requirement beside its formal text and asks whether both are right
 Then write the receipt, and commit:
 
 ```sh
-open-pdd receipt
+open-pdd receipt my-crate
 git add my-crate && git commit -m "Limit rises only"
 ```
 
 ## 7. What the lock is for
 
-Change a number in `src/spec.rs` and run `open-pdd check`:
+Change a number in `my-crate/src/spec.rs` and run `open-pdd check my-crate`:
 
 ```
   FAIL  spec-lock     8 of 9 locked files match pdd.lock

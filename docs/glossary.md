@@ -26,7 +26,7 @@ The numbers between are not used. People record reviews with `open-pdd review`, 
 | `mutants.json` | The planted bugs (see *mutant*) |
 | `open-pdd.toml` | Which files are which, what each function promises, and how the gates run |
 | `approvals.json` | Who approved what, and when. Written only by the review tools |
-| `pdd.lock` | The fingerprint (SHA-256) of every approved file |
+| `pdd.lock` | The fingerprint (SHA-256) of each file the project locks: the ones listed under `[lock]` in `open-pdd.toml`. Code read in the code review (R7) is not locked; its fingerprints are in that record |
 | `receipt.md` | What each requirement rests on. Generated, never edited |
 
 ## Words

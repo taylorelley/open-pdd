@@ -61,12 +61,12 @@ open-pdd review [<dir>]
 
 For people, in a terminal. It asks about everything that waits for a person, in order:
 
-1. Open change requests, each with its diff: accept, reject or skip.
+1. Open change requests, each with its diff: accept, reject or skip. Accepting one that adds or changes a register entry also asks you to sign that entry off.
 2. The requirements and spec: the text of each requirement beside its formal text, and one yes-or-no question.
 3. The trusted register, entry by entry. Yes also signs the entry off.
 4. Code review R7, file by file, once the others stand.
 
-Nothing is recorded until a last question at the end of each review, and an empty answer is never a yes. A no means that review is not recorded; the reasons are printed for you to give to the agent. If a file changes while you read, it stops and records nothing. It uses the same code as `/pdd-approve`, so the records, signatures, rules on who may approve, and locking are the same ([agents.md](agents.md) section 3).
+Nothing is recorded until a last question at the end of each review, and an empty answer is never a yes. A no means that review is not recorded; the reasons are printed for you to give to the agent. If a file changes while you read, it stops. Reviews and sign-offs already recorded in that session stay; nothing more is recorded. It uses the same code as `/pdd-approve`, so the records, signatures, rules on who may approve, and locking are the same ([agents.md](agents.md) section 3).
 
 You are the approver, from git's `user.name` and `user.email`. It asks who directed the agent (the author), and remembers the answer in this clone's git configuration as `pdd.author`. It refuses to run without a terminal or inside a coding agent's session, and the guard hook refuses it to agents. Like the other checks on agents, that raises the effort but is not proof of who typed.
 

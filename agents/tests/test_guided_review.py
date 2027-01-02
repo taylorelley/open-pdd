@@ -3,6 +3,7 @@
 Run: python3 -m unittest discover -s agents/tests
 """
 
+import hashlib
 import json
 import os
 import pathlib
@@ -19,7 +20,7 @@ import test_agent_tools as T  # noqa: E402
 
 REVIEW = T.AGENTS / "tools" / "pdd_review.py"
 REGISTER = ("# Register\n\nWhat is trusted.\n\n### TCB-01\n\nThe shell reads the input.\n\n- **Sign-off:** _pending_\n")
-PROMPT = re.compile(r"(\]|Name <email>, or `me`:|Enter for [^\n]*:|What is wrong\?|for none\):) $")
+PROMPT = re.compile(r"(\]|as Name <email>:|Name <email>, or `me`:|Enter for [^\n]*:|What is wrong\?|for none\):) $")
 
 
 class GuidedReview(T.Base):
@@ -152,6 +153,106 @@ class GuidedReview(T.Base):
         out = self.tui("R1", "again").stdout
         self.assertIn("Author: Rae Reviewer <rae@example.com>", out)
         self.assertIn("the one you gave last time", out)
+
+    # ---------------------------------------------- change requests
+
+    def propose(self, new, file="trusted.md", was=None):
+        """An open change request whose proposal makes `file` read `new`."""
+        folder = self.crate / "change-requests"
+        folder.mkdir(exist_ok=True)
+        (folder / "CR-001.md").write_text(T.CR_MD)
+        now = (self.crate / file).read_bytes()
+        (folder / "CR-001.proposal.json").write_text(json.dumps({"author": T.AUTHOR, "files": {
+            file: {"base_sha256": hashlib.sha256(now).hexdigest(), "content": new}}}))
+
+    def reviewed(self):
+        code, out = self.session(self.yes)
+        self.assertEqual(code, 0, out)
+
+    @staticmethod
+    def accept(screen):
+        return "a" if "Decide CR-001?" in screen else "" if "for none):" in screen else GuidedReview.yes(screen)
+
+    def test_a_proposal_swapped_while_reading_is_not_accepted(self):
+        for when in ("Decide CR-001?", "A note for the record", "Record: CR-001"):
+            with self.subTest(when):
+                self.tearDown()
+                self.setUp()
+                self.reviewed()
+                intent = (self.crate / "intent.md").read_text()
+                self.propose(intent + "\nwhat was shown\n", "intent.md")
+
+                def answer(screen):
+                    if when in screen:
+                        self.propose(intent + "\nwhat was swapped in\n", "intent.md")
+                    return self.accept(screen)
+                _, out = self.session(answer)
+                self.assertIn("what was shown", out)
+                self.assertIn("changed while you were reading", " ".join(out.split()))
+                self.assertEqual((self.crate / "intent.md").read_text(), intent)
+                self.assertNotIn("decisions", self.records())
+
+    def test_accepting_a_new_register_entry_asks_to_sign_it_off(self):
+        self.reviewed()
+        before = (self.crate / "trusted.md").read_text()
+        self.propose(before + "\n### TCB-02\n\nThe clock is right.\n\n- **Sign-off:** _pending_\n")
+
+        def refuse(screen):
+            return "why" if "What is wrong?" in screen else "n" if "TCB-02   new" in screen else self.accept(screen)
+        _, out = self.session(refuse)
+        self.assertIn("CR-001, TCB-02: why", out)
+        self.assertEqual((self.crate / "trusted.md").read_text(), before)
+        _, out = self.session(self.accept)
+        self.assertEqual([s["entry"] for s in self.records()["signoffs"]], ["TCB-01", "TCB-02"], out)
+        self.assertEqual(self.records()["decisions"][0]["decision"], "accepted")
+
+    # ---------------------------------------------- who and what
+
+    def test_it_asks_who_you_are_when_git_knows_only_half(self):
+        subprocess.run(["git", "config", "--unset", "user.email"], cwd=self.root, check=True)
+        asked = []
+
+        def answer(screen):
+            if "Your name and email" in screen:
+                asked.append(1)
+                return "Rae" if len(asked) == 1 else "Rae Reviewer <rae@example.com>"
+            return self.yes(screen)
+        code, out = self.session(answer)
+        self.assertEqual((code, len(asked)), (0, 2), out)
+        self.assertEqual(len(self.records()["approvals"]), 3)
+
+    def test_a_locked_register_with_an_unsigned_entry_gets_all_three_reviews(self):
+        self.cli.write_text(f"#!{sys.executable}\n" + """import hashlib, pathlib, sys
+c = pathlib.Path(sys.argv[2])
+(c / "pdd.lock").write_text("".join(f"{hashlib.sha256((c / f).read_bytes()).hexdigest()}  {f}\\n"
+                                    for f in ("intent.md", "src/spec.rs", "open-pdd.toml", "trusted.md")))
+""")
+        subprocess.run([self.cli, "--config", self.crate], check=True)
+        code, out = self.session(self.yes)
+        self.assertEqual(code, 0, out)
+        self.assertEqual({r["review"] for r in self.records()["approvals"]}, {"R1", "R2", "R3"}, out)
+        self.assertEqual(self.records()["signoffs"][0]["entry"], "TCB-01")
+        r = T.run([sys.executable, str(T.APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_code_review_covers_only_files_that_were_shown(self):
+        self.reviewed()
+        (self.crate / "src" / "shell.rs").write_text("fn a() {}\n")
+
+        def add(name, when):
+            def answer(screen):
+                if when in screen:
+                    (self.crate / "src" / name).write_text(f"// only in {name}\n")
+                return "y" if "s = skip" in screen else self.accept(screen)
+            return answer
+        _, out = self.session(add("late.rs", "Record code review"))
+        self.assertIn("src/late.rs changed while you were reading", " ".join(out.split()))
+        self.assertNotIn("code_reviews", self.records())
+        # One added before the reading starts is read with the others.
+        _, out = self.session(add("early.rs", "Review them now?"))
+        self.assertIn("// only in early.rs", out)
+        self.assertEqual(sorted(self.records()["code_reviews"][0]["files"]),
+                         ["src/early.rs", "src/late.rs", "src/shell.rs"], out)
 
     def test_an_agent_or_a_script_cannot_start_it(self):
         for env in ({"CLAUDECODE": "1"}, {"OPENCODE": "1"}, {"AI_AGENT": "x"}):
