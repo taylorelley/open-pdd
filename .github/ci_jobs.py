@@ -8,7 +8,8 @@ from GitHub's variables; to try it by hand, give changed paths as arguments:
 
 A file no rule knows runs every job except control-grant, so a forgotten rule
 costs time and not a missed check. control-grant takes half an hour, so only
-its own files start it; a manual run (workflow_dispatch) runs every job.
+its own files and the Quint pin start it; a manual run (workflow_dispatch)
+runs every job.
 """
 import json
 import os
@@ -42,6 +43,8 @@ RULES = [
     *((rf"examples/{re.escape(e)}/", example(e)) for e in GATES),
     (r"toolchain/verus\.env|scripts/setup-verus\.sh", ALL_GATES | VERUS_JOBS | {"agents"}),
     (r"toolchain/kani\.env|scripts/setup-kani\.sh", ALL_GATES | {"kani", "agents"}),
+    # The CLI has these in it. Only control-grant uses them, and it is slow.
+    (r"toolchain/quint(\.env|/)|scripts/setup-quint\.sh", ALL_GATES | {"agents", "control-grant"}),
     (r"toolchain/c-tools\.env|scripts/setup-c-tools\.sh", ALL_GATES | {"c-gates", "agents"}),
     (r"toolchain/test-tools\.env", ALL_GATES | {"kani", "c-gates", "agents"}),
     (r"agents/tests/", {"agents"}),

@@ -231,12 +231,22 @@ def crate_config(crate: pathlib.Path) -> dict:
 
 
 def default_files(crate: pathlib.Path) -> dict[str, list[str]]:
-    """The files each locking review covers. R2 covers every spec file the configuration names."""
+    """The files each locking review covers. R2 covers every spec and design file the configuration names."""
     specs = crate_config(crate).get("sources", {}).get("spec")
     # A spec file outside the crate is locked by pdd.lock alone: reviews record files of this crate.
     specs = [norm(s) for s in specs if isinstance(s, str) and norm(s).split("/")[0] != ".."] \
         if isinstance(specs, list) else []
-    return {**DEFAULT_FILES, "R2": [*(specs or ["src/spec.rs"]), "open-pdd.toml"]}
+    return {**DEFAULT_FILES, "R2": [*(specs or ["src/spec.rs"]), *design_files(crate), "open-pdd.toml"]}
+
+
+def design_files(crate: pathlib.Path) -> list[str]:
+    """The Quint and Lean files of `[design]` that are in the crate. R2 covers them with the spec."""
+    design = crate_config(crate).get("design")
+    design = design if isinstance(design, dict) else {}
+    checks = [c for c in design.get("check", []) if isinstance(c, dict)]
+    named = [c.get(k) for c in checks for k in ("file", "proofs")] + [(design.get("traces") or {}).get("file")]
+    files = [norm(f) for f in named if isinstance(f, str)]
+    return sorted({f for f in files if f.split("/")[0] != ".."})
 
 
 def owner_review(crate: pathlib.Path, f: str) -> str | None:

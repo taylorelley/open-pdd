@@ -68,6 +68,23 @@ class PanelTests(Base):
         self.assertEqual((c["stage"]["id"], c["stage"]["blocked"]), ("blocked", True))
         self.assertTrue(any("changed since its R1 approval" in p for p in c["problems"]))
 
+    def test_a_protocol_design_is_a_stage_only_when_the_intent_needs_one(self):
+        for says, stage in (("not needed, because one part", "2a"), ("needed, because two parts act together", "1d")):
+            (self.crate / "intent.md").write_text(INTENT + f"\nProtocol design: {says}.\n")
+            self.assertEqual(self.approve("R1").returncode, 0)
+            self.assertEqual(self.status()["stage"]["id"], stage)
+            (self.crate / "approvals.json").unlink()
+        self.assertEqual(self.approve("R1").returncode, 0)
+        (self.crate / "design.qnt").write_text("module m {}\n")
+        with (self.crate / "open-pdd.toml").open("a") as f:
+            f.write('\n[[design.check]]\nfile = "design.qnt"\nmain = "m"\nmethod = "tlc"\ninvariants = ["safe"]\n')
+        c = self.status()
+        self.assertEqual(c["stage"]["id"], "2a")
+        # R2 covers the design with the spec.
+        self.assertEqual(self.approve("R2").returncode, 0)
+        r2 = next(r for r in self.status()["reviews"] if r["review"] == "R2")
+        self.assertIn("design.qnt", str(r2["files"]))
+
     def test_every_stage_says_what_to_type(self):
         r = run([sys.executable, str(PANEL), "status", "examples/demo"], self.root)
         self.assertEqual(r.returncode, 0, r.stderr)

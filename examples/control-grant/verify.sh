@@ -5,7 +5,8 @@
 #
 #   setup    install the pinned Quint, Veil, Lean and Aeneas (about 12 GB).
 #            For Verus and Kani: scripts/setup-verus.sh, scripts/setup-kani.sh.
-#   design   the design: simulate, model check, and prove (Quint, TLC, Veil)
+#   design   the `design` gate: prove, model check and simulate the design
+#            (Veil, TLC, Quint), and compare the kept traces
 #   traces   write the traces that core/tests/replay.rs replays
 #   link     translate the Rust to Lean and prove it follows the design
 #   core     Verus gates, tests and mutants of the sector logic
@@ -19,24 +20,15 @@ root="$(cd "$here/../.." && pwd)"
 # shellcheck source=pins.env
 source "$here/pins.env"
 tools="$here/.tools"
-export QUINT_BIN="$here/tools/node_modules/.bin/quint"
-export PATH="$here/tools/node_modules/.bin:$HOME/.elan/bin:$HOME/.cargo/bin:$PATH"
+export QUINT_BIN="$root/.quint/node_modules/.bin/quint"
+export PATH="$root/.quint/node_modules/.bin:$HOME/.elan/bin:$HOME/.cargo/bin:$PATH"
 
 say() { printf '\n== %s\n' "$*"; }
 die() { echo "verify.sh: $*" >&2; exit 1; }
 
-# Runs a check that must fail, and fails if it passes or breaks some other way.
-must_find() {
-  local want="$1" out; shift
-  if out="$("$@" 2>&1)"; then die "expected a violation from: $*"; fi
-  grep -qF -- "$want" <<<"$out" || { echo "$out" >&2; die "failed, but not with '$want': $*"; }
-  echo "found, as expected: $want"
-}
-
 setup() {
-  say "Quint $QUINT_VERSION"
-  npm ci --prefix "$here/tools" --no-audit --no-fund
-  quint veil status || quint veil install
+  say "Quint and Veil"
+  bash "$root/scripts/setup-quint.sh"
   say "Aeneas $AENEAS_RELEASE"
   if [[ "$(cat "$tools/.aeneas" 2>/dev/null)" != "$AENEAS_SHA256" ]]; then
     rm -rf "$tools"; mkdir -p "$tools/aeneas"
@@ -54,31 +46,13 @@ setup() {
 }
 
 design() {
-  cd "$here/design"
-  say "The naive design: the simulator must find two controllers"
-  must_find "neverTwo" quint run naive.qnt --invariant=neverTwo --seed=1
-  say "The numbered design: model checked in full for 3 sectors"
-  quint verify grant.qnt --main=grant_3 --backend=tlc --invariants neverTwo neverLost
-  say "It can do something: control comes back to the first sector, and nobody can have it"
-  quint run grant.qnt --main=grant_3 --no-invariant --observation=sawReturn --seed=1
-  quint run grant.qnt --main=grant_3 --no-invariant --observation=sawNobody --seed=1
-  say "Control comes back if grants are delivered, and only then"
-  quint verify grant.qnt --main=grant_3 --backend=tlc --no-invariant --temporal=controlReturns
-  must_find "Stuttering" quint verify grant.qnt --main=grant_3 --backend=tlc --no-invariant \
-    --temporal=controlReturnsUnfair
-  python3 "$here/tools/record.py" RUN-0001
-  say "Proved for any number of sectors"
-  quint verify grant.qnt --main=grant --backend=veil --proofs grant_proofs.lean \
-    --invariants neverTwo neverLost
+  say "The design: proved, model checked, simulated, and its traces"
+  pdd core --gate design
 }
 
 traces() {
-  local out="$here/core/tests/traces"
   say "Traces of the design"
-  rm -f "$out"/*.itf.json; mkdir -p "$out"
-  (cd "$here/design" && quint run grant.qnt --main=grant_8 --mbt --no-invariant --seed=7 \
-    --max-samples=10 --n-traces=10 --max-steps=30 --verbosity=1 --out-itf="$out/t{seq}.itf.json")
-  python3 "$here/tools/traces.py" "$out"
+  open_pdd traces "$here/core"
 }
 
 link() {
@@ -94,27 +68,30 @@ link() {
   python3 "$here/tools/record.py" PROOF-0001
 }
 
-pdd() {
+open_pdd() {
   local bin="$root/target/release/open-pdd"
   [[ -x "$bin" ]] || (cd "$root" && cargo build --release --locked -p open-pdd)
-  "$bin" --config "$here/$1" check --gate trace --gate escape-hatch --gate contract \
-    --gate evidence --gate verify --gate test --gate mutate
+  "$bin" "$@"
 }
+
+pdd() { open_pdd check "$here/$1" "${@:2}"; }
+
+gates=(--gate trace --gate escape-hatch --gate contract --gate evidence --gate verify --gate test --gate mutate)
 
 core() {
   say "Sector logic (Verus)"
-  PATH="$root/.verus/verus-x86-linux:$PATH" pdd core
+  pdd core "${gates[@]}"
 }
 
 codec() {
   say "Message bytes (Kani)"
   # shellcheck source=../../toolchain/kani.env
   source "$root/toolchain/kani.env"
-  RUSTUP_TOOLCHAIN="$KANI_NIGHTLY" pdd codec
+  RUSTUP_TOOLCHAIN="$KANI_NIGHTLY" pdd codec "${gates[@]}"
 }
 
 case "${1:-all}" in
   setup|design|traces|link|core|codec) "$1" ;;
-  all) design; traces; link; core; codec; say "All parts passed" ;;
-  *) sed -n '2,15p' "${BASH_SOURCE[0]}"; exit 2 ;;
+  all) design; link; core; codec; say "All parts passed" ;;
+  *) sed -n '2,16p' "${BASH_SOURCE[0]}"; exit 2 ;;
 esac

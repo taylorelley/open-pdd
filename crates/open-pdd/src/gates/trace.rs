@@ -1,6 +1,7 @@
 //! `trace` gate: every requirement has an evidence label and that evidence
 //! exists; nothing cites an unknown requirement.
 
+use crate::gates::design;
 use crate::links::{self, LinkKind};
 use crate::project::Project;
 use crate::report::{Findings, GateResult};
@@ -80,6 +81,8 @@ pub fn run(p: &Project) -> GateResult {
         .flat_map(|e| e.covers.iter().map(String::as_str))
         .collect();
 
+    let designed = design::trace(p, &mut f);
+
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for r in &p.requirements {
         let loc = format!("{intent}:{}", r.line);
@@ -121,7 +124,7 @@ pub fn run(p: &Project) -> GateResult {
             "proved" => {
                 let ls = links.get(&r.id).map(Vec::as_slice).unwrap_or_default();
                 if ls.is_empty() {
-                    f.error(loc, format!("{} is labelled proved but nothing the prover checks is linked to it: bind a [[contract]], or cite [{}] on a lemma with an ensures or on a spec function a bound contract calls (a comment elsewhere proves nothing)", r.id, r.id));
+                    f.error(loc, format!("{} is labelled proved but nothing the prover checks is linked to it: bind a [[contract]], or cite [{}] on a lemma with an ensures or on a spec function a bound contract calls (a comment elsewhere proves nothing){}", r.id, r.id, if designed.contains(&r.id) { ". A [[design.check]] cites it, but that is about the design, not this code: label it assumed, with a register entry for the step from design to code, or prove the code's part" } else { "" }));
                 } else if ls.iter().all(|l| l.kind == LinkKind::Example) {
                     f.error(loc, format!("{} is labelled proved but only worked examples cite it ({}): each shows one case, not the requirement", r.id, ls.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(", ")));
                 } else if ls

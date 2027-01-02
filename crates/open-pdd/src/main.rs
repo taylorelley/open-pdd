@@ -33,6 +33,7 @@ struct Args {
     assurance_level: Option<String>,
     prover: Option<String>,
     starter: bool,
+    design: bool,
     ci: bool,
     workspace: bool,
     req: Option<String>,
@@ -78,6 +79,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         assurance_level: None,
         prover: None,
         starter: false,
+        design: false,
         ci: false,
         workspace: false,
         req: None,
@@ -112,6 +114,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--assurance-level" => a.assurance_level = Some(value(&mut it, &arg)?),
             "--prover" => a.prover = Some(value(&mut it, &arg)?),
             "--starter" => a.starter = true,
+            "--design" => a.design = true,
             "--ci" => a.ci = true,
             "--workspace" => a.workspace = true,
             "--req" => a.req = Some(value(&mut it, &arg)?),
@@ -174,6 +177,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         ("assurance_level", a.assurance_level.is_some()),
         ("prover", a.prover.is_some()),
         ("starter", a.starter),
+        ("design", a.design),
         ("ci", a.ci),
         ("workspace", a.workspace),
         ("req", a.req.is_some()),
@@ -345,7 +349,7 @@ fn run(a: Args) -> Result<bool, String> {
                 (None, Err(_)) => None,
             };
             find::use_installed_tools(Path::new(config.as_deref().unwrap_or(".")));
-            let r = open_pdd::doctor::check(config.as_deref(), a.prover.as_deref());
+            let r = open_pdd::doctor::check(config.as_deref(), a.prover.as_deref(), a.design);
             print!("open-pdd doctor:\n{}", r.text());
             return Ok(r.healthy());
         }
@@ -375,6 +379,7 @@ fn run(a: Args) -> Result<bool, String> {
         }
         "check" => check(loaded, &a),
         "setup" => setup_cmd(&loaded, &a),
+        "traces" => traces_cmd(&loaded),
         "cite" => cite_cmd(&loaded, &a),
         "receipt" => receipt_cmd(loaded, &a),
         _ => unreachable!(),
@@ -400,7 +405,13 @@ fn run_gates(loaded: Loaded, a: &Args) -> Result<Option<(String, Vec<GateResult>
         return Err("--baseline applies only to the spec-lock gate, which is not selected".into());
     }
     let src = &loaded.cfg.sources;
-    if src.spec.is_empty() && src.core.is_empty() && !loaded.resolve(&src.src).exists() {
+    // A design comes before the spec and the code, so it is checked without them.
+    let only_design = loaded.cfg.design.is_some() && selected == ["design"];
+    if src.spec.is_empty()
+        && src.core.is_empty()
+        && !loaded.resolve(&src.src).exists()
+        && !only_design
+    {
         eprintln!(
             "open-pdd check: nothing to check yet. {} has no spec and no code.",
             loaded.cfg.project.name
@@ -559,26 +570,44 @@ fn config_dir(config: &str) -> Result<String, String> {
     Ok(dir.to_string_lossy().into_owned())
 }
 
-/// `setup`: run the setup script of the project's prover.
+/// `traces`: write the executions of the design that the tests replay.
+fn traces_cmd(loaded: &Loaded) -> Result<bool, String> {
+    find::use_installed_tools(&loaded.dir);
+    let n = gates::design::write_traces(loaded)?;
+    println!("open-pdd traces: wrote {n} traces. Run the tests, and commit both together.");
+    Ok(true)
+}
+
+/// `setup`: run the setup scripts of the project's prover and, if it has a
+/// protocol design, of Quint. `--design` runs only the second.
 fn setup_cmd(loaded: &Loaded, a: &Args) -> Result<bool, String> {
     let prover = a.prover.as_deref().unwrap_or(&loaded.cfg.backend.prover);
     open_pdd::init::language_of(prover)?;
-    let (script, wrote) = open_pdd::starter::setup_script(&loaded.dir, prover)?;
-    for w in wrote {
-        println!("open-pdd setup: wrote {w}");
+    let mut tools = Vec::new();
+    if !a.design {
+        tools.push(open_pdd::starter::toolchain(prover));
     }
-    println!("open-pdd setup: running {}", script.display());
-    let ok = std::process::Command::new("bash")
-        .arg(&script)
-        .status()
-        .map_err(|e| format!("could not run bash: {e}"))?
-        .success();
-    if !ok {
-        return Err("setup did not finish; see the messages above".into());
+    if a.design || (a.prover.is_none() && loaded.cfg.design.is_some()) {
+        tools.push(&open_pdd::starter::QUINT);
+    }
+    for t in tools {
+        let (script, wrote) = open_pdd::starter::setup_script(&loaded.dir, t)?;
+        for w in wrote {
+            println!("open-pdd setup: wrote {w}");
+        }
+        println!("open-pdd setup: running {}", script.display());
+        let ok = std::process::Command::new("bash")
+            .arg(&script)
+            .status()
+            .map_err(|e| format!("could not run bash: {e}"))?
+            .success();
+        if !ok {
+            return Err("setup did not finish; see the messages above".into());
+        }
     }
     find::use_installed_tools(&loaded.dir);
     let dir = loaded.dir.to_string_lossy();
-    let r = open_pdd::doctor::check(Some(&dir), Some(prover));
+    let r = open_pdd::doctor::check(Some(&dir), Some(prover), a.design);
     print!("\nopen-pdd doctor:\n{}", r.text());
     Ok(r.healthy())
 }

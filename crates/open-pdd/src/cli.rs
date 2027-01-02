@@ -81,18 +81,33 @@ pub const COMMANDS: &[Command] = &[
         group: "Start",
         summary: "say what is missing here, and how to get it",
         details: "Changes nothing. Exit code 1 means there is something to fix.",
-        flags: &[PROVER],
+        flags: &[
+            PROVER,
+            flag(
+                "--design",
+                "",
+                "also look for the design tools, Quint and Veil",
+            ),
+        ],
     },
     Command {
         name: "setup",
         args: DIR,
         max_args: 1,
         group: "Start",
-        summary: "install the project's pinned prover",
+        summary: "install the project's pinned prover and design tools",
         details: "Runs the setup script for the prover that open-pdd.toml names, at the version the\n\
-                  project pins. It downloads files, and for C it may ask for your password. open-pdd\n\
-                  then finds the prover by itself: PATH needs no change.",
-        flags: &[PROVER],
+                  project pins, and for Quint and Veil if it has a [design]. It downloads files, and\n\
+                  for C it may ask for your password. open-pdd then finds the tools by itself: PATH\n\
+                  needs no change.",
+        flags: &[
+            PROVER,
+            flag(
+                "--design",
+                "",
+                "install only the design tools, Quint and Veil (about 5 GB)",
+            ),
+        ],
     },
     Command {
         name: "status",
@@ -120,7 +135,7 @@ pub const COMMANDS: &[Command] = &[
             flag(
                 "--all",
                 "",
-                "also run the prover, tests, coverage and mutants",
+                "also run the design, prover, tests, coverage and mutants",
             ),
             flag(
                 "--gate",
@@ -134,6 +149,16 @@ pub const COMMANDS: &[Command] = &[
             ),
             flag("--json", "", "print one JSON report"),
         ],
+    },
+    Command {
+        name: "traces",
+        args: DIR,
+        max_args: 1,
+        group: "Every day",
+        summary: "write runs of the protocol design for the tests to replay",
+        details: "Needs [design.traces] in open-pdd.toml. The design gate fails when the traces kept\n\
+                  in the repository are not the ones the design gives.",
+        flags: &[],
     },
     Command {
         name: "explain",
@@ -452,6 +477,18 @@ Each external record cited in [[evidence]] is there and has the hash that was ci
 
 Fails:  a record moved or changed, or cites a requirement that does not exist.
 Do:     restore the record, or print a new entry with `open-pdd cite` for a person to review."
+        }
+        "design" => {
+            "\
+The protocol between components does what its requirements say: Quint proves, searches or
+simulates the design. This says nothing about the code, which the other gates check.
+
+Skips:  there is no [design] section. Most projects need none: it is for a requirement about
+        several components together, such as `never two controllers`.
+Fails:  a property does not hold, a situation cannot be reached, a wrong design passes, the
+        kept traces are old, or Quint is not installed (`open-pdd setup --design`).
+Do:     read pdd/results/design-output.txt. Change the design, not the property: a property
+        states a requirement, so changing it needs a person to decide."
         }
         "verify" => {
             "\

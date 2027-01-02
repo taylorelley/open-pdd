@@ -51,6 +51,9 @@ jobs:
           path: |
             .verus
             ~/.opam
+            .quint
+            ~/.quint
+            ~/.elan
           key: prover-${{ runner.os }}-${{ hashFiles('**/toolchain/*.env') }}
 
       - name: Install open-pdd (stable Rust)
@@ -79,6 +82,18 @@ jobs:
           sed -nE 's/^(VERUS_HOME|C_TOOLS_BIN)=//p' setup.log >> "$GITHUB_PATH"
           if [ "$prover" = kani ]; then
             sed -nE 's/^KANI_NIGHTLY=/RUSTUP_TOOLCHAIN=/p' "$dir/toolchain/kani.env" >> "$GITHUB_ENV"
+          fi
+
+      # Only for a crate with a protocol design ([design] in open-pdd.toml).
+      # Needs node and java, which this runner has.
+      - name: Install the pinned design tools
+        run: |
+          if python3 -c 'import sys, tomllib; sys.exit("design" not in tomllib.load(open(sys.argv[1], "rb")))' "$CRATE/open-pdd.toml"; then
+            for dir in "$CRATE" .; do
+              [ -f "$dir/scripts/setup-quint.sh" ] && break
+            done
+            [ -f "$dir/scripts/setup-quint.sh" ] || { echo "::error::run 'open-pdd setup --design $CRATE' and commit toolchain/ and scripts/"; exit 1; }
+            bash "$dir/scripts/setup-quint.sh"
           fi
 
       - name: Is everything installed?

@@ -22,7 +22,8 @@ Name every test after the requirement it covers (`tlc03_rejects_qnh_below_range`
 1. **Tested requirements** (evidence label *tested*): normal-range and robustness tests for every requirement served by the trusted shell, in `tests/shell.rs`. Include the abnormal cases the requirement lists, boundaries, empty input and look-alike characters where text is involved.
 2. **Boundary tests** for each TCB entry: exercise the assumed contract against the real component, including any precondition the core relies on.
 3. **Compiled-code tests of proved requirements** in `tests/compiled.rs`: a small set of requirement-based cases on the erased code built with standard rustc. Proofs are about source; these give evidence the property survives erasure and compilation (DO-333 property preservation **[verify]**). Where the input space is small, test all of it.
-4. Run `cargo test -p <package>` and report the result as printed.
+4. **Replay of the design**, if `open-pdd.toml` has `[design.traces]`: `tests/replay.rs` reads each trace in that directory and takes the same steps on the real code, the shell and message bytes included, one instance per component. After each step compare every component's state with the trace's. Also check that what the design would refuse at that point, the code refuses. This narrows the step from design to code; it does not prove it.
+5. Run `cargo test -p <package>` and report the result as printed.
 
 ## Mutants
 

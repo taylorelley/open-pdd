@@ -262,12 +262,25 @@ def gate_cache(crate: pathlib.Path, cfg: dict) -> dict | None:
         return None
 
 
+def design_inputs(cfg: dict) -> list[str]:
+    """The files that `[design]` names, and where it keeps traces."""
+    design = cfg.get("design", {})
+    traces = design.get("traces", {})
+    return [f for c in [*design.get("check", []), traces] for f in (c.get("file"), c.get("proofs"), c.get("dir")) if f]
+
+
+def design_needed(crate: pathlib.Path, cfg: dict) -> bool:
+    """Whether the intent says so (`Protocol design: needed, because ...`), as the trace gate reads it."""
+    text = read(crate / cfg.get("requirements", {}).get("file", "intent.md"))
+    return bool(re.search(r"(?mi)^\**Protocol design:?\**:?\s*\**needed\b", text))
+
+
 def last_changed(crate: pathlib.Path, cfg: dict) -> float:
     """When anything a gate reads last changed."""
     src = cfg.get("sources", {})
     names = ["open-pdd.toml", "Cargo.toml", cfg.get("requirements", {}).get("file", "intent.md"),
              cfg.get("register", {}).get("file", "trusted.md"), cfg.get("lock", {}).get("file", "pdd.lock"),
-             cfg.get("mutate", {}).get("file", "mutants.json"), src.get("src", "src"),
+             cfg.get("mutate", {}).get("file", "mutants.json"), src.get("src", "src"), *design_inputs(cfg),
              *src.get("spec", []), *src.get("core", []), *src.get("tests", ["tests"])]
     newest = 0.0
     for n in names:
@@ -394,6 +407,10 @@ def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], loc
     if rv["R1"]["state"] not in settled:
         return st("R1", "Waiting on review R1 (requirements)", f"a person reviews and approves R1 for {name}",
                   who="person")
+    if design_needed(crate, cfg) and "design" not in cfg:
+        return st("1d", "Stage 1d: no protocol design yet", "/pdd-design")
+    if "design" in cfg and gate_status(cache, "design") == "FAILED" and rv["R2"]["state"] not in settled:
+        return st("1d", "Stage 1d: the protocol design fails its checks", "/pdd-design")
     if not have["src/spec.rs"]:
         return st("2", "Stage 2: no spec yet", "/pdd-spec")
     if not (crate / "spec-review.md").exists() and rv["R2"]["state"] not in settled:

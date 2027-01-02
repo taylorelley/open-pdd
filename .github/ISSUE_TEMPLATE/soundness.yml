@@ -18,6 +18,7 @@ body:
         - escape-hatch
         - contract
         - evidence
+        - design (Quint, TLC, Veil)
         - verify (prover)
         - test / mutate / mutate-tested / coverage
         - receipt

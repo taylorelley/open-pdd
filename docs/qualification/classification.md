@@ -56,6 +56,7 @@ mutation tools (cargo-mutants) are likewise inputs.
 | `escape-hatch` | No | An unchecked assumption hides inside verified code | Completeness of the proof |
 | `contract` | No | Code proved against a different or weaker contract than approved | Code complies with low-level requirements |
 | `evidence` | No | A changed or missing external record goes unnoticed | Integrity of cited evidence |
+| `design` | No | A wrong protocol reads as checked (depends also on Quint, TLC and Veil) | Analysis of the design, not of the code |
 | `verify` | No | A failed or partial proof reads as passed (depends also on the prover) | Formal verification (with DO-333 or equivalent) |
 | `test` | No | Failing tests read as passed | Requirements-based testing |
 | `coverage` | No | Coverage below the floor reads as met (depends also on the coverage tool) | Structural coverage analysis |

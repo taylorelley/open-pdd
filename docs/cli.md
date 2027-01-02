@@ -56,10 +56,12 @@ Without `<dir>` it shows the project you are in, or every project in the reposit
 ### `open-pdd setup`
 
 ```
-open-pdd setup [<dir>] [--prover <prover>]
+open-pdd setup [<dir>] [--prover <prover>] [--design]
 ```
 
 Runs the project's own setup script for its prover (`scripts/setup-verus.sh`, `setup-kani.sh` or `setup-c-tools.sh`), or writes that script first if the project has none, then runs `doctor`. Downloads are checked against pinned checksums. It is the one command that uses the network. Verus goes into `.verus/` beside the script; every command finds it there, after anything already on `PATH`.
+
+With `[design]` in the configuration, or with `--design` (which installs only this), it also installs Quint, TLC and Veil with `scripts/setup-quint.sh`. That needs node 18 and java 17, and about 5 GB. Quint goes into `.quint/`. npm checks the package checksums, but Quint downloads its simulator, TLC and Veil itself, into `~/.quint`, and open-pdd does not check those.
 
 ### `open-pdd check`
 
@@ -74,7 +76,7 @@ open-pdd check [<dir> | --workspace] [--gate <name>]... [--all] [--baseline <git
 | (none) | Run the static gates: `spec-lock`, `trace`, `escape-hatch`, `contract`, `evidence`. These need no Verus and take well under a second. |
 | `--workspace` | Check every project in the git repository, then list them with their results. Fails if any project fails or cannot be read, or if a directory cannot be searched for projects. With `--json`, each report is an entry of `projects`. |
 | `--gate <name>` | Run only the named gate. Repeat to run several. |
-| `--all` | Run every gate: the static gates, then `verify`, `test`, `coverage`, `mutate` and `mutate-tested`. |
+| `--all` | Run every gate: the static gates, then `design`, `verify`, `test`, `coverage`, `mutate` and `mutate-tested`. |
 | `--baseline <git-ref>` | Also fail `spec-lock` if the lock file differs from the one at `<git-ref>` (for example the pull request's base branch), or was moved from the path the baseline's own configuration names. Use in CI to flag any change to approved files. |
 | `--json` | Print one JSON report on stdout instead of text (format in section 5). |
 
@@ -87,6 +89,7 @@ Gates:
 | `escape-hatch` | The files named in the configuration are the ones that are compiled: module declarations, `Cargo.toml` targets, macros and conditional compilation are checked, because code the gates never read could replace code they did. Only attributes and macros known to be safe are allowed in verified code. Every Verus escape hatch (`assume`, `admit`, `external_body`, `external_fn_specification`, `assume_specification`, `#[verifier::external]`, `#[verifier::truncate]`, `unsafe`, and others) in a file containing `verus!` carries a `TRUSTED: <ID>` tag naming a register entry. Every source file outside `verus!` is named in the register. Optionally, every register entry is signed off. | No |
 | `contract` | Every `pub fn` (exec) in the core files has a contract binding in the config, and its `requires` and `ensures` clauses are exactly the bound clauses, no more and no fewer. Each bound clause must call a `spec fn` defined in a locked spec file. | No |
 | `evidence` | Every external evidence record cited in `[[evidence]]` exists inside the workspace, still has the cited SHA-256, and is cited for a requirement the intent defines. open-pdd does not read the record. See [evidence.md](evidence.md). | No |
+| `design` | Only with `[design]`. Runs each check of the protocol design with Quint and passes only if Quint says what the check expects: proved for every size (Veil), no violation in a finite instance (TLC), or a situation reached by random runs. With `[design.traces]`, also makes the traces again and compares them with the kept ones. It works before any code exists. It is about the design, not the code. | No (Quint) |
 | `verify` | Runs the configured Verus command. Passes if it exits 0 and reports `0 errors`. Keeps Verus's output in the results directory. | Yes |
 | `test` | Runs the configured test command (default `cargo test -p <package>`). Passes if it exits 0. Records the pass count. | No (stable Rust) |
 | `coverage` | Runs the coverage command, reads its LLVM coverage JSON export, and checks line, region, branch and MC/DC figures for the files in scope against the thresholds: `[coverage]` values, raised to the profile level's floor. Every exclusion must name a register entry. A source file in scope that the report never mentions (the measured runs never built it) fails unless excluded. Not configured: passes with a warning, unless the profile level sets a coverage criterion. | No (cargo-llvm-cov or clang) |
@@ -119,7 +122,7 @@ open-pdd profiles
 ### `open-pdd doctor`
 
 ```
-open-pdd doctor [<dir>] [--prover <prover>]
+open-pdd doctor [<dir>] [--prover <prover>] [--design]
 ```
 
 Lists what the project needs and whether it is there: the prover at its pinned version, the other tools its gates use, the files its configuration names, and the `vstd` version that goes with the pinned Verus. Each problem comes with what to do. It changes nothing. Exit 1 if there is a problem.
@@ -164,6 +167,14 @@ open-pdd lock [<dir>]
 ```
 
 Writes the lock file: the SHA-256 of every file listed under `[lock] files`. This is the approver's action after R2 spec review and R3 register sign-off, not the coding agent's. Protect the lock file and the locked files with branch protection and code owners; the `spec-lock` gate with `--baseline` makes any change to them visible in CI.
+
+### `open-pdd traces`
+
+```
+open-pdd traces [<dir>]
+```
+
+Runs the design at random and writes the runs to the directory in `[design.traces]`, for the tests to replay on the code. The same design, seed and Quint version give the same traces. Commit them: the `design` gate fails when they are out of date. Needs Quint.
 
 ### `open-pdd receipt`
 
@@ -302,6 +313,47 @@ previously coded profile had no coverage gate. See the migration note in
 If `profile` is not set, the generic profile applies, the `trace` gate
 warns that no profile was chosen, and the receipt says the default was
 used.
+
+### Protocol design
+
+Only for a project with requirements about several components together (`/pdd-design`). `intent.md` says whether one is needed, in a line starting `Protocol design: needed` or `Protocol design: not needed`. With `needed`, `trace` fails until `[design]` exists.
+
+```toml
+[[design.check]]
+file = "design/grant.qnt"          # may be outside the crate, to share it
+main = "grant"                     # the Quint module to check
+method = "veil"                    # a proof for every size, checked by Lean
+invariants = ["neverTwo"]
+proofs = "design/grant_proofs.lean"
+
+[[design.check]]
+file = "design/grant.qnt"
+main = "grant_3"
+method = "tlc"                     # every state of this finite instance
+temporal = ["controlReturns"]      # "eventually"; or invariants = [...]
+
+[[design.check]]
+file = "design/grant.qnt"
+main = "grant_3"
+method = "simulate"                # random runs
+observations = ["sawReturn"]       # must be reached at least once
+# expect = "violated"              # instead: one named property must fail
+# seed = 1
+
+[design.traces]
+file = "design/grant.qnt"
+main = "grant_8"
+dir = "tests/traces"               # holds only traces
+seed = 1
+count = 10
+max_steps = 20
+```
+
+- Each property needs a `///` comment that cites its requirement (`[ID]`). `trace` checks that, and the receipt lists it.
+- A design never makes a requirement *proved*: that label is about the code. Label it *assumed*, with a register entry for the step from design to code.
+- Simulation is not accepted as evidence that a property holds. A check with `expect = "violated"` supports no requirement: it shows that the check can fail.
+- Veil proofs must rest on Lean's standard axioms. One that contains `sorry` or trusts an SMT solver fails.
+- Lock the design files and `toolchain/quint.env`; `trace` warns about a design file that is not locked.
 
 ### Coverage, tested-code mutation and external evidence
 
@@ -516,4 +568,5 @@ Agent adapters should run `open-pdd check --json`, show failing findings to the 
 - The lock protects files only if the lock file is itself protected (code owners, branch protection) and `--baseline` runs on pull requests.
 - No gate runs proofs with several solver seeds yet, and there is no `dataflow` or `lint` gate.
 - The `coverage` gate trusts the coverage tool's counts, and `evidence` checks only that a cited record exists and is unchanged, not what it says. Both are inputs to a person's review, not verdicts.
+- The `design` gate trusts Quint, TLC, and Veil with Lean. It says nothing about the code, and a person must judge whether the design describes the real components and network.
 - The Kani and C checks read source text. They close the bypasses found so far (each has a test in `crates/open-pdd/tests/kani.rs` or `tests/c.rs`), but they do not prove that a harness explores every state a requirement covers. A harness that starts from one fixed state proves the requirement only for that state: label such requirements `tested` unless the harness is symbolic over the whole state.

@@ -67,6 +67,34 @@ command = ["cargo", "test", "-p", "<cargo package name>"]
 [mutate]
 file = "mutants.json"
 
+# Only if intent.md says `Protocol design: needed` (/pdd-design). Quint checks
+# it. Add the design files and "<path to the workspace root>/toolchain/quint.env"
+# to [lock] files. Otherwise delete this part.
+#
+# [[design.check]]
+# file = "design/<name>.qnt"
+# main = "<module, for every size>"
+# method = "veil"                       # a proof for every size
+# invariants = ["<property>"]
+# proofs = "design/<name>_proofs.lean"
+#
+# [[design.check]]
+# file = "design/<name>.qnt"
+# main = "<small instance>"
+# method = "tlc"                        # every state of this instance
+# invariants = ["<property>"]           # or temporal = ["<property>"]
+#
+# [[design.check]]
+# file = "design/<name>.qnt"
+# main = "<small instance>"
+# method = "simulate"                   # random runs must reach these
+# observations = ["<situation>"]
+#
+# [design.traces]                       # `open-pdd traces` writes them
+# file = "design/<name>.qnt"
+# main = "<instance the size of the real system>"
+# dir = "tests/traces"
+
 # One entry per public function in the verified core. Each clause is a call
 # to a spec fn in src/spec.rs, written with the argument names the
 # implementation uses.

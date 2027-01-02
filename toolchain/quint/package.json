@@ -1,7 +1,7 @@
 {
-  "name": "control-grant-tools",
+  "name": "open-pdd-quint",
   "private": true,
-  "description": "Pins Quint for ../verify.sh",
+  "description": "Pins Quint for scripts/setup-quint.sh",
   "dependencies": {
     "@informalsystems/quint": "0.35.1"
   }

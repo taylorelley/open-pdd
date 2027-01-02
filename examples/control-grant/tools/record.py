@@ -33,17 +33,8 @@ RECORDS = {
             "core/src/spec.rs",
             "core/src/verified.rs",
             "pins.env",
+            "../../toolchain/quint.env",
         ],
-    },
-    "RUN-0001": {
-        "tool": "TLC, run by Quint 0.35.1",
-        "checked": [
-            "controlReturns [CG-05]: with the fairness of takeAny, control always comes back",
-            "controlReturnsUnfair: without it, TLC finds a counterexample, as expected",
-        ],
-        "result": "no violation in the complete state space of grant_3",
-        "limits": "3 sectors and at most 4 handovers. Not a proof for larger systems.",
-        "inputs": ["design/grant.qnt", "pins.env"],
     },
 }
 

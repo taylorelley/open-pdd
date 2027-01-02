@@ -6,6 +6,8 @@ Standards profile: not chosen yet (section 4).
 
 Assurance level: not assigned.
 
+Protocol design: not needed, because this crate only writes and reads bytes. The protocol is designed in `../design` and checked by `../core`.
+
 ## 1. Intent items (the person's own words, verbatim)
 
 **INT-01.** The request:

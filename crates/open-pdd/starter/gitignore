@@ -1,4 +1,5 @@
 target/
 .verus/
+.quint/
 pdd/results/
 .frama-c/

@@ -6,6 +6,8 @@ Standards profile: not chosen yet (section 4).
 
 Assurance level: not assigned.
 
+Protocol design: needed, because CG-01, CG-04 and CG-05 are about all sectors and the network together. It is in `../design`.
+
 ## 1. Intent items (the person's own words, verbatim)
 
 **INT-01.** The request:
@@ -78,8 +80,8 @@ Evidence: tested
 | Requirement | Plan | Why |
 |---|---|---|
 | CG-02, CG-03, CG-06, CG-07 | Prove with Verus | Small pure functions over integers |
-| CG-01, CG-04 | Labelled assumed here, with a Lean proof as evidence (`PROOF-0001`, TCB-07) | They are about all sectors and the network. They are proved for the design, and for this code as Aeneas translates it, in `../link`. open-pdd's gates do not run Lean, so they cannot count it as proved |
-| CG-05 | Labelled assumed here, with a model checker run as evidence (`RUN-0001`, TCB-05) | It is about what happens in the end. Checked for 3 sectors and 4 handovers only |
+| CG-01, CG-04 | Labelled assumed here. The `design` gate proves them of the design; `PROOF-0001` carries them to this code (TCB-07) | They are about all sectors and the network. In `../link` they are proved for this code as Aeneas translates it, but open-pdd's gates do not run that proof, so they cannot count it as proved |
+| CG-05 | Labelled assumed here. The `design` gate model checks it (TCB-05) | It is about what happens in the end. Checked for 3 sectors and 4 handovers only |
 | CG-08 | Trusted shell + tests | Slices and byte handling; the 12-byte format itself is proved in `../codec` |
 
 Assumptions the core relies on: TCB-04 (storage, start-up, no forged messages) and TCB-05 (delivery).

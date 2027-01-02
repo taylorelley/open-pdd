@@ -1,7 +1,7 @@
 //! Replays executions of the design through the real code, bytes included.
 //!
 //! `traces/` holds executions of `../../design/grant.qnt` that `quint run`
-//! chose at random (`../../verify.sh traces`). This tests the shell and the
+//! chose at random (`open-pdd traces`). This tests the shell and the
 //! message format against the design. The proof that the core follows the
 //! design is in `../../link`.
 

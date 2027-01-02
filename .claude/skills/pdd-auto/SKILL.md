@@ -17,6 +17,7 @@ Arguments: `$ARGUMENTS`. The first word is the crate directory. The rest is the 
    | Step | Then record |
    |---|---|
    | `01-intent.md` | `R1` |
+   | `01d-design.md`, only if `intent.md` says a protocol design is needed | |
    | `02-spec.md`, `03-spec-check.md` | `R2` |
    | `04-boundary.md` | each `TCB-nn`, then `R3` |
    | `05-prove.md` | |

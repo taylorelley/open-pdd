@@ -83,6 +83,8 @@ PDD Kit is built on Verus: `requires`/`ensures` clauses, `external_body` for the
 - **Corten (Rocq/Iris):** foundational, no SMT in the TCB, but a research prototype verifying a 300-line allocator ([arXiv 2609.04372](https://arxiv.org/pdf/2609.04372)). Not ready.
 - **Qualified-tool route:** no Rust verifier has a DO-330 qualification kit today that we found. If the goal were certification credit soon, SPARK (Ada) with GNATprove is the established route, but that conflicts with the Rust-only decision.
 
+- **Quint with TLC and Veil:** not a code verifier, so not an alternative to the above. It checks the design of a protocol between components, and open-pdd offers it for that as the optional `design` gate ([cli.md](cli.md) section 3).
+
 ## 5. Scorecard
 
 | Criterion | Verus | Aeneas + Lean |

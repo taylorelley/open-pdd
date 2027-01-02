@@ -63,6 +63,7 @@ The same commands in both agents (Claude Code: skills in `.claude/skills/`; Open
 |---|---|---|---|
 | `/pdd-intent <crate> <request>` | 1 | `open-pdd.toml` via `open-pdd init` with the chosen standards profile; `intent.md`: request verbatim, clarifying questions, numbered requirements with evidence labels, derived requirements marked | reviews and approves **R1** (locks `intent.md`) |
 | `/pdd-quick <crate> <request>` | 1 to 8 | `generic` profile only: stages 1 to 3 drafted together, then code, tests and receipt | approves **R1, R2 and R3 in one act** (`ALL`), once |
+| `/pdd-design <crate>` | 1d | only when `intent.md` says a protocol between components needs a design: a Quint model, its proof and checks, `[design]`, and traces for the tests | reviews it at **R2** with the spec |
 | `/pdd-spec <crate>` | 2 | `src/spec.rs` (definitions, with English and IDs), `src/spec_proofs.rs` (examples, satisfiability lemmas, spec lemmas), `open-pdd.toml` with `[[contract]]` bindings | |
 | `/pdd-spec-check <crate>` | 2a | `spec-review.md`: mechanical checks, Verus on the spec alone, one decision per requirement, independent back-translation compared, coverage, flags | reviews and approves **R2** (locks spec and config) |
 | `/pdd-boundary <crate>` | 3 | `trusted.md`: every trusted item with why, covering evidence, risk, pending sign-off | signs off and approves **R3**, runs `open-pdd lock` |

@@ -2,6 +2,7 @@
 
 pub mod contract;
 pub mod coverage;
+pub mod design;
 pub mod escape;
 pub mod evidence;
 pub mod mutate_tested;
@@ -18,6 +19,7 @@ pub const ALL_GATES: &[&str] = &[
     "escape-hatch",
     "contract",
     "evidence",
+    "design",
     "verify",
     "test",
     "coverage",
@@ -41,6 +43,7 @@ pub fn run_one(
         "escape-hatch" => escape::run(project),
         "contract" => contract::run(project),
         "evidence" => evidence::run(project),
+        "design" => design::run(project),
         "verify" => tools::verify(project),
         "test" => tools::test(project),
         "coverage" => coverage::run(project),

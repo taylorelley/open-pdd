@@ -51,8 +51,8 @@ import tomllib
 
 HERE = pathlib.Path(__file__).resolve().parent
 OURS = ["spec", "approvals"]
-CLI = ["spec-lock", "trace", "escape-hatch", "contract", "evidence", "verify", "test", "coverage", "mutate",
-       "mutate-tested"]
+CLI = ["spec-lock", "trace", "escape-hatch", "contract", "evidence", "design", "verify", "test", "coverage",
+       "mutate", "mutate-tested"]
 ORDER = OURS + CLI
 ALLOW_SIMULATED = "--allow-simulated"
 
@@ -111,7 +111,13 @@ def package_name(crate: pathlib.Path) -> str:
 
 
 def use_installed_tools(crate: pathlib.Path) -> None:
-    """Put a Verus that `open-pdd setup` installed at the end of PATH, as the CLI does."""
+    """Put a Verus and a Quint that `open-pdd setup` installed at the end of PATH, as the CLI does."""
+    for d in [crate, *crate.parents]:
+        quint = d / ".quint" / "node_modules" / ".bin"
+        if (quint / "quint").exists():
+            if str(quint) not in os.environ.get("PATH", "").split(os.pathsep):
+                os.environ["PATH"] = os.pathsep.join([os.environ.get("PATH", ""), str(quint)])
+            break
     for d in [crate, *crate.parents]:
         homes = sorted(p.parent for p in d.glob(".verus/*/verus"))
         if homes:
@@ -141,6 +147,14 @@ def verifier_available(crate: pathlib.Path, gate: str = "verify") -> bool:
     if "/" in cmd[0] or os.sep in cmd[0]:
         return (cwd / cmd[0]).exists()  # an absolute path ignores cwd
     return shutil.which(cmd[0]) is not None
+
+
+def has_design(crate: pathlib.Path) -> bool:
+    """Whether open-pdd.toml has a `[design]`: a protocol between components, checked with Quint."""
+    try:
+        return "design" in tomllib.loads((crate / "open-pdd.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
 
 
 def stage_files(crate: pathlib.Path) -> dict[str, bool]:
@@ -316,6 +330,17 @@ def main() -> int:
             if gate in ("trace", "escape-hatch", "evidence") and not (have["trusted.md"] and have["src/verified.rs"]):
                 skip(gate, "needs trusted.md (stage 3) and src/verified.rs (stage 4)")
                 continue
+            if gate == "design":
+                if not has_design(crate):
+                    skip(gate, "not configured: only a protocol between components needs it")
+                    continue
+                if not have["trusted.md"]:
+                    skip(gate, "no trusted.md yet (`open-pdd init` writes a stub)")
+                    continue
+                if shutil.which("quint") is None:
+                    skip(gate, "Quint is not installed here (`open-pdd setup --design`); pending until CI, or a "
+                               "machine that has it, runs this crate and commit")
+                    continue
             if gate in ("contract", "mutate") and not have["src/verified.rs"]:
                 skip(gate, "no src/verified.rs yet (stage 4)")
                 continue

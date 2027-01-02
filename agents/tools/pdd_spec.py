@@ -132,6 +132,33 @@ def strip_comments(text: str, drop_blank: bool = False) -> str:
     return "\n".join(out)
 
 
+def design_properties(crate: pathlib.Path, cfg: dict) -> list[dict]:
+    """The properties of the protocol design that `[design]` claims, with their comment and Quint text."""
+    how = {"veil": "proved for every size, by Veil", "tlc": "every state of a small instance searched, by TLC"}
+    out: dict[tuple[str, str], dict] = {}
+    for c in cfg.get("design", {}).get("check", []):
+        f = crate / c["file"]
+        if c.get("expect", "holds") != "holds" or c.get("method") not in how or not f.exists():
+            continue
+        lines = f.read_text().splitlines()
+        for name in [*c.get("invariants", []), *c.get("temporal", [])]:
+            at = next((i for i, l in enumerate(lines) if re.match(rf"\s*(pure\s+)?(val|def|temporal)\s+{name}\b", l)), None)
+            if at is None:
+                continue
+            start = at
+            while start and lines[start - 1].strip().startswith("///"):
+                start -= 1
+            end = at + 1
+            while end < len(lines) and lines[end].strip() and not lines[end].strip().startswith("///") \
+                    and lines[end].rstrip() != "}":
+                end += 1
+            p = out.setdefault((c["file"], name), {
+                "name": name, "where": f"{c['file']}:{at + 1}", "how": [],
+                "doc": " ".join(l.strip()[3:].strip() for l in lines[start:at]), "text": "\n".join(lines[at:end])})
+            p["how"].append(f"{how[c['method']]} (`{c['main']}`)")
+    return list(out.values())
+
+
 def squash(s: str) -> str:
     return re.sub(r"\s+", "", s).replace("spec::", "").replace("crate::", "").rstrip(",")
 
@@ -454,6 +481,7 @@ def cmd_decisions(crate: pathlib.Path) -> int:
         print("### Shared vocabulary\n\nUsed below and tied to no single requirement.\n")
         for i in shared:
             print(f"- {english(i) or '**no English**'} ({spec.at(i['line'])})\n\n```{lang}\n{i['text']}\n```\n")
+    designed = design_properties(crate, cfg)
     shown: dict[str, str] = {}  # each definition and lemma in full once, then by name
     for rid, text in reqs:
         mine = [i for i in defs if rid in ids(i)]
@@ -465,7 +493,11 @@ def cmd_decisions(crate: pathlib.Path) -> int:
         ex = [i for i in one_case if rid in ids(i)]
         print(f"### {rid}\n\n**The requirement**\n")
         print("\n".join("> " + l if l else ">" for l in text.splitlines()) + "\n")
-        if not (mine or con or lem):
+        about = [d for d in designed if rid in ID_CITE.findall(d["doc"])]
+        for d in about:
+            print(f"- In the protocol design, {'; '.join(d['how'])}. This is about the design, not the code: "
+                  f"{re.sub(ID_CITE.pattern + chr(92) + 's*', '', d['doc'])} ({d['where']})\n\n```quint\n{d['text']}\n```\n")
+        if not (mine or con or lem or about):
             label = next(iter(re.findall(r"(?im)^\**evidence:?\**:?\s*(\w+)", text)), "")
             print(f"**Nothing formal states this requirement.**{' It is planned as ' + label + '.' if label else ''} "
                   "Is that right?\n")

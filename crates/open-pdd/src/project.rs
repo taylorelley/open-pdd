@@ -56,6 +56,8 @@ pub struct Project {
     pub duplicate_reqs: Vec<(String, usize)>,
     pub register: Vec<RegisterEntry>,
     pub register_text: String,
+    /// The intent says that a protocol design is needed.
+    pub design_needed: bool,
     pub sources: Vec<SourceFile>,
     pub tests: Vec<SourceFile>,
 }
@@ -91,7 +93,18 @@ impl Project {
         }
         let exts = backend.source_extensions();
         let mut sources = Vec::new();
-        for path in source_files(&loaded.resolve(&cfg.sources.src), exts)? {
+        let src = loaded.resolve(&cfg.sources.src);
+        // A project that is still a design has no source directory yet.
+        let no_code = cfg.design.is_some()
+            && cfg.sources.spec.is_empty()
+            && cfg.sources.core.is_empty()
+            && !src.exists();
+        let found = if no_code {
+            Vec::new()
+        } else {
+            source_files(&src, exts)?
+        };
+        for path in found {
             let rel = rel_path(&loaded.dir, &path);
             let role = if cfg.sources.spec.iter().any(|s| same(s, &rel)) {
                 Role::Spec
@@ -137,6 +150,7 @@ impl Project {
             duplicate_reqs,
             register,
             register_text,
+            design_needed: needs_design(&intent),
             sources,
             tests,
         })
@@ -198,6 +212,10 @@ impl Project {
         ]
         .into();
         files.extend(cfg.lock.files.iter().cloned());
+        if let Some(d) = &cfg.design {
+            files.extend(d.files().iter().map(|f| f.to_string()));
+            files.extend(crate::gates::design::kept_traces(&self.loaded).into_keys());
+        }
         files.extend(
             self.sources
                 .iter()
@@ -232,6 +250,13 @@ impl Project {
     pub fn verified_sources(&self) -> impl Iterator<Item = &SourceFile> {
         self.sources.iter().filter(|s| s.verified)
     }
+}
+
+/// The stage 1 decision, a line such as `Protocol design: needed, because ...`.
+fn needs_design(intent: &str) -> bool {
+    Regex::new(r"(?mi)^\**Protocol design:?\**:?\s*\**needed\b")
+        .unwrap()
+        .is_match(&mask_fences(intent))
 }
 
 fn read(loaded: &Loaded, rel: &str) -> Result<String, String> {
@@ -487,6 +512,15 @@ mod tests {
         assert_eq!(r[0].what, "`src/shell.rs`");
         assert!(r[0].signoff.is_none());
         assert_eq!(r[1].signoff.as_deref(), Some("A. Reviewer, 1 Dec"));
+    }
+
+    #[test]
+    fn reads_the_design_decision() {
+        assert!(needs_design("Protocol design: needed, because ..."));
+        assert!(needs_design("**Protocol design:** needed. Why"));
+        assert!(!needs_design("Protocol design: not needed, one function"));
+        assert!(!needs_design("Protocol design: <needed or not needed>"));
+        assert!(!needs_design("```\nProtocol design: needed\n```"));
     }
 
     #[test]

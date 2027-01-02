@@ -21,9 +21,17 @@ You describe what you want. The agent turns it into `intent.md`:
 - numbered requirements (for example `FPV-01`), each one testable;
 - **derived requirements** (things the agent had to decide that you did not say, such as "level zero is rejected") marked as derived, so they can go back to the safety assessment (DO-278A expects derived requirements to be fed back **[verify clause]**);
 - a **spec landscape**: which requirements will be proved, which tested, which trusted, and why;
+- whether the **protocol between components** needs a design, and why;
 - open questions as decision cards, answered before formalising.
 
 *DO-278A record:* high-level requirements, with traceability to the request.
+
+### Step 1d. Protocol design, only when needed
+Some requirements are about several components together, such as "never two controllers", when messages can be lost or repeated. No contract of one function can say that. For those, `/pdd-design` models the protocol in Quint. The `design` gate then proves its properties for every size with Veil, checks small instances with TLC, and keeps random runs for the tests to replay. Each component's contract is then taken from the design. `examples/control-grant` shows the whole flow. Most projects skip this step.
+
+A checked design is not proved code, so these requirements stay *assumed*, with a register entry for the step from design to code. For the most critical code that step can itself be proved in Lean with Aeneas; open-pdd does not run that proof, but can cite it.
+
+*DO-278A record:* the design, its properties and their check results, reviewed with the specification.
 
 ### Step 2. Requirements to specification
 Each requirement becomes Verus spec functions in a separate, locked spec file (`src/spec.rs`), and **every one has a plain English comment citing its requirement ID**. Examples and lemmas go in a second locked file (`src/spec_proofs.rs`), so what a person has to read stays short. (The Verus examples in this repository predate that split and keep both in one file.) The contract of each public function is a named predicate there. Example from the skeleton:

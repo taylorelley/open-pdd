@@ -22,6 +22,9 @@ pub struct Receipt {
     /// External evidence cited per requirement (`[[evidence]]`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<EvidenceRow>,
+    /// What the `design` gate checks of the protocol design (`[design]`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub design: Vec<DesignRow>,
     /// Files left out of coverage, each with the register entry that says why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub coverage_exclusions: Vec<ExclusionRow>,
@@ -68,6 +71,16 @@ pub struct EvidenceRow {
     pub path: String,
     pub sha256: String,
     pub producer: String,
+}
+
+#[derive(Serialize)]
+pub struct DesignRow {
+    pub reqs: Vec<String>,
+    pub property: String,
+    pub main: String,
+    pub file: String,
+    pub method: String,
+    pub checks: String,
 }
 
 #[derive(Serialize)]
@@ -126,6 +139,8 @@ pub struct RunInfo {
     pub inputs_sha256: String,
     pub gates: Vec<GateLine>,
     pub verus_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quint_version: Option<String>,
     /// Coverage tool versions, from the coverage gate's result.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coverage_tool: Option<String>,
@@ -158,6 +173,7 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
         .map(|m| (m.mutants, m.spec_mutants))
         .unwrap_or_default();
     let run = with_results.then(|| run_info(p));
+    let design = crate::gates::design::rows(p);
     let mut links = links::proof_links(p);
     let mut requirements = Vec::new();
     for r in &p.requirements {
@@ -219,6 +235,9 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
         if !sms.is_empty() {
             w.push(format!("spec mutants {}", sms.join(", ")));
         }
+        for d in design.iter().filter(|d| d.reqs.contains(&r.id)) {
+            w.push(format!("design `{}` ({})", d.property, d.method));
+        }
         for e in cfg.evidence.iter().filter(|e| e.req == r.id) {
             w.push(format!(
                 "{} {} ({}, `{}`, SHA-256 {})",
@@ -238,7 +257,9 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
         if !tcb.is_empty() {
             w.push(format!("trusted {}", tcb.join(", ")));
         }
-        let (result, result_reason) = result_of(p, &r.id, &evidence, &claims, run.as_ref());
+        let designed = design.iter().any(|d| d.reqs.contains(&r.id));
+        let (result, result_reason) =
+            result_of(p, &r.id, &evidence, &claims, designed, run.as_ref());
         requirements.push(ReqRow {
             id: r.id.clone(),
             summary: summary(&r.body),
@@ -296,6 +317,7 @@ pub fn build(p: &Project, with_results: bool) -> Receipt {
         requirements,
         register,
         evidence,
+        design,
         coverage_exclusions,
         objectives,
         agent_approved,
@@ -311,6 +333,7 @@ fn result_of(
     id: &str,
     label: &str,
     claims: &[Link],
+    designed: bool,
     run: Option<&RunInfo>,
 ) -> (String, String) {
     let Some(run) = run else {
@@ -327,6 +350,11 @@ fn result_of(
         "assumed" => &["spec-lock", "trace", "escape-hatch"],
         _ => return ("not shown".into(), "no evidence label".into()),
     };
+    let needed: Vec<&str> = needed
+        .iter()
+        .copied()
+        .chain(designed.then_some("design"))
+        .collect();
     let status = |g: &str| {
         run.gates
             .iter()
@@ -396,7 +424,12 @@ fn result_of(
             if open.is_empty() {
                 (
                     "shown".into(),
-                    "register entry signed off; not verified".into(),
+                    if designed {
+                        "the design holds; register entry signed off for the step to the code"
+                    } else {
+                        "register entry signed off; not verified"
+                    }
+                    .into(),
                 )
             } else {
                 (
@@ -640,6 +673,7 @@ fn run_info(p: &Project) -> RunInfo {
     let dir = p.loaded.results_dir();
     let mut gates = Vec::new();
     let mut verus_version = None;
+    let mut quint_version = None;
     let mut coverage_tool = None;
     let mut survived_mutants = Vec::new();
     let config_hash = spec_lock::sha256_file(&p.loaded.path).ok();
@@ -652,6 +686,9 @@ fn run_info(p: &Project) -> RunInfo {
             Some(v) => {
                 if *g == "verify" {
                     verus_version = v["data"]["verus_version"].as_str().map(String::from);
+                }
+                if *g == "design" {
+                    quint_version = v["data"]["quint_version"].as_str().map(String::from);
                 }
                 if *g == "coverage" {
                     let t = &v["data"]["tool"];
@@ -728,6 +765,7 @@ fn run_info(p: &Project) -> RunInfo {
         inputs_sha256: inputs,
         gates,
         verus_version,
+        quint_version,
         coverage_tool,
         survived_mutants,
         locked,
@@ -1043,6 +1081,37 @@ pub fn markdown(r: &Receipt, p: &Project) -> String {
         ));
     }
     push_code_review(&mut o, &r.code_review);
+    if !r.design.is_empty() {
+        o.push_str("\n## Protocol design\n\nChecked by the `design` gate with Quint. These checks are about the **design**, not the code: a register entry covers the step between them.\n\n| Requirement | Property | Module | Method | What is checked |\n|---|---|---|---|---|\n");
+        for d in &r.design {
+            o.push_str(&format!(
+                "| {} | `{}` | `{}` in `{}` | {} | {} |\n",
+                if d.reqs.is_empty() {
+                    "-".into()
+                } else {
+                    d.reqs.join(", ")
+                },
+                d.property,
+                d.main,
+                cell(&d.file),
+                d.method,
+                d.checks
+            ));
+        }
+        let assumed = crate::gates::design::assumptions(p);
+        if !assumed.is_empty() {
+            o.push_str(&format!(
+                "\nThe design assumes, without proof: {}.\n",
+                assumed.join(", ")
+            ));
+        }
+        if let Some(t) = cfg.design.as_ref().and_then(|d| d.traces.as_ref()) {
+            o.push_str(&format!(
+                "\n{} random runs of `{}` are kept in `{}` for the tests to replay on the code.\n",
+                t.count, t.main, t.dir
+            ));
+        }
+    }
     if !r.evidence.is_empty() {
         o.push_str("\n## External evidence\n\nCited in the configuration and checked by the `evidence` gate: each record exists and its SHA-256 matches. open-pdd does not interpret the record; its verdicts are for the reviewer.\n\n| Requirement | Kind | Record | Producer | File | SHA-256 |\n|---|---|---|---|---|---|\n");
         for e in &r.evidence {
@@ -1105,6 +1174,9 @@ pub fn markdown(r: &Receipt, p: &Project) -> String {
             }
             if let Some(v) = &run.verus_version {
                 o.push_str(&format!("\nVerus: {v}.\n"));
+            }
+            if let Some(v) = &run.quint_version {
+                o.push_str(&format!("\nQuint: {v}.\n"));
             }
             if let Some(v) = &run.coverage_tool {
                 o.push_str(&format!("\nCoverage: {v}.\n"));

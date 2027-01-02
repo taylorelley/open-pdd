@@ -49,15 +49,21 @@ If the person is not available, put the profile question in section 4 "Open ques
    - **tested**: text handling, floating point, I/O, time, anything Verus does not model well. This code goes in the trusted shell.
    - **assumed**: only where neither is possible (a property of a library, the platform or a clock). It becomes a trusted-register entry at stage 3 with its own check. Use it sparingly and say why.
    List any other assumption the core relies on; each becomes a register entry at stage 3.
-7. **Leave the sign-off table pending.** Never fill in names or dates.
+7. **Decide whether the protocol between components needs a design**, and record it under the assurance level as `Protocol design: needed, because ...` or `Protocol design: not needed, because ...`. Most work does not need one. It is needed when a requirement is about several components, processes, threads or machines **together**, and the answer depends on the order of messages or events, or on one of them failing. Signs in the request:
+   - "never two at once", "exactly one", "all of them agree", across components that each keep their own state;
+   - messages that can be lost, late, repeated or out of order, retries, hand-overs, locks, elections, failover;
+   - "eventually", "always comes back", "never stuck".
+   It is **not** needed for a pure function, a parser, or one state machine that handles one event at a time: contracts and lemmas say everything there. Such a requirement about all components is labelled *assumed*, with the design as its evidence and a register entry for the step from design to code; each component's own part gets its own requirement, labelled *proved*. `needed` makes the `trace` gate fail until `[design]` exists, and adds stage 1d, `/pdd-design`.
+8. **Leave the sign-off table pending.** Never fill in names or dates.
 
 ## Finish
 
 Tell the person:
 - the standards profile recorded in `open-pdd.toml` (and the assurance level, if any), or that the profile question is still open;
 - the requirement IDs, with derived ones called out;
+- whether a protocol design is needed, and why;
 - any open questions still unanswered;
 - that the next step is **review R1**: a person checks the requirements against the request (accurate, consistent, verifiable, traceable, abnormal cases covered). When they are happy they record it in the TUI by typing `/pdd-approve <crate> R1 author="<Name> <email>"` (it first shows what would be recorded and a confirmation code; typing it again with `code=<code>` records it), or from their own shell with `python3 agents/tools/pdd_approve.py approve <crate> --review R1 --approver "<Name> <email>" --author "<Name> <email>"`,
-  which locks `intent.md`. Both the approver and the author (the person who directed you) are identified by email. Under a standards profile, or where `pdd-agent.json` sets `require_independent_approvals`, the approver must be someone else; otherwise they may be the same person, and the record says so. The tool refuses R1 while section 4 has an unanswered question. After that, run `/pdd-spec <crate>`.
+  which locks `intent.md`. Both the approver and the author (the person who directed you) are identified by email. Under a standards profile, or where `pdd-agent.json` sets `require_independent_approvals`, the approver must be someone else; otherwise they may be the same person, and the record says so. The tool refuses R1 while section 4 has an unanswered question. After that, run `/pdd-design <crate>` if a protocol design is needed, otherwise `/pdd-spec <crate>`.
 
 You must not run the approve command or `/pdd-approve` yourself, and you never suggest the approver or author names or emails: the person supplies them.

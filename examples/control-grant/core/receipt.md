@@ -12,11 +12,11 @@ The evidence planned for each requirement is **proved** (Verus checks the bound 
 
 | Requirement | Summary | Planned evidence | Where |
 |---|---|---|---|
-| CG-01 | Never two controllers. At every moment, at most one sector believes it has control, whatever the sectors do ... | assumed | proof-import PROOF-0001 (verify.sh-link, `evidence/PROOF-0001.json`, SHA-256 16760201dff0); trusted TCB-04, TCB-07 |
+| CG-01 | Never two controllers. At every moment, at most one sector believes it has control, whatever the sectors do ... | assumed | design `neverTwo` (Veil); design `neverTwo` (TLC); proof-import PROOF-0001 (verify.sh-link, `evidence/PROOF-0001.json`, SHA-256 58d5e4b66399); trusted TCB-04, TCB-07 |
 | CG-02 | Giving control. A sector that has control can give it to another known sector (0 to 7). It stops having ... | proved | contract of `give`; 2 lemmas; 3 worked examples; tests in `tests/compiled.rs`; mutants M04, M05, M06 |
 | CG-03 | Taking control. A sector that receives a grant naming it, with an epoch higher than every epoch it has acted ... | proved | contract of `take`; 2 lemmas; 2 worked examples; tests in `tests/compiled.rs`; mutants M01, M02, M03 |
-| CG-04 | Control is never lost. At every moment, either some sector has control, or a grant has been sent that the ... | assumed | proof-import PROOF-0001 (verify.sh-link, `evidence/PROOF-0001.json`, SHA-256 16760201dff0); trusted TCB-04, TCB-07 |
-| CG-05 | Control comes back. If a grant that can still be acted on is always acted on in the end, then whenever nobody ... | assumed | analysis-run RUN-0001 (verify.sh-design, `evidence/RUN-0001.json`, SHA-256 09e952fd847b); trusted TCB-05 |
+| CG-04 | Control is never lost. At every moment, either some sector has control, or a grant has been sent that the ... | assumed | design `neverLost` (Veil); design `neverLost` (TLC); proof-import PROOF-0001 (verify.sh-link, `evidence/PROOF-0001.json`, SHA-256 58d5e4b66399); trusted TCB-04, TCB-07 |
+| CG-05 | Control comes back. If a grant that can still be acted on is always acted on in the end, then whenever nobody ... | assumed | design `controlReturns` (TLC); trusted TCB-05 |
 | CG-06 | Starting. A sector starts having acted on no grant, with control only if it is told it is the first ... | proved | contract of `start`; 2 worked examples; tests in `tests/compiled.rs`; mutants M08, M09 |
 | CG-07 | Limits. For every input, the proved code returns without overflow or panic. A sector that has acted on the ... | proved | 1 worked example; built-in checks on `src/verified.rs`; part of a contract (below); tests in `tests/compiled.rs`; mutants M07 |
 | CG-08 | Messages. Grants travel as the bytes that `control-grant-codec` defines. Bytes of another length, or that are ... | tested | tests in `tests/replay.rs`, `tests/shell.rs`; trusted TCB-01, TCB-06 |
@@ -68,9 +68,10 @@ Limits. For every input, the proved code returns without overflow or panic. A se
 | TCB-01 | `src/shell.rs` (bytes to grants and back, and the last grant sent) and `src/lib.rs` ... | CG-08 | `tests/shell.rs`, and `tests/replay.rs`, which replays 10 random executions of the design ... | _pending_ |
 | TCB-06 | the crate `control-grant-codec` (`../codec`), which writes and reads the message bytes. | CG-08 | the gates of `../codec`. | _pending_ |
 | TCB-04 | the caller (a) stores the whole `Node` after every change, before it sends the bytes, and ... | CG-01, CG-04 | none here. Each part needs its own check in a real system. | _pending_ |
-| TCB-05 | the sender keeps sending its last grant (`Node::resend`) and the network delivers it in ... | CG-05 | `RUN-0001`: with this assumption, control always comes back, for 3 sectors and up to 4 ... | _pending_ |
+| TCB-05 | the sender keeps sending its last grant (`Node::resend`) and the network delivers it in ... | CG-05 | the `design` gate (`controlReturns`): with this assumption, control always comes back, for ... | _pending_ |
 | TCB-07 | the argument that CG-01 and CG-04 hold for all sectors together: `../design` and ... | CG-01, CG-04 | `PROOF-0001`, written by `../verify.sh` after Lean accepts the proofs on its three ... | _pending_ |
 | TCB-02 | the Verus release pinned in `toolchain/verus.env`, with its bundled Z3 and its pinned Rust ... | - | pinned version and checksum, the mutation check (`mutants.json`), and `tests/compiled.rs` ... | _pending_ |
+| TCB-08 | Quint as pinned in `toolchain/quint.env`, with its simulator, TLC, and Veil with its Lean. | - | pinned version and package checksums; the two checks in `open-pdd.toml` that must find a ... | _pending_ |
 | TCB-03 | ghost-code erasure and compilation. Verus erases specs and proofs, then rustc compiles ... | - | `tests/compiled.rs` runs against the compiled code. | _pending_ |
 
 ## Code review (R7)
@@ -79,15 +80,34 @@ No prover checks these files, so they rest on tests and on a person reading them
 
 Status: **not recorded**.
 
+## Protocol design
+
+Checked by the `design` gate with Quint. These checks are about the **design**, not the code: a register entry covers the step between them.
+
+| Requirement | Property | Module | Method | What is checked |
+|---|---|---|---|---|
+| CG-01 | `neverTwo` | `grant` in `../design/grant.qnt` | Veil | a proof for every size the module allows, checked by Lean |
+| CG-04 | `neverLost` | `grant` in `../design/grant.qnt` | Veil | a proof for every size the module allows, checked by Lean |
+| CG-01 | `neverTwo` | `grant_3` in `../design/grant.qnt` | TLC | every state of this finite instance, and no larger one |
+| CG-04 | `neverLost` | `grant_3` in `../design/grant.qnt` | TLC | every state of this finite instance, and no larger one |
+| CG-05 | `controlReturns` | `grant_3` in `../design/grant.qnt` | TLC | every state of this finite instance, and no larger one |
+| - | `controlReturnsUnfair` | `grant_3` in `../design/grant.qnt` | TLC | must be found false: shows that the check can fail |
+| - | `sawReturn` | `grant_3` in `../design/grant.qnt` | simulator | must be reached in a random run: shows that the design can get there |
+| - | `sawNobody` | `grant_3` in `../design/grant.qnt` | simulator | must be reached in a random run: shows that the design can get there |
+| - | `neverTwo` | `naive` in `../design/naive.qnt` | simulator | must be found false: shows that the check can fail |
+
+The design assumes, without proof: `firstIsKnown` (`../design/grant.qnt`).
+
+10 random runs of `grant_8` are kept in `tests/traces` for the tests to replay on the code.
+
 ## External evidence
 
 Cited in the configuration and checked by the `evidence` gate: each record exists and its SHA-256 matches. open-pdd does not interpret the record; its verdicts are for the reviewer.
 
 | Requirement | Kind | Record | Producer | File | SHA-256 |
 |---|---|---|---|---|---|
-| CG-01 | proof-import | PROOF-0001 | verify.sh-link | `evidence/PROOF-0001.json` | `16760201dff0189c1ed4e42b7e04d2118bbd4b617c3fc9956240609fb6af6e85` |
-| CG-04 | proof-import | PROOF-0001 | verify.sh-link | `evidence/PROOF-0001.json` | `16760201dff0189c1ed4e42b7e04d2118bbd4b617c3fc9956240609fb6af6e85` |
-| CG-05 | analysis-run | RUN-0001 | verify.sh-design | `evidence/RUN-0001.json` | `09e952fd847b68db99280e8b761e9cd36df7d3c4d4b87530fc6cb47e2ef6b590` |
+| CG-01 | proof-import | PROOF-0001 | verify.sh-link | `evidence/PROOF-0001.json` | `58d5e4b66399769919bd2184c286221cee00c02fcccbe69c8dbbe0f4145ab563` |
+| CG-04 | proof-import | PROOF-0001 | verify.sh-link | `evidence/PROOF-0001.json` | `58d5e4b66399769919bd2184c286221cee00c02fcccbe69c8dbbe0f4145ab563` |
 
 ## Verification run
 

@@ -80,7 +80,14 @@ section lists every citation in full. The evidence label (proved, tested,
 assumed) is still decided at review R1; a citation adds to the evidence for
 that label, it does not replace the `trace` gate's checks.
 
-## 5. Example
+## 5. A proof that code follows a design
+
+`examples/control-grant` cites a `proof-import`: a Lean proof that the Rust
+code, as Aeneas translates it, follows the protocol design. open-pdd runs
+the design's own checks (the `design` gate) but not this proof, so the
+requirement stays *assumed* and the register says what the proof trusts.
+
+## 6. Example
 
 `examples/ring-buffer-kani` cites a differential run for RB-002 and an
 analysis run for RB-003. Both records are synthetic, hand-written examples

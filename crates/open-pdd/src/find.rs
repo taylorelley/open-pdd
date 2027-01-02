@@ -157,6 +157,19 @@ fn installed_tools(dir: &Path) -> Vec<PathBuf> {
             break;
         }
     }
+    if let Ok(abs) = std::path::absolute(dir) {
+        out.extend(
+            abs.ancestors()
+                .map(|a| a.join(".quint/node_modules/.bin"))
+                .find(|b| b.join("quint").exists()),
+        );
+    }
+    // Lean, which Quint's Veil runs.
+    out.extend(
+        std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join(".elan/bin"))
+            .filter(|b| b.join("lake").exists()),
+    );
     // setup-c-tools.sh puts Frama-C in this opam switch.
     let opam = std::env::var_os("OPAMROOT")
         .map(PathBuf::from)
@@ -224,7 +237,11 @@ mod tests {
         let home = d.join("repo/.verus/verus-x86-linux");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("verus"), "").unwrap();
-        assert!(installed_tools(&d.join("repo/a")).contains(&home));
+        let bin = d.join("repo/.quint/node_modules/.bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("quint"), "").unwrap();
+        let found = installed_tools(&d.join("repo/a"));
+        assert!(found.contains(&home) && found.contains(&bin));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

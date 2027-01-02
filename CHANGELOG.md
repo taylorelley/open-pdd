@@ -13,8 +13,9 @@ All notable changes to open-pdd are listed here. The project has not yet had a s
 
 ### Added
 
-- **CI runs only the jobs a change needs.** `.github/ci_jobs.py` holds the rules. `control-grant`, which takes half an hour, runs only when its own files change. Starting the workflow by hand runs everything.
-- **`examples/control-grant`**, a draft example of a protocol between components: designed and proved in Quint with Veil, written in Rust and proved with Verus and Kani, and linked to the design in Lean with Aeneas. The gates do not run Quint or Lean; their results are cited as external evidence. Not reviewed.
+- **Protocol design with Quint and Veil**, for requirements about several components together. Stage 1 now decides whether a project needs one. If so, `/pdd-design` drafts it, `[design]` configures it, the new `design` gate proves and model checks it, and `open-pdd traces` keeps runs of it for the tests. `open-pdd setup --design` installs the pinned tools. Projects that do not need one are not affected. A design supports an *assumed* requirement; it never makes one *proved*.
+- **CI runs only the jobs a change needs.** `.github/ci_jobs.py` holds the rules. `control-grant`, which takes half an hour, runs only when its own files or the Quint pin change. Starting the workflow by hand runs everything.
+- **`examples/control-grant`**, a draft example of a protocol between components: designed and proved in Quint with Veil, written in Rust and proved with Verus and Kani, and linked to the design in Lean with Aeneas. The `design` gate checks the design; the Lean link is cited as external evidence. Not reviewed.
 - **`open-pdd status`** shows how far each project is and the exact command to type next. `/pdd-status` and the panels use the same logic.
 - **`open-pdd setup`** installs the project's pinned prover, and every command then finds it without a `PATH` change.
 - **macOS**: `scripts/setup-verus.sh` installs the pinned Verus on Apple silicon and Intel, with pinned checksums. Tested with macOS's bash version and the real archives, but not yet on a Mac.

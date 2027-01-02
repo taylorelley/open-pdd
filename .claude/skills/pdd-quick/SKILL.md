@@ -17,6 +17,7 @@ Same evidence and same gates as the full workflow, with one review at the start 
 
 - the project has a standards profile other than `generic`, or `pdd-agent.json` asks for independent or signed approvals;
 - the crate already has approved or locked files (change those with `/pdd-change-request`);
+- it needs a protocol design (`01-intent.md` says when);
 - the work turns out to need more than about ten requirements, or a part whose behaviour is still being argued about.
 
 In autonomous mode use `/pdd-auto` instead.

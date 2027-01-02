@@ -64,6 +64,14 @@ tool qualification level is not claimed **[verify]**.
 | TOR-EVI-01 | A cited record that is missing, not a regular file, outside the workspace (or the workspace cannot be resolved), or whose SHA-256 differs from the citation fails. | KAT-EVI-01, -02, -03, -05; `tests/kani.rs` |
 | TOR-EVI-02 | A citation for an undefined requirement fails. | KAT-EVI-04 |
 
+## design
+
+| ID | Requirement | Shown by |
+|---|---|---|
+| TOR-DES-01 | The gate fails unless Quint says, in its own words, what each check expects: every named invariant proved and every proof checked (Veil), no violation (TLC), the situation reached (simulator), or a violation where one is expected. Silence, an error, a proof that rests on `sorry`, missing Quint, or kept traces that the design no longer gives all fail. It never passes `--trust-smt`, and never uses a checker server it did not start. | `tests/design.rs`; unit tests in `gates/design.rs`; CI `control-grant` job |
+| TOR-DES-02 | `trace` fails when the intent says a protocol design is needed and none is configured, or when a design property does not exist, cites no requirement, or cites an undefined one. A design never counts as proof of the code. | KAT-DES-01, -02; `tests/design.rs` |
+| TOR-DES-03 | A design check that could mislead is a configuration error: simulation as evidence that an invariant holds, or Veil without a proof file. | KAT-DES-03; unit tests in `config.rs` |
+
 ## verify
 
 | ID | Requirement | Shown by |
@@ -101,9 +109,10 @@ tool qualification level is not claimed **[verify]**.
 
 ## What open-pdd does not check
 
-- The truth of a prover's verdict. Verus, Kani, Frama-C/WP and CBMC are
-  separate tools with their own qualification needs (TCB entries in each
+- The truth of a prover's verdict. Verus, Kani, Frama-C/WP, CBMC, and
+  Quint with TLC and Veil are separate tools with their own qualification needs (TCB entries in each
   example; [classification.md](classification.md)).
+- Whether the code follows a protocol design. A register entry covers that.
 - The content of external evidence records, or whether a coverage tool's
   counts are right.
 - Whether a requirement or specification is the right one. That is review

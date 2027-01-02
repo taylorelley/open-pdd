@@ -8,15 +8,16 @@
   ],
   "id": "PROOF-0001",
   "inputs": {
+    "../../toolchain/quint.env": "3134e4508ac84721a386afc0f1383fb991f77661a1053eec1e07551a1f3e1532",
     "core/src/spec.rs": "f7eb292e279132ecf226171139bc86a766d22f1d38eb34efc6db50f5b460b08a",
     "core/src/verified.rs": "2f4cb6ef6144ee18ac237f9a12b3c81df10eae09b0b10de919b69d931fe4411c",
     "design/grant.qnt": "f13640c4bd2b1d353e4fd4e2d1dc3d9c069dbb66d028903eb2b2edd7f6cae221",
-    "design/grant_proofs.lean": "74fdca911a7cdd4ba7e254c580f89faaea6d58d4a1d1bc72e03e503d98604f23",
+    "design/grant_proofs.lean": "7951be8d1d74ed7de779350f8274a2ab62bbb5f5ac5d8364de42b64087535894",
     "link/ControlGrant.lean": "3d3c829663960f20a26aa21e1bba82e37f3e7c4d087ab0e6476ec7d675796882",
     "link/Refinement.lean": "d17704f0ce72825fb4c07faf67b17054bb2c2867493b74d2ca33d372044b3cb1",
     "link/lake-manifest.json": "70130e354d357848ca6b6d0a9bc596fd7bc7829ca0a1342b81e7cd18162a6d7a",
     "link/lakefile.lean": "9e57160a274e1d8f60724199574a5f8190c752c94205bf5c2f036f92c84ad5e7",
-    "pins.env": "0dee97ef71fdf5048ef6fef78533da6b5fd3b15811011d22026d2fe17423318d"
+    "pins.env": "af900b9426994c51ae54e40e3689f4cf4d7df064df9df3e7376de1fd941518ee"
   },
   "limits": "About the Lean translation of src/verified.rs, not the compiled code. See TCB-04 and TCB-07.",
   "result": "proved, on the axioms propext, Classical.choice and Quot.sound only",

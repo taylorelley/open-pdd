@@ -33,7 +33,10 @@ files = [
     "Cargo.toml",
     "src/lib.rs",
     "../design/grant.qnt",
+    "../design/grant_proofs.lean",
+    "../design/naive.qnt",
     "../pins.env",
+    "../../../toolchain/quint.env",
     "../../../toolchain/verus.env",
 ]
 
@@ -67,15 +70,71 @@ fn = "take"
 req = "CG-03"
 ensures = ["take_post(s, g, r)"]
 
+# The protocol between sectors. `design` runs Quint on each of these. The
+# requirements are the ones each property's comment cites.
+
+# Right for any number of sectors.
+[[design.check]]
+file = "../design/grant.qnt"
+main = "grant"
+method = "veil"
+invariants = ["neverTwo", "neverLost"]
+proofs = "../design/grant_proofs.lean"
+
+# The same for three sectors, without relying on the proof.
+[[design.check]]
+file = "../design/grant.qnt"
+main = "grant_3"
+method = "tlc"
+invariants = ["neverTwo", "neverLost"]
+
+# Control comes back if grants are delivered, and only then.
+[[design.check]]
+file = "../design/grant.qnt"
+main = "grant_3"
+method = "tlc"
+temporal = ["controlReturns"]
+
+[[design.check]]
+file = "../design/grant.qnt"
+main = "grant_3"
+method = "tlc"
+temporal = ["controlReturnsUnfair"]
+expect = "violated"
+
+# It can do something: control comes back, and for a while nobody has it.
+[[design.check]]
+file = "../design/grant.qnt"
+main = "grant_3"
+method = "simulate"
+observations = ["sawReturn", "sawNobody"]
+
+# The obvious design, which is wrong: the same property must catch it.
+[[design.check]]
+file = "../design/naive.qnt"
+main = "naive"
+method = "simulate"
+invariants = ["neverTwo"]
+expect = "violated"
+
+# Runs of the design that tests/replay.rs replays on the code.
+[design.traces]
+file = "../design/grant.qnt"
+main = "grant_8"
+dir = "tests/traces"
+seed = 7
+count = 10
+max_steps = 30
+
 # Evidence from outside the gates (docs/evidence.md). `evidence` checks only that
-# each record is unchanged. ../verify.sh writes them after the checks pass.
+# the record is unchanged. ../verify.sh link writes it after Lean accepts the proof.
 
 [[evidence]]
 req = "CG-01"
 kind = "proof-import"
 id = "PROOF-0001"
 path = "evidence/PROOF-0001.json"
-sha256 = "16760201dff0189c1ed4e42b7e04d2118bbd4b617c3fc9956240609fb6af6e85"
+sha256 = "58d5e4b66399769919bd2184c286221cee00c02fcccbe69c8dbbe0f4145ab563"
 producer = "verify.sh-link"
 
 [[evidence]]
@@ -83,14 +142,5 @@ req = "CG-04"
 kind = "proof-import"
 id = "PROOF-0001"
 path = "evidence/PROOF-0001.json"
-sha256 = "16760201dff0189c1ed4e42b7e04d2118bbd4b617c3fc9956240609fb6af6e85"
+sha256 = "58d5e4b66399769919bd2184c286221cee00c02fcccbe69c8dbbe0f4145ab563"
 producer = "verify.sh-link"
-
-[[evidence]]
-req = "CG-05"
-kind = "analysis-run"
-id = "RUN-0001"
-path = "evidence/RUN-0001.json"
-sha256 = "09e952fd847b68db99280e8b761e9cd36df7d3c4d4b87530fc6cb47e2ef6b590"
-producer = "verify.sh-design"
-

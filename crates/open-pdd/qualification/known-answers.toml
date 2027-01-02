@@ -1482,3 +1482,60 @@ file = "mutants.json"
 tool = "planted"
 min_caught = 1.0
 '''
+
+# ---- design (the verdicts themselves are shown in tests/design.rs) ---------------
+
+[[case]]
+id = "KAT-DES-01"
+tor = "TOR-DES-02"
+gate = "trace"
+expect = "fail"
+finding = "a protocol design is needed"
+description = "An intent that says a protocol design is needed fails without one."
+[case.edit]
+"intent.md" = [["## Requirements", "Protocol design: needed, because of two parts.\n\n## Requirements"]]
+
+[[case]]
+id = "KAT-DES-02"
+tor = "TOR-DES-02"
+gate = "trace"
+expect = "fail"
+finding = "safe names no requirement"
+description = "A design property that cites no requirement fails."
+[case.files]
+"design.qnt" = '''
+module m {
+  val safe: bool = true
+}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[[design.check]]
+file = "design.qnt"
+main = "m"
+method = "tlc"
+invariants = ["safe"]
+'''
+
+[[case]]
+id = "KAT-DES-03"
+tor = "TOR-DES-03"
+gate = "design"
+expect = "config-error"
+finding = "random runs cannot show that an invariant holds"
+description = "Simulation is refused as evidence that an invariant holds."
+[case.files]
+"design.qnt" = '''
+module m {
+  /// [KAT-01]
+  val safe: bool = true
+}
+'''
+[case.append]
+"open-pdd.toml" = '''
+[[design.check]]
+file = "design.qnt"
+main = "m"
+method = "simulate"
+invariants = ["safe"]
+'''

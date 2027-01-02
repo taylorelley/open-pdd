@@ -19,6 +19,7 @@ Arguments: `$ARGUMENTS` (the crate directory).
 
 - `intent.md` has an R1 approval and is **unchanged** since it: `python3 agents/tools/pdd_approve.py status <crate>` shows `R1  intent.md ... unchanged`. If it is not approved, or shows `CHANGED since approval` or `MISSING`, stop: the requirements you would formalise are not the approved ones. A changed intent goes back to review R1 first.
 - Every open question in `intent.md` is answered.
+- If `intent.md` says `Protocol design: needed`, `[design]` is in `open-pdd.toml` and the `design` gate passes (`python3 agents/tools/pdd_gates.py <crate> design`). If not, run `/pdd-design` first.
 - `src/spec.rs` is **not** in `approvals.json`. If it is, the spec is locked: use `/pdd-change-request`.
 
 ## What to produce
@@ -32,6 +33,7 @@ No implementation yet: `src/verified.rs` must not exist.
 
 ## Steps
 
+0. **With a protocol design, take the contracts from it.** Each action of the design becomes one function: what the action requires is when the function succeeds, what it sets is the result, and in every other case the function refuses and changes nothing. Name the action in the comment (`The design's `take`.`). The design's numbers have no limit and the code's do: say what happens at the limit, and raise it as a requirement if the intent does not. Do not copy the properties of the whole design into a contract: one component cannot promise them.
 1. **One section per requirement**, headed with its ID. For each requirement write `pub open spec fn` definitions that say what the right answer is. Each spec function and each clause gets:
    - a plain-English comment a reviewer can check against the requirement without reading Verus;
    - the requirement ID in square brackets, for example `/// [TLC-02] ...`.

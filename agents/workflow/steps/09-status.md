@@ -21,7 +21,8 @@ Arguments: `$ARGUMENTS` (the crate directory; if empty, list crates that have an
 | no `intent.md` | 1 | `/pdd-intent` |
 | `intent.md` has open questions | 1 | answer them, then `/pdd-intent` again |
 | `intent.md` drafted, R1 not approved | waiting on R1 | a person reviews and approves |
-| R1 approved, no `src/spec.rs` | 2 | `/pdd-spec` |
+| R1 approved, `intent.md` says `Protocol design: needed`, no `[design]` or the `design` gate failing | 1d | `/pdd-design` |
+| R1 approved, design done or not needed, no `src/spec.rs` | 2 | `/pdd-spec` |
 | spec drafted, no `spec-review.md` or the spec changed since | 2a | `/pdd-spec-check` |
 | pack ready, R2 not approved | waiting on R2 | a person reviews and approves |
 | R2 approved, `trusted.md` missing or R3 not approved | 3 | `/pdd-boundary`, then a person approves R3 |

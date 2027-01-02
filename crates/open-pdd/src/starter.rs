@@ -15,6 +15,8 @@ pub struct Toolchain {
     pin_text: &'static str,
     pub script: &'static str,
     script_text: &'static str,
+    /// Files the script reads besides the pin.
+    beside: &'static [(&'static str, &'static str)],
 }
 
 const VERUS: Toolchain = Toolchain {
@@ -22,18 +24,38 @@ const VERUS: Toolchain = Toolchain {
     pin_text: include_str!("../../../toolchain/verus.env"),
     script: "scripts/setup-verus.sh",
     script_text: include_str!("../../../scripts/setup-verus.sh"),
+    beside: &[],
 };
 const KANI: Toolchain = Toolchain {
     pin: "toolchain/kani.env",
     pin_text: include_str!("../../../toolchain/kani.env"),
     script: "scripts/setup-kani.sh",
     script_text: include_str!("../../../scripts/setup-kani.sh"),
+    beside: &[],
 };
 const C_TOOLS: Toolchain = Toolchain {
     pin: "toolchain/c-tools.env",
     pin_text: include_str!("../../../toolchain/c-tools.env"),
     script: "scripts/setup-c-tools.sh",
     script_text: include_str!("../../../scripts/setup-c-tools.sh"),
+    beside: &[],
+};
+/// Quint with TLC and Veil, for projects with a `[design]`.
+pub const QUINT: Toolchain = Toolchain {
+    pin: "toolchain/quint.env",
+    pin_text: include_str!("../../../toolchain/quint.env"),
+    script: "scripts/setup-quint.sh",
+    script_text: include_str!("../../../scripts/setup-quint.sh"),
+    beside: &[
+        (
+            "toolchain/quint/package.json",
+            include_str!("../../../toolchain/quint/package.json"),
+        ),
+        (
+            "toolchain/quint/package-lock.json",
+            include_str!("../../../toolchain/quint/package-lock.json"),
+        ),
+    ],
 };
 
 pub fn toolchain(prover: &str) -> &'static Toolchain {
@@ -263,17 +285,17 @@ pub fn write(dir: &Path, o: &InitOptions) -> Result<Vec<String>, String> {
     write_all(&files)
 }
 
-/// The setup script of `prover` for the project in `dir`, and what was
+/// The setup script of a toolchain for the project in `dir`, and what was
 /// written to have one. A script installs the version pinned beside it, so it
 /// must be the one next to the project's pin: the nearest, as `doctor` reads
-/// it. Whichever of the two is missing is written there.
-pub fn setup_script(dir: &Path, prover: &str) -> Result<(PathBuf, Vec<String>), String> {
-    let t = toolchain(prover);
+/// it. Whichever of its files is missing is written there.
+pub fn setup_script(dir: &Path, t: &Toolchain) -> Result<(PathBuf, Vec<String>), String> {
     let home = levels_up(dir, t.pin)
         .or_else(|| levels_up(dir, t.script))
         .map_or_else(|| dir.to_path_buf(), |n| dir.join("../".repeat(n)));
     let missing: Vec<(PathBuf, String)> = [(t.script, t.script_text), (t.pin, t.pin_text)]
-        .into_iter()
+        .iter()
+        .chain(t.beside)
         .map(|(rel, text)| (home.join(rel), text.to_string()))
         .filter(|(p, _)| !p.exists())
         .collect();
@@ -363,20 +385,32 @@ mod tests {
         put(&root.join("scripts/setup-verus.sh"), "root script");
         std::fs::create_dir_all(&krate).unwrap();
         // The script has no pin beside it: that is written, not the script.
-        let (script, wrote) = setup_script(&krate, "verus").unwrap();
+        let (script, wrote) = setup_script(&krate, &VERUS).unwrap();
         assert_eq!(std::fs::read_to_string(&script).unwrap(), "root script");
         assert_eq!(wrote.len(), 1);
         assert!(root.join("toolchain/verus.env").is_file());
         // The crate has a pin of its own, so the root's script is the wrong one.
         put(&krate.join("toolchain/verus.env"), "own pin");
-        let (script, wrote) = setup_script(&krate, "verus").unwrap();
+        let (script, wrote) = setup_script(&krate, &VERUS).unwrap();
         assert_eq!(script, krate.join("scripts/setup-verus.sh"));
         assert_eq!(wrote.len(), 1);
         let pin = std::fs::read_to_string(krate.join("toolchain/verus.env")).unwrap();
         assert_eq!(pin, "own pin");
         // With both in place nothing is written.
-        assert!(setup_script(&krate, "verus").unwrap().1.is_empty());
+        assert!(setup_script(&krate, &VERUS).unwrap().1.is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_quint_pins_agree() {
+        let version = QUINT
+            .pin_text
+            .lines()
+            .find_map(|l| l.strip_prefix("QUINT_VERSION="));
+        let package = format!("\"@informalsystems/quint\": \"{}\"", version.unwrap());
+        for (name, text) in QUINT.beside {
+            assert!(text.contains(&package), "{name}");
+        }
     }
 
     #[test]

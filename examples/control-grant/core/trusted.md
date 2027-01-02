@@ -31,16 +31,16 @@ Everything listed here is **assumed, not proved** by open-pdd's gates. Sign-off 
 - **Sign-off:** _pending_
 
 ### TCB-05
-- **What:** the sender keeps sending its last grant (`Node::resend`) and the network delivers it in the end.
+- **What:** the sender keeps sending its last grant (`Node::resend`) and the network delivers it in the end. Also the step from the design to the code for CG-05: `../link` covers only CG-01 and CG-04.
 - **Why trusted:** it is about the caller and the network.
 - **Covers requirement:** CG-05.
-- **Evidence:** `RUN-0001`: with this assumption, control always comes back, for 3 sectors and up to 4 handovers; without it, the model checker shows nobody getting control again.
+- **Evidence:** the `design` gate (`controlReturns`): with this assumption, control always comes back, for 3 sectors and up to 4 handovers; without it, the model checker shows nobody getting control again.
 - **Risk if wrong:** nobody has control, for as long as the grant is not delivered.
 - **Sign-off:** _pending_
 
 ### TCB-07
 - **What:** the argument that CG-01 and CG-04 hold for all sectors together: `../design` and `../link`. That trusts Lean's kernel; Charon and Aeneas, which translate `src/verified.rs` to Lean; and that `System` and `RustStep` in `../link/Refinement.lean` describe the real system.
-- **Why trusted:** open-pdd's gates do not run Lean. They check only that the record of the run is unchanged.
+- **Why trusted:** the `design` gate proves `../design`, but that is about the design. open-pdd's gates do not run `../link`, which carries it to the code: they check only that the record of its run is unchanged.
 - **Covers requirement:** CG-01, CG-04.
 - **Evidence:** `PROOF-0001`, written by `../verify.sh` after Lean accepts the proofs on its three standard axioms. Its final theorems are about the translated Rust code, so they do not rely on Verus.
 - **Risk if wrong:** two sectors have control, or none, in a case the argument missed.
@@ -52,6 +52,12 @@ Everything listed here is **assumed, not proved** by open-pdd's gates. Sign-off 
 - **What:** the Verus release pinned in `toolchain/verus.env`, with its bundled Z3 and its pinned Rust toolchain.
 - **Why trusted:** the verifier produces the proof evidence.
 - **Evidence:** pinned version and checksum, the mutation check (`mutants.json`), and `tests/compiled.rs`. For the same code, `../link` proves what each function returns in Lean, without Verus.
+- **Sign-off:** _pending_
+
+### TCB-08
+- **What:** Quint as pinned in `toolchain/quint.env`, with its simulator, TLC, and Veil with its Lean.
+- **Why trusted:** they give the verdicts of the `design` gate. Quint downloads the last three itself, and open-pdd does not check those downloads.
+- **Evidence:** pinned version and package checksums; the two checks in `open-pdd.toml` that must find a violation; and the same two properties checked by both TLC and Veil.
 - **Sign-off:** _pending_
 
 ### TCB-03

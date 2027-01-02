@@ -7,7 +7,7 @@ public import Quint
 * `neverTwo` [CG-01]: at most one sector believes it has control.
 * `neverLost` [CG-04]: some sector has control, or a grant its receiver will accept has been sent.
 
-`../verify.sh design` checks them with `quint verify --backend veil --proofs`, which counts a proof only
+The `design` gate checks them with `quint verify --backend veil --proofs`, which counts a proof only
 if it rests on Lean's standard axioms. No SMT solver is used. -/
 
 public section

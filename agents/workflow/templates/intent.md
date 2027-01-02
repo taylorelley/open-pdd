@@ -6,6 +6,8 @@ Standards profile: <as recorded in open-pdd.toml by `open-pdd init`, for example
 
 Assurance level: <from the applicant's safety assessment; open-pdd does not assign it. "Not assigned" under the generic profile if there is none>.
 
+Protocol design: <needed or not needed>, because <the requirements about several components together, or that there are none>.
+
 ## 1. Intent items (the person's own words, verbatim)
 
 **INT-01.** The request:

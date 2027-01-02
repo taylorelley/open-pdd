@@ -79,6 +79,8 @@ fn version(cmd: &[&str], cwd: &Path) -> Option<String> {
     run(cmd, cwd)?
         .lines()
         .map(str::trim)
+        // Java prints the options it took from the environment first.
+        .filter(|l| !l.starts_with("Picked up "))
         .find(|l| l.chars().any(|c| c.is_ascii_digit()))
         .map(String::from)
 }
@@ -101,7 +103,8 @@ fn holder(dir: &Path, rel: &str) -> Option<PathBuf> {
 
 /// Check the project at `config`, or only the machine when there is none.
 /// `prover` says which tools to look for when there is no project yet.
-pub fn check(config: Option<&str>, prover: Option<&str>) -> Report {
+/// `design` also asks for the design tools.
+pub fn check(config: Option<&str>, prover: Option<&str>, design: bool) -> Report {
     let mut r = Report::default();
     let loaded = match Loaded::load(config) {
         Ok(l) => Some(l),
@@ -131,6 +134,9 @@ pub fn check(config: Option<&str>, prover: Option<&str>) -> Report {
         .or(loaded.as_ref().map(|l| l.cfg.backend.prover.clone()))
         .unwrap_or_else(|| "verus".into());
     tools(&mut r, &dir, &prover, loaded.as_ref());
+    if design || loaded.as_ref().is_some_and(|l| l.cfg.design.is_some()) {
+        design_tools(&mut r, &dir, loaded.as_ref());
+    }
     if let Some(l) = &loaded {
         project(&mut r, l);
     }
@@ -231,16 +237,76 @@ fn tools(r: &mut Report, dir: &Path, prover: &str, l: Option<&Loaded>) {
     }
 }
 
+/// Quint with what it runs: node for itself, java for TLC, and Veil.
+fn design_tools(r: &mut Report, dir: &Path, l: Option<&Loaded>) {
+    let install = match l {
+        Some(_) => format!("run `{} --design`", crate::find::setup_command(dir)),
+        None => "start or name a project, then run `open-pdd setup --design` there".to_string(),
+    };
+    for (cmd, flag, fix) in [
+        ("node", "--version", "install node 18 or newer, with npm"),
+        ("java", "-version", "install java 17 or newer"),
+    ] {
+        match version(&[cmd, flag], dir) {
+            Some(v) => r.ok(if v.starts_with(cmd) || cmd == "java" {
+                v
+            } else {
+                format!("{cmd} {v}")
+            }),
+            None => r.problem(format!("{cmd} is not installed; Quint needs it"), fix),
+        }
+    }
+    let pin = holder(dir, starter::QUINT.pin)
+        .and_then(|d| std::fs::read_to_string(d.join(starter::QUINT.pin)).ok())
+        .and_then(|t| pinned(&t, "QUINT_VERSION"));
+    if pin.is_none() {
+        r.problem(
+            format!(
+                "{} is missing, so Quint's version is not fixed",
+                starter::QUINT.pin
+            ),
+            install.clone(),
+        );
+    }
+    match (version(&["quint", "--version"], dir), pin) {
+        (None, _) => {
+            r.problem("quint is not installed or does not start", install);
+            return;
+        }
+        (Some(got), Some(want)) if got != want => r.problem(
+            format!("quint on PATH is {got}, not the pinned version {want}"),
+            install.clone(),
+        ),
+        (Some(got), Some(_)) => r.ok(format!("quint {got} (the pinned version)")),
+        (Some(got), None) => r.ok(format!("quint {got}")),
+    }
+    if run(&["quint", "veil", "status"], dir).is_some() {
+        r.ok("Veil is installed (proofs of designs, in Lean)");
+    } else {
+        let what = "Veil is not installed; it proves designs for every size";
+        let needed = l
+            .and_then(|l| l.cfg.design.as_ref())
+            .is_none_or(|d| d.checks.iter().any(|c| c.method == "veil"));
+        if needed {
+            r.problem(what, install);
+        } else {
+            r.note(what, install);
+        }
+    }
+}
+
 fn project(r: &mut Report, l: &Loaded) {
     let cfg = &l.cfg;
     r.ok(format!("{CONFIG_FILE} reads: {}", cfg.project.name));
-    let mut missing: Vec<&String> = cfg
+    let mut missing: Vec<&str> = cfg
         .sources
         .spec
         .iter()
         .chain(&cfg.sources.core)
         .chain([&cfg.requirements.file, &cfg.register.file])
         .chain(&cfg.lock.files)
+        .map(String::as_str)
+        .chain(cfg.design.iter().flat_map(|d| d.files()))
         .filter(|f| !l.resolve(f).is_file())
         .collect();
     missing.sort();

@@ -43,6 +43,192 @@ pub struct Config {
     /// gate. See docs/evidence.md.
     #[serde(default, rename = "evidence")]
     pub evidence: Vec<EvidenceCite>,
+    /// The design of a protocol between components, written in Quint and
+    /// checked by the `design` gate. Only for projects that have one.
+    #[serde(default)]
+    pub design: Option<Design>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Design {
+    #[serde(default, rename = "check")]
+    pub checks: Vec<DesignCheck>,
+    /// Executions of the design kept in the repository for tests to replay.
+    #[serde(default)]
+    pub traces: Option<DesignTraces>,
+}
+
+/// One run of Quint. The requirements it is for are the `[ID]`s in the
+/// comments of the properties it names.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesignCheck {
+    /// The Quint file, relative to this file.
+    pub file: String,
+    /// The module to check.
+    pub main: String,
+    /// "veil" (prove for every size), "tlc" (search every state of a finite
+    /// instance) or "simulate" (random runs, to show what can happen).
+    pub method: String,
+    #[serde(default)]
+    pub invariants: Vec<String>,
+    /// tlc only: temporal properties ("eventually").
+    #[serde(default)]
+    pub temporal: Vec<String>,
+    /// simulate only: situations that a run must reach.
+    #[serde(default)]
+    pub observations: Vec<String>,
+    /// veil only: the Lean file with the proofs.
+    #[serde(default)]
+    pub proofs: Option<String>,
+    /// "holds", or "violated" for a property that must be found false (a
+    /// wrong design kept to show that the check can fail).
+    #[serde(default = "holds")]
+    pub expect: String,
+    /// simulate only.
+    #[serde(default = "one")]
+    pub seed: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesignTraces {
+    pub file: String,
+    pub main: String,
+    /// Where the traces are kept, relative to this file.
+    pub dir: String,
+    #[serde(default = "one")]
+    pub seed: u64,
+    #[serde(default = "ten")]
+    pub count: u32,
+    #[serde(default = "twenty")]
+    pub max_steps: u32,
+}
+
+fn holds() -> String {
+    "holds".into()
+}
+fn one() -> u64 {
+    1
+}
+fn ten() -> u32 {
+    10
+}
+fn twenty() -> u32 {
+    20
+}
+
+/// How a `[[design.check]]` can be checked.
+pub const DESIGN_METHODS: &[&str] = &["veil", "tlc", "simulate"];
+
+impl DesignCheck {
+    /// Every property the check names.
+    pub fn properties(&self) -> impl Iterator<Item = &String> {
+        self.invariants
+            .iter()
+            .chain(&self.temporal)
+            .chain(&self.observations)
+    }
+
+    /// Whether a pass says that its properties hold of the design.
+    pub fn claims(&self) -> bool {
+        self.expect == "holds" && self.method != "simulate"
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let fail = |why: &str| {
+            Err(format!(
+                "[[design.check]] {} {}: {why}",
+                self.file, self.main
+            ))
+        };
+        quint_target(&self.file, &self.main)?;
+        if let Some(p) = self.properties().find(|p| !is_name(p)) {
+            return fail(&format!("{p:?} is not the name of a property"));
+        }
+        if !DESIGN_METHODS.contains(&self.method.as_str()) {
+            return fail(&format!(
+                "method {:?} is not one of {}",
+                self.method,
+                DESIGN_METHODS.join(", ")
+            ));
+        }
+        if !["holds", "violated"].contains(&self.expect.as_str()) {
+            return fail("expect must be \"holds\" or \"violated\"");
+        }
+        let kinds = [&self.invariants, &self.temporal, &self.observations];
+        if kinds.iter().filter(|k| !k.is_empty()).count() != 1 {
+            return fail(
+                "name properties under exactly one of invariants, temporal and observations",
+            );
+        }
+        if !self.temporal.is_empty() && self.method != "tlc" {
+            return fail("temporal properties need method = \"tlc\"");
+        }
+        if !self.observations.is_empty() && self.method != "simulate" {
+            return fail("observations need method = \"simulate\"");
+        }
+        let violated = self.expect == "violated";
+        if violated && (self.properties().count() != 1 || !self.observations.is_empty()) {
+            return fail("expect = \"violated\" needs exactly one invariant or temporal property");
+        }
+        match (self.method.as_str(), &self.proofs) {
+            ("veil", None) => fail("method = \"veil\" needs proofs, the Lean file"),
+            ("veil", Some(_)) if violated => {
+                fail("veil proves what holds; use tlc or simulate to find a violation")
+            }
+            ("veil", Some(_)) => Ok(()),
+            (_, Some(_)) => fail("proofs need method = \"veil\""),
+            ("simulate", None) if !violated && !self.invariants.is_empty() => {
+                fail("random runs cannot show that an invariant holds; use tlc or veil")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn is_name(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn quint_target(file: &str, main: &str) -> Result<(), String> {
+    if !file.ends_with(".qnt") {
+        return Err(format!("[design] file {file:?} is not a .qnt file"));
+    }
+    if !is_name(main) {
+        return Err(format!("[design] main {main:?} is not a module name"));
+    }
+    Ok(())
+}
+
+impl Design {
+    fn validate(&self) -> Result<(), String> {
+        if self.checks.is_empty() {
+            return Err("[design] has no [[design.check]]".into());
+        }
+        for c in &self.checks {
+            c.validate()?;
+        }
+        if let Some(t) = &self.traces {
+            quint_target(&t.file, &t.main)?;
+            if t.dir.trim().is_empty() || t.count == 0 || t.max_steps == 0 {
+                return Err("[design.traces] needs a dir, and count and max_steps above 0".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// The Quint and Lean files it names, each once.
+    pub fn files(&self) -> std::collections::BTreeSet<&str> {
+        self.checks
+            .iter()
+            .flat_map(|c| [Some(c.file.as_str()), c.proofs.as_deref()])
+            .chain([self.traces.as_ref().map(|t| t.file.as_str())])
+            .flatten()
+            .collect()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -202,6 +388,9 @@ impl Config {
                     t.min_caught
                 ));
             }
+        }
+        if let Some(d) = &self.design {
+            d.validate()?;
         }
         let mut ids = std::collections::BTreeSet::new();
         for e in &self.evidence {
@@ -625,6 +814,43 @@ assurance_level = "AL4"
         let cfg = parse(MINIMAL).unwrap();
         assert_eq!(cfg.profile().id(), DEFAULT_PROFILE);
         assert_eq!(DEFAULT_PROFILE, "generic");
+    }
+
+    #[test]
+    fn design_checks_that_could_mislead_are_rejected() {
+        let check = |rest: &str| {
+            parse(&format!(
+                "{MINIMAL}\n[[design.check]]\nfile = \"d.qnt\"\nmain = \"m\"\n{rest}"
+            ))
+            .map_err(|e| e.to_string())
+            .and_then(|c| c.validate())
+        };
+        for ok in [
+            "method = \"veil\"\nproofs = \"p.lean\"\ninvariants = [\"a\", \"b\"]",
+            "method = \"tlc\"\ntemporal = [\"a\"]\nexpect = \"violated\"",
+            "method = \"simulate\"\nobservations = [\"a\"]",
+            "method = \"simulate\"\ninvariants = [\"a\"]\nexpect = \"violated\"",
+        ] {
+            check(ok).unwrap();
+        }
+        for (bad, why) in [
+            ("method = \"simulate\"\ninvariants = [\"a\"]", "random runs"),
+            ("method = \"veil\"\ninvariants = [\"a\"]", "needs proofs"),
+            ("method = \"tlc\"\ninvariants = [\"--x\"]", "not the name"),
+            ("method = \"tlc\"", "exactly one of"),
+            (
+                "method = \"veil\"\nproofs = \"p\"\ntemporal = [\"a\"]",
+                "temporal",
+            ),
+            (
+                "method = \"tlc\"\ninvariants = [\"a\", \"b\"]\nexpect = \"violated\"",
+                "exactly one invariant",
+            ),
+            ("method = \"apalache\"\ninvariants = [\"a\"]", "not one of"),
+        ] {
+            let e = check(bad).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
     }
 
     #[test]

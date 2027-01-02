@@ -18,6 +18,7 @@ WORKFLOW = (ROOT / ".github/workflows/verify.yml").read_text()
 class Rules(unittest.TestCase):
     def test_control_grant_runs_only_for_its_own_files(self):
         self.assertIn("control-grant", C.jobs_for(["examples/control-grant/core/src/verified.rs"]))
+        self.assertIn("control-grant", C.jobs_for(["toolchain/quint/package-lock.json"]))
         for path in ("crates/open-pdd/src/main.rs", "toolchain/verus.env", "Cargo.lock", "README.md",
                      ".github/workflows/verify.yml", "examples/sector-handover/src/spec.rs", "new-file"):
             self.assertNotIn("control-grant", C.jobs_for([path]), path)
