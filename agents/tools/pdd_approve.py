@@ -1030,8 +1030,13 @@ def tui_all(crate: pathlib.Path, opts: dict, who: dict):
     if need:
         raise Refuse(f"ALL is for the generic profile; here each review is separate ({need}).")
     data = load(crate)
-    if data["approvals"] or (crate / "pdd.lock").exists():
-        raise Refuse("ALL is only for the first approval. Files are already approved or locked here: change them "
+    # `open-pdd lock` on its own records hashes but no review. ALL may add the
+    # review while every locked file is still as it was locked.
+    drift = drift_problem(crate, set())
+    if drift:
+        raise Refuse(drift)
+    if data["approvals"]:
+        raise Refuse("ALL is only for the first approval. Files are already approved here: change them "
                      "through a change request, or approve one review at a time.")
     missing = [f for fs in default_files(crate).values() for f in fs if not (crate / f).is_file()]
     if missing:
@@ -1612,8 +1617,22 @@ def cmd_tui(argv: list[str]) -> int:
 
 # ---------------------------------------------------------------- verify and status
 
+def waiting_reviews(crate: pathlib.Path, data: dict | None = None) -> list[str]:
+    """What waits for a first review in a crate where nobody has approved
+    anything (a new starter project, say). No stage was skipped there, so
+    `status` calls it waiting, not a problem. `verify` still fails on it."""
+    data = load(crate) if data is None else data
+    if any(data.get(k) for k in ("approvals", "signoffs", "decisions", "code_reviews")):
+        return []
+    return [f"{r}: {', '.join(fs)}" for r, fs in default_files(crate).items()
+            if any(stage_reached(crate, x) for x in REQUIRED_BY[r])]
+
+
 def check(crate: pathlib.Path, allow_simulated: bool = False,
-          require_code_review: bool = False) -> tuple[list[str], list[str]]:
+          require_code_review: bool = False, split_waiting: bool = False) -> tuple[list[str], list[str]]:
+    """(what the records say, what is wrong with them). With `split_waiting`
+    the second list leaves out what waiting_reviews() reports, for a caller
+    that shows that separately."""
     data = load(crate)
     lines, errors = [], []
     defaults = default_files(crate)
@@ -1725,7 +1744,12 @@ def check(crate: pathlib.Path, allow_simulated: bool = False,
             lines.append(f"{p.stem}  open{' with a proposal' if has else ''}: decide with "
                          f"/pdd-approve {crate} {p.stem} accept|reject")
     latest = locked_files(data)
-    for review, needed_by in REQUIRED_BY.items():
+    waiting = waiting_reviews(crate, data)
+    if waiting and not split_waiting:
+        errors += [f"no {w.split(':')[0]} approval recorded: a person has yet to review{w.split(':', 1)[1]}"
+                   for w in waiting]
+        errors.append("nothing is approved here yet; a person approves with /pdd-approve (docs/agents.md section 3.1)")
+    for review, needed_by in () if waiting else REQUIRED_BY.items():
         reached = [x for x in needed_by if stage_reached(crate, x)]
         if reached:
             for f in defaults[review]:
@@ -1756,9 +1780,11 @@ def stage_reached(crate: pathlib.Path, artefact: str) -> bool:
 
 def cmd_status(args) -> int:
     crate = pathlib.Path(args.crate)
-    lines, errors = check(crate, allow_simulated=True)
+    lines, errors = check(crate, allow_simulated=True, split_waiting=True)
     print(f"Mode: {'human' if human_mode_reason(crate) else 'autonomous'}")
     print("\n".join(lines))
+    for w in waiting_reviews(crate):
+        print(f"WAITING for review {w}")
     for e in errors:
         print(f"PROBLEM: {e}")
     return 0

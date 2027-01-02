@@ -63,9 +63,9 @@ printf '{"tool":"edit","args":{"filePath":"examples/flight-plan-validator/src/sp
 ```sh
 cargo install --path crates/open-pdd --locked
 cd /path/to/your/repo
-open-pdd --config my-crate init --starter --ci --name "My crate" --package my-crate
+open-pdd --config my-crate init --starter --ci
 open-pdd --config my-crate doctor          # what is missing on this machine, and how to get it
-open-pdd --config my-crate check --all     # every gate; only spec-lock fails, until you approve the spec
+open-pdd --config my-crate check --all     # every gate; spec-lock waits until you approve the spec
 ```
 
 `--starter` writes a small working project (a rate limiter: requirements, spec, proved code, tests and planted bugs) for you to change into yours. Add `--prover kani` or `--prover frama-c` for the others. `--ci` writes a GitHub Actions workflow that runs every gate on every crate.

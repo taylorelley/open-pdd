@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the open-pdd gates for one crate and print what each one said.
 
-Usage: pdd_gates.py <crate> [gate ...] [--all] [--json]
+Usage: pdd_gates.py <crate> [gate ...] [--all] [--verbose] [--json]
 
 Gates, in order:
   spec          pdd_spec.py check             spec well formed before R2: English and IDs,
@@ -27,6 +27,9 @@ when the CLI's interface grows.
 The CLI is found as `open-pdd` on PATH, then target/release or target/debug
 in the workspace, then built with `cargo build -q -p open-pdd` if this is the
 open-pdd repository. Set OPEN_PDD to override.
+
+Prints one line per gate, then what each gate that failed or warned found.
+Name a gate, or give --verbose, for everything it printed.
 
 With --json, prints one JSON object instead of text: {"crate", "status"
 ("pass": every gate passed; "incomplete": none failed but some did not
@@ -220,8 +223,18 @@ def overall(states) -> str:
 def skip_why(out: str) -> str | None:
     """Why the CLI itself skipped a gate (`SKIP  coverage  not configured`), or None."""
     # The first result line is the gate's own; anything later could be quoted output.
-    m = re.search(r"^\s+(PASS|FAIL|SKIP)\s+\S+\s+(.*)$", out, re.M)
+    m = re.search(r"^\s+(PASS|FAIL|WAIT|SKIP)\s+\S+\s+(.*)$", out, re.M)
     return m.group(2) if m and m.group(1) == "SKIP" else None
+
+
+def findings(out: str, state: str) -> str:
+    """What to show of a gate's output: everything it found if it failed, and
+    its warnings and notes if it passed."""
+    lines = [l for l in out.splitlines()
+             if l.strip() and not re.match(r"open-pdd check: |Result: |`open-pdd explain ", l)]
+    if state != "FAILED":
+        lines = [l for l in lines if re.match(r"\s*(warning|note):", l)]
+    return "\n".join("  " + l.strip() for l in lines)
 
 
 def main() -> int:
@@ -237,6 +250,8 @@ def main() -> int:
     explicit = bool(args[1:]) or "--all" in flags
     py = sys.executable
     as_json = "--json" in flags
+    verbose = "--verbose" in flags or bool(args[1:])
+    outputs: dict[str, str] = {}
     marks: dict[str, tuple | None] = {}  # the verify/test output file as it was before each run
     results = []
     details: dict[str, dict] = {}
@@ -256,8 +271,10 @@ def main() -> int:
                 details[gate]["skipped"] = True
             if report is not None and gate in ("verify", "test"):
                 details[gate]["output"] = gate_output(crate, gate, marks.get(gate))
-        else:
+        elif verbose:
             print(f"===== {title} =====\n{out}\n")
+        else:
+            outputs[gate] = out
 
     have = stage_files(crate)
 
@@ -294,8 +311,8 @@ def main() -> int:
                 skip(gate, "no src/spec.rs yet (stage 2)")
                 continue
             if gate in ("verify", "mutate") and not verifier_available(crate, gate):
-                skip(gate, "Verus is not installed here; pending until a CI run covering this crate and commit, "
-                           "or a machine with Verus, produces the record")
+                skip(gate, "the prover is not installed here (`open-pdd doctor`); pending until CI, or a machine "
+                           "that has it, runs this crate and commit")
                 continue
             if gate in ("mutate", "coverage", "mutate-tested") and not explicit:
                 skip(gate, "slow; run with --all or name it")
@@ -340,9 +357,14 @@ def main() -> int:
                           "gates": [{"gate": g, "status": st, "why": why, **details.get(g, {})}
                                     for g, st, why in results]}, indent=2))
         return 1 if failed else 0
-    print("===== summary =====")
+    print("===== summary =====" if verbose else f"Gates for {rel}:")
     for gate, state, why in results:
-        print(f"{gate:13} {state:8} {why}")
+        print(f"{gate:13} {state:8} {why}".rstrip())
+    for gate, state, _ in results:
+        found = findings(outputs.get(gate, ""), state)
+        if found:
+            print(f"\n{gate} {state}:\n{found}")
+    print()
     skipped = [g for g, state, _ in results if state == "skipped"]
     print({"pass": "ALL PASSED", "fail": "FAILED",
            "incomplete": f"INCOMPLETE: no gate failed, but these did not run: {', '.join(skipped)}"}[status])

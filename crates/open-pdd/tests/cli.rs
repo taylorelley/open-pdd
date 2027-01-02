@@ -1,0 +1,159 @@
+//! What a person meets at the command line: help, mistakes, and a first
+//! project, run as a new user runs them.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static N: AtomicUsize = AtomicUsize::new(0);
+
+struct Dir(PathBuf);
+impl Dir {
+    fn new() -> Self {
+        let d = std::env::temp_dir().join(format!(
+            "open-pdd-cli-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Dir(d)
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Exit code, and stdout and stderr together.
+fn pdd(dir: &Path, args: &[&str]) -> (Option<i32>, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_open-pdd"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    (o.status.code(), text)
+}
+
+fn git_init(dir: &Path) {
+    let o = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir)
+        .output();
+    assert!(o.unwrap().status.success());
+}
+
+#[test]
+fn a_mistake_gets_one_line_with_a_suggestion() {
+    let d = Dir::new();
+    for (args, says) in [
+        (vec!["chekc"], "Did you mean check?"),
+        (vec!["check", "--al"], "Did you mean --all?"),
+        (vec!["check", "--gate", "trcae"], "Did you mean trace?"),
+        (vec!["explain", "contrcat"], "Did you mean contract?"),
+        (vec!["check", "--starter"], "does not apply to check"),
+        (vec!["profiles", "extra"], "unexpected argument extra"),
+        (vec!["deploy"], "open-pdd --help"),
+    ] {
+        let (code, text) = pdd(&d.0, &args);
+        assert_eq!(code, Some(2), "{args:?}: {text}");
+        assert!(text.contains(says), "{args:?}: {text}");
+        assert_eq!(text.lines().count(), 1, "{args:?}: {text}");
+    }
+}
+
+#[test]
+fn help_is_for_the_command_that_was_asked_about() {
+    let d = Dir::new();
+    for args in [
+        &["check", "--help"][..],
+        &["--config", "x", "check", "-h"],
+        &["help", "check"],
+    ] {
+        let (code, text) = pdd(&d.0, args);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(
+            text.contains("--baseline") && !text.contains("--starter"),
+            "{text}"
+        );
+    }
+    assert!(pdd(&d.0, &["--help"]).1.contains("Every day"));
+    assert_eq!(pdd(&d.0, &["help", "chekc"]).0, Some(2));
+}
+
+#[test]
+fn completions_are_valid_shell() {
+    let d = Dir::new();
+    let (code, script) = pdd(&d.0, &["completions", "bash"]);
+    assert_eq!(code, Some(0));
+    std::fs::write(d.0.join("c.bash"), &script).unwrap();
+    let o = Command::new("bash")
+        .args(["-c", ". ./c.bash; COMP_WORDS=(open-pdd explain tr); COMP_CWORD=2; _open_pdd; echo \"${COMPREPLY[@]}\""])
+        .current_dir(&d.0)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "trace", "{o:?}");
+    assert!(pdd(&d.0, &["completions", "fish"]).1.contains("-a explain"));
+    assert_eq!(pdd(&d.0, &["completions", "tcsh"]).0, Some(2));
+}
+
+#[test]
+fn a_starter_needs_no_names_and_then_only_waits_for_approval() {
+    let d = Dir::new();
+    git_init(&d.0);
+    let (code, text) = pdd(&d.0, &["--config", "flow-limit", "init", "--starter"]);
+    assert_eq!(code, Some(0), "{text}");
+    let toml = std::fs::read_to_string(d.0.join("flow-limit/open-pdd.toml")).unwrap();
+    assert!(toml.contains("package = \"flow-limit\""), "{toml}");
+
+    let (code, text) = pdd(&d.0, &["--config", "flow-limit", "check"]);
+    assert_eq!(code, Some(1), "waiting is not a pass: {text}");
+    assert!(text.contains("WAIT  spec-lock"), "{text}");
+    assert!(!text.contains("FAIL") && !text.contains("error:"), "{text}");
+    let (_, json) = pdd(&d.0, &["--config", "flow-limit", "check", "--json"]);
+    assert!(json.contains("\"awaiting_approval\": true"), "{json}");
+    assert!(json.contains("\"status\": \"fail\""), "{json}");
+
+    // doctor runs git in the crate: the results directory is ignored there.
+    let (_, text) = pdd(&d.0, &["--config", "flow-limit", "doctor"]);
+    assert!(!text.contains("does not ignore"), "{text}");
+}
+
+#[test]
+fn a_lock_file_that_was_lost_is_a_failure_not_a_wait() {
+    let d = Dir::new();
+    git_init(&d.0);
+    pdd(&d.0, &["--config", "a", "init", "--starter"]);
+    std::fs::write(d.0.join("a/approvals.json"), "{\"approvals\": []}\n").unwrap();
+    let (code, text) = pdd(&d.0, &["--config", "a", "check", "--gate", "spec-lock"]);
+    assert_eq!(code, Some(1));
+    assert!(text.contains("FAIL  spec-lock"), "{text}");
+    assert!(text.contains("lock file missing"), "{text}");
+}
+
+#[test]
+fn a_missing_prover_is_reported_once_and_still_fails() {
+    let d = Dir::new();
+    pdd(&d.0, &["--config", "a", "init", "--starter"]);
+    let toml = d.0.join("a/open-pdd.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let text = text.replace(
+        "[\"cargo\", \"verus\", \"verify\", \"-p\", \"a\"]",
+        "[\"no-such-prover-here\"]",
+    );
+    assert!(text.contains("no-such-prover-here"));
+    std::fs::write(&toml, text).unwrap();
+    let (code, out) = pdd(
+        &d.0,
+        &[
+            "--config", "a", "check", "--gate", "verify", "--gate", "mutate",
+        ],
+    );
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("Verus is not installed"), "{out}");
+    assert!(out.contains("no mutant was tried"), "{out}");
+    assert_eq!(out.matches("error:").count(), 2, "{out}");
+}

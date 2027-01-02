@@ -812,6 +812,29 @@ class IdentityAndR1Tests(Base):
             "## 5. Sign-off", "## 4. Open questions\n\nNone. <!-- - a commented-out item -->\n\n## 5. Sign-off"))
         self.assertEqual(self.approve("R1").returncode, 0)
 
+    def test_a_project_nobody_has_approved_waits_and_has_no_problems(self):
+        """What `init --starter` writes: every stage's files, and no review yet."""
+        (self.crate / "trusted.md").write_text(TRUSTED)
+        (self.crate / "src" / "verified.rs").write_text("// code\n")
+        st = run([sys.executable, str(APPROVE), "status", "examples/demo"], self.root)
+        self.assertNotIn("PROBLEM", st.stdout)
+        for review in ("R1: intent.md", "R2: src/spec.rs, open-pdd.toml", "R3: trusted.md"):
+            self.assertIn(f"WAITING for review {review}", st.stdout)
+        # Waiting is still not approved.
+        v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
+        self.assertEqual(v.returncode, 1)
+        self.assertIn("no R3 approval recorded", v.stdout)
+
+    def test_gate_runner_lists_each_gate_once_and_details_only_what_needs_attention(self):
+        r = run([sys.executable, str(APPROVE.parent / "pdd_gates.py"), "examples/demo"], self.root,
+                env={"OPEN_PDD": "/bin/true"})
+        self.assertNotIn("=====", r.stdout)
+        self.assertRegex(r.stdout, r"(?m)^spec +passed")
+        self.assertRegex(r.stdout, r"(?m)^approvals FAILED:\n  Approvals|^approvals +passed")
+        v = run([sys.executable, str(APPROVE.parent / "pdd_gates.py"), "examples/demo", "--verbose"], self.root,
+                env={"OPEN_PDD": "/bin/true"})
+        self.assertIn("===== spec =====", v.stdout)
+
     def test_stub_register_from_init_is_not_a_later_stage(self):
         self.approve("R1")
         (self.crate / "trusted.md").write_text("# Trusted register: Demo\n\nNo entries yet.\n")

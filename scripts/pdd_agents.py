@@ -175,8 +175,6 @@ def render(target: pathlib.Path) -> dict[str, str]:
             files[rel] = (SRC.parent / rel).read_text(encoding="utf-8")
     if not (target / "pdd-agent.json").exists():
         cfg = json.loads((SRC / "adapters" / "pdd-agent.default.json").read_text(encoding="utf-8"))
-        if not p["in_place"]:
-            cfg["open_pdd_root"] = str(SRC.parent)
         files["pdd-agent.json"] = json.dumps(cfg, indent=2) + "\n"
     return files
 
