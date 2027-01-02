@@ -4,6 +4,8 @@ All notable changes to open-pdd are listed here. The project has not yet had a s
 
 ## Unreleased
 
+## 0.2.0
+
 Some projects that passed before will now fail. Each new failure is something the gates did not notice until now.
 
 ### Security
