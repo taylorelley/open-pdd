@@ -21,6 +21,15 @@ pub struct Run {
 
 pub fn run_command(cmd: &[String], cwd: &Path) -> Result<Run, String> {
     let (prog, args) = cmd.split_first().ok_or("empty command")?;
+    // Starting a program in a directory that is not there fails with the same
+    // error as a program that is not there.
+    if !cwd.is_dir() {
+        return Err(format!(
+            "could not run `{}`: the directory `{}` does not exist",
+            cmd.join(" "),
+            cwd.display()
+        ));
+    }
     let out = Command::new(prog)
         .args(args)
         .current_dir(cwd)
@@ -102,18 +111,28 @@ pub fn verify(p: &Project) -> GateResult {
         }
     });
     if prover_missing(&first) {
-        if let Ok(r) = &first {
-            save(l, "verify-output.txt", &r.output);
-        }
+        // A command of the project's own may be what is missing: say which.
+        let why = match &first {
+            Ok(r) => {
+                save(l, "verify-output.txt", &r.output);
+                String::new()
+            }
+            Err(e) => format!("{e}. "),
+        };
         let name = backend.display_name();
         let hint = backend.install_hint();
-        f.error("", format!("nothing was proved. {hint}"));
+        f.error("", format!("nothing was proved. {why}{hint}"));
         return f.into_result("verify", format!("{name} is not installed"), json!(null));
     }
     let run = match first {
         Ok(r) => r,
         Err(e) => {
-            f.error("", format!("{e}. {}", backend.install_hint()));
+            let hint = if ws.is_dir() {
+                backend.install_hint()
+            } else {
+                "Check `workspace` under [project] in open-pdd.toml.".into()
+            };
+            f.error("", format!("{e}. {hint}"));
             return f.into_result(
                 "verify",
                 format!("{} did not run", backend.display_name()),

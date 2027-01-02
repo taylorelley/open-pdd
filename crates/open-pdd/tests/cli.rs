@@ -154,6 +154,7 @@ fn a_missing_prover_is_reported_once_and_still_fails() {
     );
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("Verus is not installed"), "{out}");
+    assert!(out.contains("could not run `no-such-prover-here`"), "{out}");
     assert!(out.contains("no mutant was tried"), "{out}");
     assert_eq!(out.matches("error:").count(), 2, "{out}");
 }
@@ -245,4 +246,23 @@ fn status_shows_every_project_and_the_next_command() {
     let one = text(&open_pdd_in(&root.join("a/src"), &["status"]).stdout);
     assert!(!one.contains("b (b)"), "{one}");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_missing_workspace_is_not_a_missing_prover() {
+    let d = Dir::new();
+    pdd(&d.0, &["--config", "a", "init", "--starter"]);
+    let toml = d.0.join("a/open-pdd.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let mut doc: toml::Value = toml::from_str(&text).unwrap();
+    doc["project"]
+        .as_table_mut()
+        .unwrap()
+        .insert("workspace".into(), "no-such-directory".into());
+    std::fs::write(&toml, toml::to_string(&doc).unwrap()).unwrap();
+    let (code, out) = pdd(&d.0, &["--config", "a", "check", "--gate", "verify"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("no-such-directory` does not exist"), "{out}");
+    assert!(out.contains("`workspace`"), "{out}");
+    assert!(!out.contains("not installed"), "{out}");
 }
