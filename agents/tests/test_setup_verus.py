@@ -79,5 +79,42 @@ class SetupVerusPreflight(unittest.TestCase):
         self.assertFalse(self.install.exists())
 
 
+@unittest.skipUnless(os.uname().sysname == "Linux", "pretends to be macOS with a fake uname")
+class SetupVerusOnMacOS(SetupVerusPreflight):
+    """The same checks as macOS would run them: its uname, and shasum for sha256sum.
+
+    Set BASH32 to a bash 3.2, the version macOS ships, to run the script with it.
+    """
+
+    def setUp(self):
+        super().setUp()
+        if os.environ.get("BASH32"):
+            (self.bin / "bash").unlink()
+            (self.bin / "bash").symlink_to(os.environ["BASH32"])
+        (self.bin / "uname").unlink()
+        self.stub("uname", 'case "$1" in -s) echo Darwin;; -m) echo arm64;; esac')
+
+    def stub(self, tool, body):
+        f = self.bin / tool
+        f.write_text(f"#!{shutil.which('sh')}\n{body}\n")
+        f.chmod(0o755)
+
+    def test_the_macos_archive_is_checked_against_its_own_checksum(self):
+        for tool in ("cut", "rm", "mv", "sed", "head", "chmod"):
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        self.fake("rustup", "unzip")
+        self.stub("curl", 'echo "$@" >> "$HOME/asked"; while [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done')
+        self.stub("shasum", 'echo "0000  $3"')
+        out = self.run_script(SETUP_VERUS_MIN_FREE_MB="1")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("SHA-256 mismatch", out.stderr)
+        self.assertIn("arm64-macos.zip", (self.tmp / "asked").read_text())
+        # Not the Linux checksum that verus.env pins.
+        pins = (REPO / "toolchain" / "verus.env").read_text()
+        want = next(l.split()[1] for l in out.stderr.splitlines() if l.strip().startswith("expected"))
+        self.assertRegex(want, r"^[0-9a-f]{64}$")
+        self.assertNotIn(want, pins)
+
+
 if __name__ == "__main__":
     unittest.main()

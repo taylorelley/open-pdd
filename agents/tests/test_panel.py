@@ -10,11 +10,15 @@ keep approval a person's act.
 """
 
 import json
+import os
 import pathlib
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
+import tomllib
 import unittest
 from unittest import mock
 
@@ -22,6 +26,10 @@ from test_agent_tools import AGENTS, APPROVE, AUTHOR, CHANGE, CR_MD, INTENT, REV
 
 PANEL = AGENTS / "tools" / "pdd_panel.py"
 ROOT = AGENTS.parent
+
+
+sys.path.insert(0, str(PANEL.parent))
+import pdd_panel  # noqa: E402
 
 
 class PanelTests(Base):
@@ -60,6 +68,29 @@ class PanelTests(Base):
         self.assertEqual((c["stage"]["id"], c["stage"]["blocked"]), ("blocked", True))
         self.assertTrue(any("changed since its R1 approval" in p for p in c["problems"]))
 
+    def test_every_stage_says_what_to_type(self):
+        r = run([sys.executable, str(PANEL), "status", "examples/demo"], self.root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("requirements \u25cf", r.stdout)
+        self.assertIn("Next: Read the", r.stdout)
+        self.assertIn('/pdd-approve examples/demo R1 author="Name <email>"', r.stdout)
+        self.assertNotIn("recorded, but the crate has moved past", r.stdout)
+        # A project without the agent tools is told the command it has.
+        st = {"id": "R1", "who": "person", "next": ""}
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, OPEN_PDD_EMBEDDED="1"):
+            self.assertEqual(pdd_panel.command(st, "a", pathlib.Path(d), True, []), "open-pdd lock a")
+
+    def test_results_of_open_pdd_check_count_until_a_file_changes(self):
+        cfg = tomllib.loads((self.crate / "open-pdd.toml").read_text())
+        d = pdd_panel.results_dir(self.crate, cfg)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "test.json").write_text(json.dumps({"gate": "test", "status": "pass", "summary": "4 passed"}))
+        later = time.time() + 5
+        os.utime(d / "test.json", (later, later))
+        self.assertEqual(pdd_panel.gate_status(pdd_panel.gate_results(self.crate, cfg), "test"), "passed")
+        os.utime(self.crate / "intent.md", (later + 5, later + 5))
+        self.assertIsNone(pdd_panel.gate_status(pdd_panel.gate_results(self.crate, cfg), "test"))
+
     def test_an_approved_file_that_is_gone_does_not_count_as_approved(self):
         self.assertEqual(self.approve("R1").returncode, 0)
         (self.crate / "intent.md").unlink()
@@ -75,7 +106,6 @@ class PanelTests(Base):
 
     def test_stage_from_gate_results(self):
         sys.path.insert(0, str(AGENTS / "tools"))
-        import pdd_panel
         revs = [{"review": r, "state": "approved", "files": []} for r in ("R1", "R2", "R3")]
         lock = {"present": True, "files": []}
         for f in ("intent.md", "src/spec.rs", "spec-review.md", "trusted.md", "src/verified.rs", "mutants.json"):

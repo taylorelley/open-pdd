@@ -3,7 +3,7 @@
 
 Usage:
   pdd_panel.py crates    [--root DIR]
-  pdd_panel.py status    [CRATE ...] [--root DIR] [--json]
+  pdd_panel.py status    [CRATE ...] [--root DIR] [--json | --all]
   pdd_panel.py run       CRATE [fast|all|GATE ...]
   pdd_panel.py show      CRATE ITEM
   pdd_panel.py receipt   CRATE
@@ -21,7 +21,8 @@ call it back; docs/agents.md section 3.4 describes them.
               their evidence labels, the trusted register and its sign-offs,
               change requests and agent proposals, the receipt, problems the
               approvals check found, the last gate run, and the actions a
-              person can take. Text by default, JSON with --json.
+              person can take. A short text with the next step by default,
+              every item with --all, JSON with --json. `open-pdd status` is this.
   run         run the gates (pdd_gates.py --json) and keep the result in the
               crate's results directory (pdd/results/panel-gates.json, not
               tracked) so status can show it. `fast` (the default) is every
@@ -252,11 +253,62 @@ def lock_state(crate: pathlib.Path, cfg: dict) -> dict:
 
 
 def gate_cache(crate: pathlib.Path, cfg: dict) -> dict | None:
+    """The last gate results a panel kept."""
     p = results_dir(crate, cfg) / CACHE
     try:
         return json.loads(read(p)) if p.exists() else None
     except ValueError:
         return None
+
+
+def last_changed(crate: pathlib.Path, cfg: dict) -> float:
+    """When anything a gate reads last changed."""
+    src = cfg.get("sources", {})
+    names = ["open-pdd.toml", "Cargo.toml", cfg.get("requirements", {}).get("file", "intent.md"),
+             cfg.get("register", {}).get("file", "trusted.md"), cfg.get("lock", {}).get("file", "pdd.lock"),
+             cfg.get("mutate", {}).get("file", "mutants.json"), src.get("src", "src"),
+             *src.get("spec", []), *src.get("core", []), *src.get("tests", ["tests"])]
+    newest = 0.0
+    for n in names:
+        p = crate / n
+        for f in [p, *p.rglob("*")] if p.is_dir() else [p]:
+            with contextlib.suppress(OSError):
+                newest = max(newest, f.stat().st_mtime)
+    return newest
+
+
+CLI_STATUS = {"pass": "passed", "fail": "FAILED", "skipped": "skipped"}
+
+
+def gate_results(crate: pathlib.Path, cfg: dict) -> dict | None:
+    """The newest result of each gate: what a panel kept, or what `open-pdd
+    check` left in the results directory since. A CLI result older than the
+    files it was about says nothing about them, so it is left out."""
+    cache = gate_cache(crate, cfg)
+    try:
+        ran = datetime.datetime.fromisoformat((cache or {}).get("ran_at", "")).timestamp()
+    except ValueError:
+        ran = 0.0
+    changed = last_changed(crate, cfg)
+    found = {g["gate"]: g for g in (cache or {}).get("gates", []) if "gate" in g}
+    newest = 0.0
+    for gate in gates.CLI:
+        p = results_dir(crate, cfg) / f"{gate}.json"
+        try:
+            when, r = p.stat().st_mtime, json.loads(read(p))
+        except (OSError, ValueError):
+            continue
+        if when <= max(changed, ran) or r.get("awaiting_approval") or r.get("status") not in CLI_STATUS:
+            continue
+        newest = max(newest, when)
+        found[gate] = {"gate": gate, "status": CLI_STATUS[r["status"]], "why": r.get("summary", ""),
+                       "summary": r.get("summary", ""), "findings": r.get("findings", [])}
+    if not newest:
+        return cache
+    at = datetime.datetime.fromtimestamp(newest).astimezone().isoformat(timespec="seconds")
+    rows = sorted(found.values(), key=lambda g: gates.ORDER.index(g["gate"]) if g["gate"] in gates.ORDER else 99)
+    return {**(cache or {"crate": crate.name}), "gates": rows, "ran_at": at,
+            "status": gates.overall(g.get("status") for g in rows)}
 
 
 def receipt_state(crate: pathlib.Path, root: pathlib.Path, cfg: dict) -> dict:
@@ -330,7 +382,7 @@ def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], loc
                   who="person")
     if not have["src/spec.rs"]:
         return st("2", "Stage 2: no spec yet", "/pdd-spec")
-    if not (crate / "spec-review.md").exists():
+    if not (crate / "spec-review.md").exists() and rv["R2"]["state"] not in settled:
         return st("2a", "Stage 2a: spec not checked", "/pdd-spec-check")
     if rv["R2"]["state"] not in settled:
         return st("R2", "Waiting on review R2 (spec)", f"a person reviews and approves R2 for {name}",
@@ -344,7 +396,7 @@ def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], loc
         return st("lock", "Waiting on the lock", f"the approver runs open-pdd --config {name} lock", who="person")
     if not have["src/verified.rs"]:
         return st("4", "Stages 4 and 5: no verified code yet", "/pdd-prove")
-    if cache is None:
+    if cache is None or gate_status(cache, "verify") is None:
         return st("gates", "Stages 4 to 8: gates not run from the panel yet", "run the gates", who="anyone")
     for g in ("verify", "contract", "escape-hatch"):
         if gate_status(cache, g) == "FAILED":
@@ -429,7 +481,7 @@ def crate_status(crate: pathlib.Path, root: pathlib.Path, with_receipt: bool = T
     reg = register(crate, cfg)
     crs = change_requests(crate)
     lock = lock_state(crate, cfg)
-    cache = gate_cache(crate, cfg)
+    cache = gate_results(crate, cfg)
     if with_receipt:
         receipt = receipt_state(crate, root, cfg)
     else:
@@ -445,13 +497,20 @@ def crate_status(crate: pathlib.Path, root: pathlib.Path, with_receipt: bool = T
     light = not (data.get("approvals") or lock["present"] or approvals.independence_required(crate)
                  or approvals.signatures_required(crate)) and gates.stage_files(crate)["src/spec.rs"] and \
         approvals.stage_reached(crate, "trusted.md")
+    st = stage(crate, cfg, revs, crs, lock, cache, receipt, autonomous, r7)
+    if lock["present"] and not data.get("approvals") and not tools_installed(root):
+        # `open-pdd lock` without the agent tools: the lock is the approval, and it names nobody.
+        locked = [dict(r, state="approved") if r["state"] == "pending" else r for r in revs]
+        st = stage(crate, cfg, locked, crs, lock, cache, receipt, autonomous, None)
+        problems = []
+    st["command"] = command(st, rel, root, light, crs)
     return {
         "mode": "autonomous" if autonomous else "human",
         "path": rel,
         "name": project.get("name") or crate.name,
         "profile": project.get("profile") or "generic (default)",
         "signed_approvals_required": approvals.signatures_required(crate),
-        "stage": stage(crate, cfg, revs, crs, lock, cache, receipt, autonomous, r7),
+        "stage": st,
         "reviews": revs,
         "code_review": {k: r7[k] for k in ("state", "files", "changed")},
         "lock": lock,
@@ -464,6 +523,40 @@ def crate_status(crate: pathlib.Path, root: pathlib.Path, with_receipt: bool = T
         "problems": problems,
         "actions": actions(rel, revs, reg, crs, lock, cfg, autonomous, r7, light),
     }
+
+
+def tools_installed(root: pathlib.Path) -> bool:
+    """Whether /pdd-approve is there to be typed. `open-pdd status` brings its
+    own copy of this file, which says nothing about the project."""
+    return not os.environ.get("OPEN_PDD_EMBEDDED") or any((root / d / "tools" / "pdd_approve.py").is_file() for d in ("pdd/agent", "agents"))
+
+
+def command(st: dict, rel: str, root: pathlib.Path, light: bool, crs: list[dict]) -> str:
+    """What to type next, exactly, or "" when there is nothing to type."""
+    author = 'author="Name <email>"'
+    sid = st["id"]
+    if st["who"] == "agent" and sid in ("decision", "R1", "R2", "R3", "R7", "lock", "blocked"):
+        return f"/pdd-auto {rel}" if sid != "blocked" or "pdd_auto" in st["next"] else f"/pdd-change-request {rel}"
+    if sid in ("R1", "R2", "R3", "lock") and not tools_installed(root):
+        return f"open-pdd lock {rel}"
+    if sid == "R1" and light:
+        return f"/pdd-approve {rel} ALL {author}"
+    if sid in ("R1", "R2", "R3", "R7"):
+        return f"/pdd-approve {rel} {sid} {author}"
+    if sid == "lock":
+        return f"open-pdd lock {rel}"
+    if sid == "decision":
+        return f"/pdd-approve {rel} {next(c['id'] for c in crs if c['open'])} accept (or reject)"
+    if sid == "gates":
+        return f"open-pdd check {rel} --all"
+    if sid == "6m":
+        return f"open-pdd check {rel} --gate mutate"
+    if sid == "8":
+        return f"open-pdd receipt {rel}"
+    if sid in ("done", "done*"):
+        return ""
+    m = re.search(r"/pdd-[a-z-]+", st["next"])
+    return f"{m.group(0)} {rel}" if m else ""
 
 
 def status(root: pathlib.Path, crates: list[pathlib.Path], with_receipt: bool = True) -> dict:
@@ -489,6 +582,83 @@ def summary_line(c: dict) -> str:
     if waiting:
         parts.append(f"{waiting} decision(s) for a person")
     return "; ".join(parts)
+
+
+DONE, WAITS, BROKEN, TODO = "\u2713", "\u25cf", "\u2717", "\u00b7"
+REVIEW_NAMES = {"R1": "requirements", "R2": "spec", "R3": "trusted register"}
+
+
+def steps(c: dict) -> list[tuple[str, str]]:
+    """The workflow in one line: (step, mark)."""
+    out = []
+    locked = c["lock"]["present"] and not any(f["state"] != "match" for f in c["lock"]["files"])
+    for r in c["reviews"]:
+        mark = {"approved": DONE, "simulated": DONE, "agent-approved": DONE, "changed": BROKEN,
+                "pending": WAITS}.get(r["state"], TODO)
+        if mark == WAITS and locked and c["stage"]["id"] not in ("R1", "R2", "R3"):
+            mark = DONE  # locked without the agent tools: see crate_status
+        out.append((REVIEW_NAMES[r["review"]], mark))
+    marks = {"passed": DONE, "FAILED": BROKEN}
+    out.append(("proof", marks.get(gate_status(c["gates"], "verify"), TODO)))
+    out.append(("tests", marks.get(gate_status(c["gates"], "test"), TODO)))
+    out.append(("receipt", {"current": DONE, "stale": BROKEN}.get(c["receipt"]["state"], TODO)))
+    return out
+
+
+def what_next(c: dict) -> str:
+    """The next step in a sentence, naming files rather than stage codes."""
+    st, n = c["stage"], len(c["requirements"])
+    reqs = "requirement" if n == 1 else f"{n} requirements"
+    files = {r["review"]: ", ".join(f["file"] for f in r["files"] if f["exists"]) for r in c["reviews"]}
+    if st["id"] in files and st["who"] == "person":
+        if " ALL " in st["command"] or st["command"].startswith("open-pdd"):
+            return (f"Read the {reqs} (intent.md), the spec ({files['R2']}) and the trusted register "
+                    "(trusted.md). If they say what you want, approve them")
+        return {"R1": f"Read the {reqs} in {files['R1']}. If they say what you want, approve them",
+                "R2": f"Read the spec ({files['R2']}). If it says what the requirements say, approve it",
+                "R3": f"Read {files['R3']}: what is trusted without proof. If you accept it, approve it"}[st["id"]]
+    if st["id"] == "lock":
+        return "Lock the approved files"
+    if st["id"] == "gates" and "not run" in st["label"]:
+        return "Run every gate"
+    if st["id"] == "8":
+        return f"The receipt is {c['receipt']['state']}: write it"
+    if st["id"] == "done":
+        return "Nothing to do. All gates pass and the receipt is current; a person reads the receipt"
+    return st["next"][:1].upper() + st["next"][1:]
+
+
+def text_short(st: dict) -> str:
+    """Each crate on a few lines: how far it is, what is wrong, and what to do next."""
+    if not st["crates"]:
+        return ("No open-pdd project here.\n"
+                "Start one:  open-pdd init my-crate --starter")
+    out = []
+    for c in st["crates"]:
+        head = f"{c['name']} ({c['path']})"
+        if not c["profile"].startswith("generic"):
+            head += f"  profile {c['profile']}"
+        if c["mode"] == "autonomous":
+            head += "  autonomous: the agent decides, and no person has reviewed it"
+        simulated = [REVIEW_NAMES[r["review"]] for r in c["reviews"] if r["state"] == "simulated"]
+        out += [head, "  " + "   ".join(f"{name} {mark}" for name, mark in steps(c))]
+        if simulated:
+            out.append(f"  Simulated, so not reviewed by anyone: {', '.join(simulated)}")
+        failed = [g for g in (c["gates"] or {}).get("gates", []) if g.get("status") == "FAILED"]
+        for g in failed:
+            out.append(f"  {BROKEN} {g['gate']}: {g.get('summary') or g.get('why')}  (open-pdd explain {g['gate']})"
+                       if g["gate"] in gates.CLI else f"  {BROKEN} {g['gate']} failed")
+        # A review that only waits is already marked so above.
+        out += [f"  {BROKEN} {p}" for p in c["problems"] if not re.search(r": no R\d approval recorded", p)]
+        if c["stage"]["blocked"]:
+            out.append(f"  {c['stage']['label']}")
+        cmd = c["stage"]["command"]
+        out.append(f"  Next: {what_next(c)}{':' if cmd else '.'}")
+        if cmd:
+            out.append(f"        {cmd}")
+        out.append("")
+    out.append(f"{DONE} done   {WAITS} waits for a person   {BROKEN} needs fixing   {TODO} not yet")
+    return "\n".join(out)
 
 
 def text_status(st: dict) -> str:
@@ -624,7 +794,7 @@ def show(crate: pathlib.Path, root: pathlib.Path, item: str) -> str:
         return read(crate / "receipt.md") or "(no receipt.md yet)"
     if item.lower().startswith("gate:"):
         name = item.split(":", 1)[1]
-        for g in (gate_cache(crate, cfg) or {}).get("gates", []):
+        for g in (gate_results(crate, cfg) or {}).get("gates", []):
             if g.get("gate") == name:
                 lines = [f"{name}: {g.get('status')} ({g.get('why', '')})", g.get("summary") or ""]
                 lines += [f"- {f.get('severity')}: {f.get('location') or ''} {f.get('message')}"
@@ -691,8 +861,8 @@ def main(argv: list[str]) -> int:
         print(__doc__)
         return 0 if argv else 2
     cmd, rest = argv[0], argv[1:]
-    as_json = "--json" in rest
-    rest = [a for a in rest if a != "--json"]
+    as_json, in_full = "--json" in rest, "--all" in rest
+    rest = [a for a in rest if a not in ("--json", "--all")]
     root = None
     if "--root" in rest:
         i = rest.index("--root")
@@ -715,7 +885,9 @@ def main(argv: list[str]) -> int:
     elif cmd == "status":
         crates = [crate_arg(c) for c in rest] or find_crates(root)
         st = status(root, crates)
-        print(json.dumps(st, indent=2) if as_json else text_status(st))
+        if not as_json and hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(errors="replace")  # a terminal without these marks shows ?
+        print(json.dumps(st, indent=2) if as_json else text_status(st) if in_full else text_short(st))
     elif cmd == "run":
         if not rest:
             print("Usage: pdd_panel.py run CRATE [fast|all|GATE ...]")

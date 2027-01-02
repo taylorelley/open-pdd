@@ -182,7 +182,7 @@ impl Backend for FramaC {
     }
 
     fn install_hint(&self) -> String {
-        "Install the Frama-C release pinned in toolchain/c-tools.env (opam) and put frama-c on PATH.".into()
+        "Run `open-pdd setup` to install the version this project pins.".into()
     }
 }
 

@@ -5,9 +5,11 @@ use open_pdd::config::Loaded;
 use open_pdd::gates::{self, ALL_GATES, STATIC_GATES};
 use open_pdd::project::Project;
 use open_pdd::receipt;
-use open_pdd::report::{GateResult, Style};
+use open_pdd::report::{GateResult, Status, Style};
+use open_pdd::{embed, find};
 use serde_json::json;
 use std::io::IsTerminal;
+use std::path::Path;
 use std::process::ExitCode;
 
 mod cli;
@@ -32,6 +34,7 @@ struct Args {
     prover: Option<String>,
     starter: bool,
     ci: bool,
+    workspace: bool,
     req: Option<String>,
     kind: Option<String>,
     id: Option<String>,
@@ -76,6 +79,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         prover: None,
         starter: false,
         ci: false,
+        workspace: false,
         req: None,
         kind: None,
         id: None,
@@ -109,6 +113,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--prover" => a.prover = Some(value(&mut it, &arg)?),
             "--starter" => a.starter = true,
             "--ci" => a.ci = true,
+            "--workspace" => a.workspace = true,
             "--req" => a.req = Some(value(&mut it, &arg)?),
             "--kind" => a.kind = Some(value(&mut it, &arg)?),
             "--id" => a.id = Some(value(&mut it, &arg)?),
@@ -141,6 +146,19 @@ fn parse_args() -> Result<Option<Args>, String> {
             see(&a.command)
         ));
     }
+    if command.args == cli::DIR {
+        if let Some(dir) = a.args.pop() {
+            if a.config.is_some() {
+                return Err(format!(
+                    "give the project once: --config or {dir}, not both"
+                ));
+            }
+            a.config = Some(dir);
+        }
+    }
+    if a.workspace && a.config.is_some() {
+        return Err("--workspace checks every project, so it takes no directory".into());
+    }
     let used = [
         ("gate", !a.gates.is_empty()),
         ("all", a.all),
@@ -157,6 +175,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         ("prover", a.prover.is_some()),
         ("starter", a.starter),
         ("ci", a.ci),
+        ("workspace", a.workspace),
         ("req", a.req.is_some()),
         ("kind", a.kind.is_some()),
         ("id", a.id.is_some()),
@@ -293,22 +312,23 @@ fn run(a: Args) -> Result<bool, String> {
             let at = a
                 .config
                 .as_deref()
-                .map_or(String::new(), |c| format!("--config {c} "));
+                .map_or(String::new(), |c| format!(" {c}"));
             println!("\nNext:");
             if a.starter {
                 let dir = a.config.as_deref().unwrap_or(".");
-                println!("  open-pdd {at}doctor        what is missing on this machine");
+                println!("  open-pdd setup{at}         install the prover");
                 println!(
-                    "  open-pdd {at}check --all   every gate; spec-lock waits for your approval"
+                    "  open-pdd check{at} --all   every gate; spec-lock waits for your approval"
                 );
-                println!("  open-pdd {at}receipt       writes receipt.md; commit it, and again after each change");
+                println!("  open-pdd receipt{at}       writes receipt.md; commit it, and again after each change");
+                println!("  open-pdd status{at}        where you are, and what to do next");
                 println!(
                     "  Then change intent.md and the spec into yours, read them, and approve them:"
                 );
                 println!(
                     "    with the agent tools  /pdd-approve {dir} ALL author=\"Name <email>\""
                 );
-                println!("    without them          open-pdd {at}lock");
+                println!("    without them          open-pdd lock{at}");
             } else {
                 println!(
                     "  Write the requirements in intent.md, then the spec and code, and name the"
@@ -318,13 +338,32 @@ fn run(a: Args) -> Result<bool, String> {
             return Ok(true);
         }
         "doctor" => {
-            let r = open_pdd::doctor::check(a.config.as_deref(), a.prover.as_deref());
+            // Without a project, or with several, doctor looks at the machine.
+            let config = match (&a.config, find::project(Path::new("."))) {
+                (Some(c), _) => Some(c.clone()),
+                (None, Ok(d)) => Some(d.to_string_lossy().into_owned()),
+                (None, Err(_)) => None,
+            };
+            find::use_installed_tools(Path::new(config.as_deref().unwrap_or(".")));
+            let r = open_pdd::doctor::check(config.as_deref(), a.prover.as_deref());
             print!("open-pdd doctor:\n{}", r.text());
             return Ok(r.healthy());
         }
+        "status" => return status_cmd(&a),
+        "check" if a.workspace => return check_workspace(&a),
         _ => {}
     }
-    let loaded = Loaded::load(a.config.as_deref())?;
+    let dir = match &a.config {
+        Some(c) => c.clone(),
+        None => {
+            let d = find::project(Path::new("."))?;
+            if d != Path::new(".") {
+                eprintln!("open-pdd: using {}", find::tidy(&d));
+            }
+            d.to_string_lossy().into_owned()
+        }
+    };
+    let loaded = Loaded::load(Some(&dir))?;
     match a.command.as_str() {
         "lock" => {
             println!("open-pdd lock: {}", spec_lock::write(&loaded)?);
@@ -335,6 +374,7 @@ fn run(a: Args) -> Result<bool, String> {
             Ok(true)
         }
         "check" => check(loaded, &a),
+        "setup" => setup_cmd(&loaded, &a),
         "cite" => cite_cmd(&loaded, &a),
         "receipt" => receipt_cmd(loaded, &a),
         _ => unreachable!(),
@@ -343,7 +383,8 @@ fn run(a: Args) -> Result<bool, String> {
 
 use open_pdd::gates::spec_lock;
 
-fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
+/// Run the selected gates on one project. None: it has nothing to check yet.
+fn run_gates(loaded: Loaded, a: &Args) -> Result<Option<(String, Vec<GateResult>)>, String> {
     let selected: Vec<&str> = if a.all {
         ALL_GATES.to_vec()
     } else if a.gates.is_empty() {
@@ -360,10 +401,14 @@ fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
     }
     let src = &loaded.cfg.sources;
     if src.spec.is_empty() && src.core.is_empty() && !loaded.resolve(&src.src).exists() {
-        eprintln!("open-pdd check: nothing to check yet. This project has no spec and no code.");
+        eprintln!(
+            "open-pdd check: nothing to check yet. {} has no spec and no code.",
+            loaded.cfg.project.name
+        );
         eprintln!("Write the requirements in {}, then the spec and code, and name them under [sources] in open-pdd.toml.", loaded.cfg.requirements.file);
-        return Ok(false);
+        return Ok(None);
     }
+    find::use_installed_tools(&loaded.dir);
     let project = Project::load(loaded)?;
     let mut results: Vec<GateResult> = Vec::new();
     for g in selected {
@@ -373,21 +418,157 @@ fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
         save_result(&project.loaded, &r);
         results.push(r);
     }
-    let pass = open_pdd::report::passed(&results);
-    let name = &project.loaded.cfg.project.name;
+    Ok(Some((project.loaded.cfg.project.name.clone(), results)))
+}
+
+fn report_json(name: &str, results: &[GateResult]) -> serde_json::Value {
+    json!({
+        "tool": "open-pdd",
+        "version": env!("CARGO_PKG_VERSION"),
+        "project": name,
+        "status": if open_pdd::report::passed(results) { "pass" } else { "fail" },
+        "gates": results,
+    })
+}
+
+fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
+    let Some((name, results)) = run_gates(loaded, a)? else {
+        return Ok(false);
+    };
+    if a.json {
+        let out = report_json(&name, &results);
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    } else {
+        open_pdd::report::print_text(&name, &results, Style::for_stdout());
+    }
+    Ok(open_pdd::report::passed(&results))
+}
+
+/// `check --workspace`: every project in the repository. A project that
+/// cannot be read fails the run, and the others are still checked.
+fn check_workspace(a: &Args) -> Result<bool, String> {
+    let root = find::repository(Path::new(".")).unwrap_or_else(|| ".".into());
+    let dirs = find::projects_below(&root);
+    if dirs.is_empty() {
+        return Err("no open-pdd.toml in this repository".into());
+    }
+    let style = Style::for_stdout();
+    let (mut all_pass, mut reports, mut lines) = (true, Vec::new(), Vec::new());
+    for dir in &dirs {
+        let path = find::tidy(dir);
+        let done = Loaded::load(Some(&dir.to_string_lossy())).and_then(|l| run_gates(l, a));
+        let (pass, report, verdict) = match done {
+            Ok(Some((name, results))) => {
+                if !a.json {
+                    open_pdd::report::print_text(&name, &results, style);
+                    println!();
+                }
+                let pass = open_pdd::report::passed(&results);
+                let failed = results.iter().filter(|r| r.status == Status::Fail);
+                let (waiting, broken): (Vec<_>, Vec<_>) = failed.partition(|r| r.awaiting_approval);
+                let names = |v: &[&GateResult]| {
+                    let v: Vec<&str> = v.iter().map(|r| r.gate.as_str()).collect();
+                    v.join(", ")
+                };
+                let verdict = if pass {
+                    style.good("PASS")
+                } else if broken.is_empty() && !waiting.is_empty() {
+                    format!("{}  {}", style.warn("WAIT"), names(&waiting))
+                } else {
+                    format!("{}  {}", style.bad("FAIL"), names(&broken))
+                };
+                (pass, report_json(&name, &results), verdict)
+            }
+            Ok(None) => (
+                false,
+                json!({"status": "fail", "error": "nothing to check yet"}),
+                format!("{}  nothing to check yet", style.bad("FAIL")),
+            ),
+            Err(e) => {
+                let verdict = format!("{}  {e}", style.bad("FAIL"));
+                (false, json!({"status": "fail", "error": e}), verdict)
+            }
+        };
+        all_pass &= pass;
+        let mut report = report;
+        report["path"] = json!(path);
+        reports.push(report);
+        lines.push(format!("  {path:<36} {verdict}"));
+    }
     if a.json {
         let out = json!({
             "tool": "open-pdd",
             "version": env!("CARGO_PKG_VERSION"),
-            "project": name,
-            "status": if pass { "pass" } else { "fail" },
-            "gates": results,
+            "status": if all_pass { "pass" } else { "fail" },
+            "projects": reports,
         });
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
     } else {
-        open_pdd::report::print_text(name, &results, Style::for_stdout());
+        println!("{} projects:\n{}", dirs.len(), lines.join("\n"));
     }
-    Ok(pass)
+    Ok(all_pass)
+}
+
+/// `status`: the review tools' own view, so that the command line, the
+/// panels and the agents all say the same.
+fn status_cmd(a: &Args) -> Result<bool, String> {
+    let mut args = vec!["status".to_string()];
+    match &a.config {
+        Some(c) => args.push(config_dir(c)?),
+        None => {
+            if let Some(d) = find::project_at_or_above(Path::new(".")) {
+                args.push(d.to_string_lossy().into_owned());
+            }
+        }
+    }
+    if a.json {
+        args.push("--json".into());
+    } else if a.all {
+        args.push("--all".into());
+    }
+    Ok(embed::Tools::unpack()?
+        .python("agents/tools/pdd_panel.py", &args)?
+        .success())
+}
+
+/// The directory of the project that `--config` names.
+fn config_dir(config: &str) -> Result<String, String> {
+    let p = Path::new(config);
+    let dir = if p.is_file() {
+        match p.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => Path::new("."),
+        }
+    } else {
+        p
+    };
+    if !dir.is_dir() {
+        return Err(format!("{config} is not a directory"));
+    }
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// `setup`: run the setup script of the project's prover.
+fn setup_cmd(loaded: &Loaded, a: &Args) -> Result<bool, String> {
+    let prover = a.prover.as_deref().unwrap_or(&loaded.cfg.backend.prover);
+    let (script, wrote) = open_pdd::starter::setup_script(&loaded.dir, prover)?;
+    for w in wrote {
+        println!("open-pdd setup: wrote {w}");
+    }
+    println!("open-pdd setup: running {}", script.display());
+    let ok = std::process::Command::new("bash")
+        .arg(&script)
+        .status()
+        .map_err(|e| format!("could not run bash: {e}"))?
+        .success();
+    if !ok {
+        return Err("setup did not finish; see the messages above".into());
+    }
+    find::use_installed_tools(&loaded.dir);
+    let dir = loaded.dir.to_string_lossy();
+    let r = open_pdd::doctor::check(Some(&dir), None);
+    print!("\nopen-pdd doctor:\n{}", r.text());
+    Ok(r.healthy())
 }
 
 /// Run a gate that starts other tools with a line on stderr saying how long

@@ -170,7 +170,7 @@ impl Backend for Verus {
         (!lines.is_empty()).then(|| lines.join(", "))
     }
     fn install_hint(&self) -> String {
-        "Install the pinned Verus with scripts/setup-verus.sh and put it on PATH.".into()
+        "Run `open-pdd setup` to install the version this project pins.".into()
     }
 }
 

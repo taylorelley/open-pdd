@@ -5,11 +5,13 @@
 #   install-dir defaults to .verus in the repository root.
 #
 # Reads toolchain/verus.env. Prints the paths to add to PATH on the last line
-# as "VERUS_HOME=<dir>". Supported platform: x86_64 Linux (Verus publishes
-# binaries for Ubuntu 24.04 x86_64; other systems need a source build).
+# as "VERUS_HOME=<dir>". Supported platforms: x86_64 Linux (Ubuntu 24.04 or
+# newer) and macOS on Apple silicon or Intel. It also runs in the bash 3.2
+# that macOS ships.
 #
 # Reproducibility: the release tag is pinned; if VERUS_SHA256_X86_LINUX is set
 # the download is checked against it and the script stops on a mismatch.
+# The macOS checksums are below, next to the release they belong to.
 #
 # Before downloading anything, it checks that the tools it needs (curl, unzip,
 # sha256sum, rustup) are installed and that there is room for Verus and the
@@ -27,9 +29,26 @@ install_dir="${1:-$repo_root/.verus}"
 release="${VERUS_RELEASE:?VERUS_RELEASE not set in toolchain/verus.env}"
 
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) platform="x86-linux"; expected_sha="${VERUS_SHA256_X86_LINUX:-}";;
+  Linux-x86_64) platform="x86-linux"; host="x86_64-unknown-linux-gnu"
+    expected_sha="${VERUS_SHA256_X86_LINUX:-}"; sha_key=VERUS_SHA256_X86_LINUX;;
+  Darwin-arm64) platform="arm64-macos"; host="aarch64-apple-darwin"
+    expected_sha="${VERUS_SHA256_ARM64_MACOS:-}"; sha_key=VERUS_SHA256_ARM64_MACOS;;
+  Darwin-x86_64) platform="x86-macos"; host="x86_64-apple-darwin"
+    expected_sha="${VERUS_SHA256_X86_MACOS:-}"; sha_key=VERUS_SHA256_X86_MACOS;;
   *) echo "setup-verus: unsupported platform $(uname -s)-$(uname -m); see Verus BUILD.md" >&2; exit 1;;
 esac
+
+# Checksums of the macOS archives of releases we have pinned, for a verus.env
+# that names only the Linux one.
+if [[ -z "$expected_sha" ]]; then
+  case "$release-$platform" in
+    0.2026.11.02.8bf68ee-arm64-macos) expected_sha=3086974d1afebf8b9f6fee2939b626486a12248c0dab528b9262ea652b863326;;
+    0.2026.11.02.8bf68ee-x86-macos) expected_sha=c43dc9bac0a35a7551ffd56c838abe6145b85867b50506200631eccf221acd2e;;
+  esac
+fi
+# verus.env pins the toolchain with the Linux host; the version is the same elsewhere.
+VERUS_RUST_TOOLCHAIN="${VERUS_RUST_TOOLCHAIN:-}"
+VERUS_RUST_TOOLCHAIN="${VERUS_RUST_TOOLCHAIN/%x86_64-unknown-linux-gnu/$host}"
 
 zip_name="verus-${release}-${platform}.zip"
 url="https://github.com/verus-lang/verus/releases/download/release/${release}/${zip_name}"
@@ -41,8 +60,11 @@ verus_installed=false
 if [[ -x "$verus_home/verus" && -f "$install_dir/.release" && "$(cat "$install_dir/.release")" == "$release" ]]; then
   verus_installed=true
 fi
+# macOS has shasum instead of sha256sum.
+sha_tool=sha256sum
+if ! command -v sha256sum >/dev/null 2>&1 && command -v shasum >/dev/null 2>&1; then sha_tool=shasum; fi
 need_tools=(rustup)
-$verus_installed || need_tools+=(curl unzip sha256sum)
+$verus_installed || need_tools+=(curl unzip "$sha_tool")
 for tool in "${need_tools[@]}"; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     case "$tool" in
@@ -81,17 +103,22 @@ if [[ "$min_override" != "0" ]]; then
   where=() need=() what=()
   if ! $verus_installed; then where+=("$install_dir"); need+=("${min_override:-500}"); what+=("Verus"); fi
   if ! $toolchain_installed; then where+=("$rustup_home"); need+=("${min_override:-1500}"); what+=("the Rust toolchain"); fi
-  declare -A fs_need=() fs_free=() fs_what=()
-  for i in "${!where[@]}"; do
-    { read -r mount; read -r free; } < <(fs_of "${where[$i]}")
-    [[ -n "${mount:-}" && -n "${free:-}" ]] || continue
-    fs_free[$mount]="$free"
-    fs_need[$mount]=$(( ${fs_need[$mount]:-0} + ${need[$i]} ))
-    fs_what[$mount]="${fs_what[$mount]:+${fs_what[$mount]} and }${what[$i]}"
+  # At most two places. Bash 3.2 has no associative arrays.
+  mounts=("" "") frees=(0 0)
+  for (( i = 0; i < ${#where[@]}; i++ )); do
+    found="$(fs_of "${where[$i]}")"
+    mounts[$i]="${found%%$'\n'*}"
+    frees[$i]="${found##*$'\n'}"
   done
-  for mount in "${!fs_need[@]}"; do
-    if (( ${fs_free[$mount]} < ${fs_need[$mount]} )); then
-      problems+=("only ${fs_free[$mount]} MB free on $mount for ${fs_what[$mount]}; about ${fs_need[$mount]} MB is needed there. Free some space or set SETUP_VERUS_MIN_FREE_MB.")
+  if (( ${#where[@]} == 2 )) && [[ "${mounts[0]}" == "${mounts[1]}" ]]; then
+    need[0]=$(( need[0] + need[1] ))
+    what[0]="${what[0]} and ${what[1]}"
+    mounts[1]=""
+  fi
+  for (( i = 0; i < ${#where[@]}; i++ )); do
+    [[ -n "${mounts[$i]}" && "${frees[$i]}" =~ ^[0-9]+$ ]] || continue
+    if (( frees[i] < need[i] )); then
+      problems+=("only ${frees[$i]} MB free on ${mounts[$i]} for ${what[$i]}; about ${need[$i]} MB is needed there. Free some space or set SETUP_VERUS_MIN_FREE_MB.")
     fi
   done
 fi
@@ -111,7 +138,8 @@ else
   echo "setup-verus: downloading $url"
   curl --fail --location --retry 4 --retry-delay 5 --silent --show-error -o "$tmp/$zip_name" "$url"
 
-  actual_sha="$(sha256sum "$tmp/$zip_name" | cut -d' ' -f1)"
+  if [[ "$sha_tool" == shasum ]]; then sum=(shasum -a 256); else sum=(sha256sum); fi
+  actual_sha="$("${sum[@]}" "$tmp/$zip_name" | cut -d' ' -f1)"
   if [[ -n "$expected_sha" ]]; then
     if [[ "$actual_sha" != "$expected_sha" ]]; then
       echo "setup-verus: SHA-256 mismatch for $zip_name" >&2
@@ -122,7 +150,7 @@ else
     echo "setup-verus: SHA-256 verified ($actual_sha)"
   else
     echo "setup-verus: SHA-256 not pinned; downloaded file is $actual_sha"
-    echo "setup-verus: review it, then set VERUS_SHA256_X86_LINUX in toolchain/verus.env"
+    echo "setup-verus: review it, then set $sha_key in toolchain/verus.env"
   fi
 
   rm -rf "$verus_home"
@@ -140,7 +168,7 @@ fi
 toolchain="${VERUS_RUST_TOOLCHAIN:-}"
 if [[ -z "$toolchain" ]]; then
   # Strip ANSI colour codes before parsing.
-  probe="$("$verus_home/verus" --version 2>&1 | sed 's/\x1b\[[0-9;]*m//g' || true)"
+  probe="$("$verus_home/verus" --version 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g' || true)"
   toolchain="$(grep -oE 'rustup (toolchain )?install [^ `'"'"'"]+' <<<"$probe" | head -1 | awk '{print $NF}' || true)"
   if [[ -z "$toolchain" ]]; then
     echo "setup-verus: verus --version did not ask for a toolchain; output was:"

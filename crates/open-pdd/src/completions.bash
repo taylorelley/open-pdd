@@ -15,5 +15,6 @@ _open_pdd() {
 @CASES@
   esac
   COMPREPLY=($(compgen -W "$words" -- "$cur"))
+  case "$cmd" in explain|completions|help|profiles|qualify|"") ;; *) COMPREPLY+=($(compgen -d -- "$cur")) ;; esac
 }
 complete -F _open_pdd open-pdd

@@ -110,6 +110,17 @@ def package_name(crate: pathlib.Path) -> str:
     return m.group(1) if m else crate.name
 
 
+def use_installed_tools(crate: pathlib.Path) -> None:
+    """Put a Verus that `open-pdd setup` installed at the end of PATH, as the CLI does."""
+    for d in [crate, *crate.parents]:
+        homes = sorted(p.parent for p in d.glob(".verus/*/verus"))
+        if homes:
+            path = os.environ.get("PATH", "").split(os.pathsep)
+            if str(homes[0]) not in path:
+                os.environ["PATH"] = os.pathsep.join([*path, str(homes[0])])
+            return
+
+
 def have_verus() -> bool:
     return shutil.which("verus") is not None or shutil.which("cargo-verus") is not None
 
@@ -246,6 +257,7 @@ def main() -> int:
     root = repo_root()
     crate = pathlib.Path(args[0]).resolve()
     rel = os.path.relpath(crate, root)
+    use_installed_tools(crate)
     wanted = args[1:] or ORDER
     explicit = bool(args[1:]) or "--all" in flags
     py = sys.executable

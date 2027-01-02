@@ -108,14 +108,14 @@ pub fn check(config: Option<&str>, prover: Option<&str>) -> Report {
         Err(e) if config.is_some() || Path::new(CONFIG_FILE).is_file() => {
             r.problem(
                 e,
-                "fix the configuration (docs/cli.md section 3), or start one with `open-pdd init --starter --name <text> --package <name>`",
+                "fix the configuration (docs/cli.md section 3), or start one with `open-pdd init my-crate --starter`",
             );
             None
         }
         Err(_) => {
             r.note(
                 "no open-pdd.toml here, so only the tools are checked",
-                "start a project with `open-pdd init --starter --name <text> --package <name>`",
+                "start a project with `open-pdd init my-crate --starter`",
             );
             None
         }
@@ -167,15 +167,9 @@ fn tools(r: &mut Report, dir: &Path, prover: &str, l: Option<&Loaded>) {
         .as_ref()
         .and_then(|d| std::fs::read_to_string(d.join(t.pin)).ok())
         .unwrap_or_default();
-    let install = match holder(dir, t.script) {
-        Some(d) => format!(
-            "run `bash {}` and add the directory it prints to PATH",
-            d.join(t.script).display()
-        ),
-        None => format!(
-            "copy {} and {} from the open-pdd repository, then run the script (`open-pdd init --ci` writes both)",
-            t.pin, t.script
-        ),
+    let install = match l {
+        Some(_) => "run `open-pdd setup`".to_string(),
+        None => "start or name a project, then run `open-pdd setup` there".to_string(),
     };
     if pin_dir.is_none() {
         r.problem(

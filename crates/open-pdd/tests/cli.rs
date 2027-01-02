@@ -157,3 +157,92 @@ fn a_missing_prover_is_reported_once_and_still_fails() {
     assert!(out.contains("no mutant was tried"), "{out}");
     assert_eq!(out.matches("error:").count(), 2, "{out}");
 }
+
+/// A git repository with two starter projects, `a` and `b`.
+fn two_projects(name: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!("open-pdd-two-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    for d in ["a", "b"] {
+        let out = open_pdd_in(&root, &["init", d, "--starter"]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    root
+}
+
+fn open_pdd_in(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_open-pdd"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+#[test]
+fn the_project_is_found_or_the_choices_are_listed() {
+    let root = two_projects("find");
+    let gate = ["check", "--gate", "trace"];
+    // Inside a project, from any depth.
+    let out = open_pdd_in(&root.join("a/src"), &gate);
+    assert!(out.status.success(), "{out:?}");
+    assert!(text(&out.stderr).contains("using .."), "{out:?}");
+    // Named, with the old and the new spelling.
+    for args in [
+        ["check", "b", "--gate", "trace"].as_slice(),
+        ["--config", "b", "check", "--gate", "trace"].as_slice(),
+    ] {
+        let out = open_pdd_in(&root, args);
+        assert!(text(&out.stdout).contains("open-pdd check: b"), "{out:?}");
+    }
+    let out = open_pdd_in(&root, &["check", "--config", "a", "b"]);
+    assert_eq!(out.status.code(), Some(2));
+    // Ambiguous: say what there is, and never pick one.
+    let out = open_pdd_in(&root, &gate);
+    assert_eq!(out.status.code(), Some(2));
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("2 projects") && err.contains("--workspace"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn workspace_checks_every_project_and_one_failure_fails_it() {
+    let root = two_projects("workspace");
+    let args = ["check", "--workspace", "--gate", "trace"];
+    let out = open_pdd_in(&root.join("a"), &args);
+    assert!(out.status.success(), "{out:?}");
+    assert!(text(&out.stdout).contains("2 projects"), "{out:?}");
+    std::fs::write(root.join("a/open-pdd.toml"), "not toml [").unwrap();
+    let out = open_pdd_in(
+        &root,
+        &["check", "--workspace", "--gate", "trace", "--json"],
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["status"], "fail");
+    assert_eq!(v["projects"][0]["status"], "fail");
+    assert_eq!(v["projects"][1]["status"], "pass");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn status_shows_every_project_and_the_next_command() {
+    let root = two_projects("status");
+    let out = open_pdd_in(&root, &["status"]);
+    assert!(out.status.success(), "{out:?}");
+    let s = text(&out.stdout);
+    assert!(s.contains("a (a)") && s.contains("b (b)"), "{s}");
+    assert!(
+        s.contains("Next: Read") && s.contains("open-pdd lock a"),
+        "{s}"
+    );
+    let one = text(&open_pdd_in(&root.join("a/src"), &["status"]).stdout);
+    assert!(!one.contains("b (b)"), "{one}");
+    let _ = std::fs::remove_dir_all(&root);
+}

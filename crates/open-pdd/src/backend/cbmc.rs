@@ -140,7 +140,7 @@ impl Backend for Cbmc {
     }
 
     fn install_hint(&self) -> String {
-        "Install the CBMC release pinned in toolchain/c-tools.env and put cbmc on PATH.".into()
+        "Run `open-pdd setup` to install the version this project pins.".into()
     }
 }
 

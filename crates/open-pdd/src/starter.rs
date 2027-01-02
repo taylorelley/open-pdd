@@ -263,6 +263,24 @@ pub fn write(dir: &Path, o: &InitOptions) -> Result<Vec<String>, String> {
     write_all(&files)
 }
 
+/// The setup script of `prover` for the project in `dir`: the project's own,
+/// or a copy written beside its pin file (or into `dir`, with the pin, when it
+/// has neither). Also returns what was written.
+pub fn setup_script(dir: &Path, prover: &str) -> Result<(PathBuf, Vec<String>), String> {
+    let t = toolchain(prover);
+    let at = |rel: &str| levels_up(dir, rel).map(|n| dir.join("../".repeat(n)));
+    if let Some(d) = at(t.script) {
+        return Ok((d.join(t.script), vec![]));
+    }
+    let pinned = at(t.pin);
+    let home = pinned.clone().unwrap_or_else(|| dir.to_path_buf());
+    let mut files = vec![(home.join(t.script), t.script_text.to_string())];
+    if pinned.is_none() {
+        files.push((home.join(t.pin), t.pin_text.to_string()));
+    }
+    Ok((home.join(t.script), write_all(&files)?))
+}
+
 /// Write `.github/workflows/open-pdd.yml` at the root of the git checkout
 /// that holds `dir`, and the prover's pin and setup script if the crate and
 /// the root have none.

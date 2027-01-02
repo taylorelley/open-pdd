@@ -13,6 +13,10 @@ All notable changes to open-pdd are listed here. The project has not yet had a s
 
 ### Added
 
+- **`open-pdd status`** shows how far each project is and the exact command to type next. `/pdd-status` and the panels use the same logic.
+- **`open-pdd setup`** installs the project's pinned prover, and every command then finds it without a `PATH` change.
+- **macOS**: `scripts/setup-verus.sh` installs the pinned Verus on Apple silicon and Intel, with pinned checksums. Tested with macOS's bash version and the real archives, but not yet on a Mac.
+- **No need for `--config`**: commands find the project they are run in, or take its directory (`open-pdd check my-crate`). `check --workspace` checks every project in the repository. `--config` still works.
 - Help for each command, suggestions for mistyped commands, options and gates, `open-pdd explain <gate>`, shell completions, colour, and progress for slow gates.
 - `open-pdd init` takes the name and package from the directory when they are not given.
 

@@ -11,6 +11,8 @@ pub mod backend;
 pub mod c;
 pub mod config;
 pub mod doctor;
+pub mod embed;
+pub mod find;
 pub mod gates;
 pub mod init;
 pub mod links;
