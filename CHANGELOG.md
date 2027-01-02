@@ -13,6 +13,7 @@ All notable changes to open-pdd are listed here. The project has not yet had a s
 
 ### Added
 
+- **CI runs only the jobs a change needs.** `.github/ci_jobs.py` holds the rules. `control-grant`, which takes half an hour, runs only when its own files change. Starting the workflow by hand runs everything.
 - **`examples/control-grant`**, a draft example of a protocol between components: designed and proved in Quint with Veil, written in Rust and proved with Verus and Kani, and linked to the design in Lean with Aeneas. The gates do not run Quint or Lean; their results are cited as external evidence. Not reviewed.
 - **`open-pdd status`** shows how far each project is and the exact command to type next. `/pdd-status` and the panels use the same logic.
 - **`open-pdd setup`** installs the project's pinned prover, and every command then finds it without a `PATH` change.
