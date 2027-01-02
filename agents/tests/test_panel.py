@@ -78,7 +78,7 @@ class PanelTests(Base):
         # A project without the agent tools is told the command it has.
         st = {"id": "R1", "who": "person", "next": ""}
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, OPEN_PDD_EMBEDDED="1"):
-            self.assertEqual(pdd_panel.command(st, "a", pathlib.Path(d), True, []), "open-pdd lock a")
+            self.assertEqual(pdd_panel.command(st, "a", pathlib.Path(d), True, []), "open-pdd review a")
 
     def test_results_of_open_pdd_check_count_until_a_file_changes(self):
         cfg = tomllib.loads((self.crate / "open-pdd.toml").read_text())
@@ -262,7 +262,7 @@ class PanelTests(Base):
     def test_statusline_reads_claude_codes_json(self):
         info = json.dumps({"workspace": {"current_dir": str(self.crate)}})
         r = run([sys.executable, str(PANEL), "statusline"], self.root, stdin=info)
-        self.assertTrue(r.stdout.startswith("open-pdd examples/demo: Waiting on review R1"), r.stdout)
+        self.assertTrue(r.stdout.startswith("open-pdd examples/demo: Waiting on the requirements review (R1)"), r.stdout)
 
     def test_the_core_records_nothing(self):
         before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if ".git" not in p.parts)

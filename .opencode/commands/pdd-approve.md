@@ -19,4 +19,4 @@ You did not record anything, and you must not try to. Your only job is to show t
 3. If the result is `Refused`, say what the tool said. Do not try another way to record it.
 4. If the result is `RECORDED`, say what was recorded, and the next workflow step if there is one (`/pdd-spec` after R1, `/pdd-boundary` after R2, `/pdd-prove` after R3 or ALL; `/pdd-receipt` after R7; after an accepted change request, any reviews the output says must be repeated).
 
-Never run `pdd_approve.py tui`, `pdd_approve.py approve` or `open-pdd lock` yourself, never invoke this command, never edit `approvals.json`, `pdd.lock` or a decision table, and never suggest the approver or author names or emails: the person supplies them.
+Never run `open-pdd review`, `pdd_approve.py tui`, `pdd_approve.py approve` or `open-pdd lock` yourself, never invoke this command, never edit `approvals.json`, `pdd.lock` or a decision table, and never suggest the approver or author names or emails: the person supplies them.

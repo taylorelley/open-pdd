@@ -240,11 +240,50 @@ fn status_shows_every_project_and_the_next_command() {
     let s = text(&out.stdout);
     assert!(s.contains("a (a)") && s.contains("b (b)"), "{s}");
     assert!(
-        s.contains("Next: Read") && s.contains("open-pdd lock a"),
+        s.contains("Next: Read") && s.contains("open-pdd review a"),
         "{s}"
     );
     let one = text(&open_pdd_in(&root.join("a/src"), &["status"]).stdout);
     assert!(!one.contains("b (b)"), "{one}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn review_needs_a_person_at_a_terminal() {
+    let root = two_projects("review");
+    let out = open_pdd_in(&root, &["review", "a"]);
+    assert!(!out.status.success(), "{out:?}");
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("for people") || err.contains("needs a terminal"),
+        "{err}"
+    );
+    assert!(!root.join("a/approvals.json").exists() && !root.join("a/pdd.lock").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn agents_installs_from_the_binary_and_says_when_it_is_stale() {
+    let root = two_projects("agents");
+    assert!(!open_pdd_in(&root, &["agents", "check"]).status.success());
+    // From inside a crate it still means the repository.
+    let out = open_pdd_in(&root.join("a"), &["agents", "install"]);
+    assert!(out.status.success(), "{out:?}");
+    for f in [
+        "pdd/agent/tools/pdd_review.py",
+        "AGENTS.md",
+        "pdd-agent.json",
+    ] {
+        assert!(root.join(f).is_file(), "{f}");
+    }
+    assert!(open_pdd_in(&root, &["agents", "check"]).status.success());
+    std::fs::write(root.join("pdd/agent/tools/pdd_gates.py"), "old").unwrap();
+    let out = open_pdd_in(&root, &["agents", "check"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stdout).contains("open-pdd agents install"),
+        "{out:?}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

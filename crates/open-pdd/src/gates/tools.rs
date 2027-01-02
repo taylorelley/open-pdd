@@ -151,13 +151,8 @@ pub fn verify(p: &Project) -> GateResult {
                 l.cfg.results.dir
             ),
         );
-        for line in run
-            .output
-            .lines()
-            .filter(|l| l.starts_with("error"))
-            .take(20)
-        {
-            f.error("", line.to_string());
+        for (at, message) in prover_errors(&run.output).into_iter().take(20) {
+            f.error(at, message);
         }
     }
     if parse.results.is_empty() {
@@ -999,4 +994,40 @@ fn lexical(p: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// The `error` lines of a compiler's output, each with the `file:line` that
+/// its `-->` line gives.
+fn prover_errors(output: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = output.lines().collect();
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if !l.starts_with("error") {
+            continue;
+        }
+        let next = lines.get(i + 1).map_or("", |n| n.trim_start());
+        let at = next.strip_prefix("--> ").unwrap_or("").trim();
+        // `src/a.rs:15:9`: the column is noise here.
+        let at = at.rsplit_once(':').map_or(at, |(file_line, _)| file_line);
+        let message = l.strip_prefix("error: ").unwrap_or(l);
+        out.push((at.to_string(), message.to_string()));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn prover_errors_carry_their_place() {
+        let out = "error: postcondition not satisfied\n  --> src/verified.rs:15:9\n   |\n\
+                   error[E0425]: cannot find value\n --> src/a.rs:2:1\nerror: could not compile `x`\n";
+        let got = super::prover_errors(out);
+        let want = [
+            ("src/verified.rs:15", "postcondition not satisfied"),
+            ("src/a.rs:2", "error[E0425]: cannot find value"),
+            ("", "could not compile `x`"),
+        ];
+        let want = want.map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(got, want.to_vec());
+    }
 }

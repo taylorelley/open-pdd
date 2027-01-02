@@ -154,7 +154,7 @@ pub fn run(l: &Loaded, baseline: Option<&str>) -> GateResult {
             f.error(
                 lock_rel,
                 if waiting {
-                    "nothing is approved yet. A person reads the locked files, then approves them: /pdd-approve in the agent, or `open-pdd lock` without the agent tools"
+                    "nothing is approved yet. A person reads and approves the files: `open-pdd review`, or /pdd-approve in the agent"
                 } else {
                     "lock file missing: restore it, or run `open-pdd lock` after the spec and register are approved"
                 },

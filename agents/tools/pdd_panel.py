@@ -392,19 +392,19 @@ def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], loc
     if not requirements(crate, cfg):
         return st("1", "Stage 1: intent.md has no requirements yet", "/pdd-intent")
     if rv["R1"]["state"] not in settled:
-        return st("R1", "Waiting on review R1 (requirements)", f"a person reviews and approves R1 for {name}",
+        return st("R1", "Waiting on the requirements review (R1)", f"a person reviews and approves R1 for {name}",
                   who="person")
     if not have["src/spec.rs"]:
         return st("2", "Stage 2: no spec yet", "/pdd-spec")
     if not (crate / "spec-review.md").exists() and rv["R2"]["state"] not in settled:
         return st("2a", "Stage 2a: spec not checked", "/pdd-spec-check")
     if rv["R2"]["state"] not in settled:
-        return st("R2", "Waiting on review R2 (spec)", f"a person reviews and approves R2 for {name}",
+        return st("R2", "Waiting on the spec review (R2)", f"a person reviews and approves R2 for {name}",
                   who="person")
     if not approvals.stage_reached(crate, "trusted.md"):
         return st("3", "Stage 3: no trusted register yet", "/pdd-boundary")
     if rv["R3"]["state"] not in settled:
-        return st("R3", "Waiting on review R3 (trusted register)", f"a person reviews and approves R3 for {name}",
+        return st("R3", "Waiting on the trust review (R3)", f"a person reviews and approves R3 for {name}",
                   who="person")
     if not lock["present"]:
         return st("lock", "Waiting on the lock", f"the approver runs open-pdd --config {name} lock", who="person")
@@ -435,9 +435,9 @@ def stage(crate: pathlib.Path, cfg: dict, revs: list[dict], crs: list[dict], loc
     if r7 and r7["state"] in ("not recorded", "out of date"):
         why = "not recorded" if r7["state"] == "not recorded" else f"out of date: {', '.join(r7['changed'])}"
         if autonomous:
-            return st("R7", f"Waiting on code review R7 ({why})", "the agent reads the unproved code and records R7 "
+            return st("R7", f"Waiting on the code review (R7; {why})", "the agent reads the unproved code and records R7 "
                       "with pdd_auto.py (/pdd-auto)")
-        return st("R7", f"Waiting on code review R7 ({why})",
+        return st("R7", f"Waiting on the code review (R7; {why})",
                   f"a person reads {', '.join(r7['files'])} and records R7", who="person")
     if receipt["state"] in ("missing", "stale"):
         return st("8", f"Stage 8: receipt {receipt['state']}", "/pdd-receipt")
@@ -469,11 +469,11 @@ def actions(crate_arg: str, revs: list[dict], reg: list[dict], crs: list[dict], 
     for r in revs:
         if any(f["exists"] for f in r["files"]) and r["state"] != "approved":
             out.append({"id": f"approve:{r['review']}", "kind": "approve", "human_only": True,
-                        "label": f"Approve {r['review']}", "tui": [crate_arg, r["review"]]})
+                        "label": f"Approve the {approvals.title(r['review'])}", "tui": [crate_arg, r["review"]]})
     if r7 and r7["state"] in ("not recorded", "out of date") and \
             any(r["review"] == "R3" and r["state"] not in ("not started", "pending") for r in revs):
         out.append({"id": "approve:R7", "kind": "approve", "human_only": True,
-                    "label": "Record code review R7", "tui": [crate_arg, "R7"]})
+                    "label": "Record the code review (R7)", "tui": [crate_arg, "R7"]})
     if not reg_locked:
         for e in reg:
             if e["pending"]:
@@ -519,6 +519,7 @@ def crate_status(crate: pathlib.Path, root: pathlib.Path, with_receipt: bool = T
         st = stage(crate, cfg, locked, crs, lock, cache, receipt, autonomous, None)
         problems = []
     st["command"] = command(st, rel, root, light, crs)
+    st["together"] = bool(light and st["id"] == "R1")
     return {
         "mode": "autonomous" if autonomous else "human",
         "path": rel,
@@ -553,8 +554,8 @@ def command(st: dict, rel: str, root: pathlib.Path, light: bool, crs: list[dict]
     sid = st["id"]
     if st["who"] == "agent" and sid in ("decision", "R1", "R2", "R3", "R7", "lock", "blocked"):
         return f"/pdd-auto {rel}" if sid != "blocked" or "pdd_auto" in st["next"] else f"/pdd-change-request {rel}"
-    if sid in ("R1", "R2", "R3", "lock") and not tools_installed(root):
-        return f"open-pdd lock {rel}"
+    if os.environ.get("OPEN_PDD_EMBEDDED") and sid in ("R1", "R2", "R3", "R7", "decision"):
+        return f"open-pdd review {rel}"  # asked from a terminal, answered in it
     if sid == "R1" and light:
         return f"/pdd-approve {rel} ALL {author}"
     if sid in ("R1", "R2", "R3", "R7"):
@@ -627,7 +628,7 @@ def what_next(c: dict) -> str:
     reqs = "requirement" if n == 1 else f"{n} requirements"
     files = {r["review"]: ", ".join(f["file"] for f in r["files"] if f["exists"]) for r in c["reviews"]}
     if st["id"] in files and st["who"] == "person":
-        if " ALL " in st["command"] or st["command"].startswith("open-pdd"):
+        if st["together"]:
             return (f"Read the {reqs} (intent.md), the spec ({files['R2']}) and the trusted register "
                     "(trusted.md). If they say what you want, approve them")
         return {"R1": f"Read the {reqs} in {files['R1']}. If they say what you want, approve them",
@@ -684,7 +685,7 @@ def text_status(st: dict) -> str:
         out.append(f"Stage: {c['stage']['label']}")
         out.append(f"Next:  {c['stage']['next']}")
         for r in c["reviews"]:
-            out.append(f"  {r['review']}: {r['state']}  " + ", ".join(f"{f['file']} {f['state']}" for f in r["files"]))
+            out.append(f"  {approvals.title(r['review']).capitalize().replace('(r', '(R')}: {r['state']}  " + ", ".join(f"{f['file']} {f['state']}" for f in r["files"]))
         out.append(f"  R7: {c['code_review']['state']}  " + ", ".join(
             c["code_review"]["changed"] or c["code_review"]["files"]))
         out.append(f"  lock: {'present' if c['lock']['present'] else 'none'}"
