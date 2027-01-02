@@ -27,7 +27,7 @@ To run the provers locally:
 - **Kani:** `bash scripts/setup-kani.sh`, then set `RUSTUP_TOOLCHAIN` to `KANI_NIGHTLY` from `toolchain/kani.env`.
 - **Frama-C and CBMC:** `bash scripts/setup-c-tools.sh`, then put the directory it prints on `PATH`.
 
-CI (`.github/workflows/verify.yml`) runs all of the above, then every prover, on each push and pull request.
+CI (`.github/workflows/verify.yml`) runs on each push and pull request, and chooses from all of the above and the provers what the change needs (`.github/ci_jobs.py`). Start it by hand to run everything.
 
 ## Ground rules
 

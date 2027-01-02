@@ -19,16 +19,44 @@ env:
   PDD: target/release/open-pdd
 
 jobs:
+  # Which of the jobs below this change needs. The rules are in
+  # .github/ci_jobs.py; a manual run (workflow_dispatch) runs every job.
+  changes:
+    name: Choose the jobs this change needs
+    runs-on: ubuntu-24.04
+    outputs:
+      gates: ${{ steps.select.outputs.gates }}
+      verify: ${{ steps.select.outputs.verify }}
+      kani: ${{ steps.select.outputs.kani }}
+      c-gates: ${{ steps.select.outputs.c-gates }}
+      transition-level: ${{ steps.select.outputs.transition-level }}
+      control-grant: ${{ steps.select.outputs.control-grant }}
+      agents: ${{ steps.select.outputs.agents }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: select
+        env:
+          BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -o pipefail
+          python3 .github/ci_jobs.py | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+
   gates:
     name: Static gates, receipt check and open-pdd tests (${{ matrix.example }})
     runs-on: ubuntu-24.04
-    # Every example is in this matrix, so every example gets the change
-    # control step below. The verify, kani and c-gates jobs need this job,
-    # so a locked-file change stops them too.
+    # A change to any file of an approved example, or to a file it locks, puts
+    # that example in this matrix, so it gets the change control step below
+    # (agents/tests/test_ci_jobs.py checks this). The verify, kani and c-gates
+    # jobs need this job, so a locked-file change stops them too.
+    needs: changes
+    if: needs.changes.outputs.gates != '[]'
     strategy:
       fail-fast: false
       matrix:
-        example: [c-ring-buffer, flight-plan-validator, ring-buffer-kani, sector-handover, transition-level]
+        example: ${{ fromJSON(needs.changes.outputs.gates) }}
     env:
       CRATE: examples/${{ matrix.example }}
     steps:
@@ -92,12 +120,13 @@ jobs:
 
   verify:
     name: Verus proofs, tests and mutation check (${{ matrix.example }})
-    needs: gates
+    needs: [changes, gates]
+    if: needs.changes.outputs.verify != '[]'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        example: [flight-plan-validator, sector-handover]
+        example: ${{ fromJSON(needs.changes.outputs.verify) }}
     env:
       CRATE: examples/${{ matrix.example }}
     steps:
@@ -155,7 +184,8 @@ jobs:
 
   kani:
     name: Kani proofs, tests and mutation check (ring-buffer-kani)
-    needs: gates
+    needs: [changes, gates]
+    if: needs.changes.outputs.kani == 'true'
     runs-on: ubuntu-24.04
     env:
       CRATE: examples/ring-buffer-kani
@@ -250,7 +280,8 @@ jobs:
 
   c-gates:
     name: Frama-C/WP and CBMC proofs, tests and mutation check (c-ring-buffer)
-    needs: gates
+    needs: [changes, gates]
+    if: needs.changes.outputs.c-gates == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -348,6 +379,8 @@ jobs:
 
   example-in-progress:
     name: Agent-built example (transition-level), all gates that apply
+    needs: changes
+    if: needs.changes.outputs.transition-level == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -390,8 +423,12 @@ jobs:
 
   control-grant:
     name: Design, link, Verus and Kani (control-grant, draft)
+    needs: changes
+    if: needs.changes.outputs.control-grant == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    # Takes about 30 minutes, so only a change to its own files starts it. After
+    # changing the CLI or a toolchain pin it uses, start this workflow by hand.
     # A draft that nobody has approved, so it has no pdd.lock and is not in the
     # gates matrix. Add it there once a person has locked it.
     steps:
@@ -425,6 +462,8 @@ jobs:
 
   agents:
     name: Agent integrations (adapters current, guard and tool tests)
+    needs: changes
+    if: needs.changes.outputs.agents == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
