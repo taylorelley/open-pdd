@@ -138,10 +138,6 @@ impl Backend for Cbmc {
         let r = run_command(&["cbmc".into(), "--version".into()], cwd).ok()?;
         r.output.lines().next().map(|l| l.trim().to_string())
     }
-
-    fn install_hint(&self) -> String {
-        "Install the CBMC release pinned in toolchain/c-tools.env and put cbmc on PATH.".into()
-    }
 }
 
 #[cfg(test)]

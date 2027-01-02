@@ -180,10 +180,6 @@ impl Backend for FramaC {
         let r = run_command(&["frama-c".into(), "--version".into()], cwd).ok()?;
         r.output.lines().next().map(|l| l.trim().to_string())
     }
-
-    fn install_hint(&self) -> String {
-        "Install the Frama-C release pinned in toolchain/c-tools.env (opam) and put frama-c on PATH.".into()
-    }
 }
 
 #[cfg(test)]

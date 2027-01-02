@@ -15,33 +15,64 @@ cargo install --path crates/open-pdd --locked
 # Or straight from GitHub
 cargo install --git https://github.com/taylorelley/open-pdd open-pdd --locked
 
+# Or, on x86_64 Linux without Rust, unpack the binary from the releases page
+# (each published release has one, with its SHA-256)
+
 # Or run it in place
 cargo run -q -p open-pdd -- --config examples/flight-plan-validator check
 ```
 
-The tool itself builds with stable Rust. The `verify` and `mutate` gates call the project's prover, so they need it on `PATH` at the pinned version: Verus (`scripts/setup-verus.sh`, pinned in `toolchain/verus.env`), Kani (`toolchain/kani.env`) or Frama-C/WP and CBMC (`toolchain/c-tools.env`); `scripts/setup-kani.sh` and `scripts/setup-c-tools.sh` install those two. `open-pdd doctor` says what is missing. All other gates are plain text checks and run anywhere.
+The tool itself builds with stable Rust. The `verify` and `mutate` gates call the project's prover at its pinned version. `open-pdd setup` installs it: Verus on x86_64 Linux and macOS, Kani on x86_64 Linux, or Frama-C/WP and CBMC on Ubuntu 24.04. `open-pdd doctor` says what is missing. All other gates are plain text checks and run anywhere.
 
 `crates/open-pdd` is also a Rust library (`open_pdd`, `src/lib.rs`): `open_pdd::check` runs the same gates and returns typed results, for tools that embed open-pdd. The command line interface below is the stable contract.
 
 ## 2. Usage
 
 ```
-open-pdd [--config <path>] <command> [options]
+open-pdd <command> [<dir>] [options]
 ```
 
-`--config` (or `-c`) names the crate's `open-pdd.toml`, or a directory that contains one. Default: `./open-pdd.toml`. Every path in the config is relative to the directory the config file is in.
+`<dir>` is the project: the directory that holds its `open-pdd.toml`. Without it, open-pdd uses the project in the current directory or the nearest one above it, up to the root of the git repository, or else the only project below. If it did not use the current directory, it says on stderr which project it used. If there are several, it lists them and stops; it never picks one.
+
+`--config <path>` (or `-c`) does the same as `<dir>`, and may also name the `open-pdd.toml` itself. Scripts and CI should always name the project. Every path in the config is relative to the directory the config file is in.
+
+### `open-pdd status`
+
+```
+open-pdd status [<dir>] [--all | --json]
+```
+
+Shows how far each project is, what needs fixing, and the exact command to type next:
+
+```
+my-crate (my-crate)
+  requirements ●   spec ●   trusted register ●   proof ✓   tests ✓   receipt ·
+  Next: Read the 4 requirements (intent.md), the spec (src/spec.rs) and the trusted register (trusted.md). If they say what you want, approve them:
+        open-pdd lock my-crate
+```
+
+Without `<dir>` it shows the project you are in, or every project in the repository. It changes nothing and runs no gate: proof and test results are those of the last `open-pdd check`, and count only if nothing has changed since. It is information for people, not evidence, and always exits 0. It needs Python 3.11 or later.
+
+### `open-pdd setup`
+
+```
+open-pdd setup [<dir>] [--prover <prover>]
+```
+
+Runs the project's own setup script for its prover (`scripts/setup-verus.sh`, `setup-kani.sh` or `setup-c-tools.sh`), or writes that script first if the project has none, then runs `doctor`. Downloads are checked against pinned checksums. It is the one command that uses the network. Verus goes into `.verus/` beside the script; every command finds it there, after anything already on `PATH`.
 
 ### `open-pdd check`
 
 Runs gates and reports the result.
 
 ```
-open-pdd check [--gate <name>]... [--all] [--baseline <git-ref>] [--json]
+open-pdd check [<dir> | --workspace] [--gate <name>]... [--all] [--baseline <git-ref>] [--json]
 ```
 
 | Option | Meaning |
 |---|---|
 | (none) | Run the static gates: `spec-lock`, `trace`, `escape-hatch`, `contract`, `evidence`. These need no Verus and take well under a second. |
+| `--workspace` | Check every project in the git repository, then list them with their results. Fails if any project fails or cannot be read, or if a directory cannot be searched for projects. With `--json`, each report is an entry of `projects`. |
 | `--gate <name>` | Run only the named gate. Repeat to run several. |
 | `--all` | Run every gate: the static gates, then `verify`, `test`, `coverage`, `mutate` and `mutate-tested`. |
 | `--baseline <git-ref>` | Also fail `spec-lock` if the lock file differs from the one at `<git-ref>` (for example the pull request's base branch), or was moved from the path the baseline's own configuration names. Use in CI to flag any change to approved files. |
@@ -73,13 +104,13 @@ Planned gates (from architecture.md, not built yet): `dataflow` and `lint`. Spec
 ### `open-pdd init` and `open-pdd profiles`
 
 ```
-open-pdd [--config <dir>] init [--name <text>] [--package <name>] [--profile <profile>]
-                               [--assurance-level <AL>] [--prover <prover>] [--starter] [--ci]
-open-pdd [--config <dir>] init --ci [--prover <prover>]
+open-pdd init [<dir>] [--name <text>] [--package <name>] [--profile <profile>]
+              [--assurance-level <AL>] [--prover <prover>] [--starter] [--ci]
+open-pdd init [<dir>] --ci [--prover <prover>]
 open-pdd profiles
 ```
 
-`init` starts a project: it writes `open-pdd.toml` (and `intent.md` and `trusted.md` if they do not exist) in the `--config` directory, default `.`. It refuses to overwrite an existing `open-pdd.toml`. A name or package that is not given comes from the other, then from the directory's name. It sets `[project] workspace` to the path from the crate to the nearest directory at or above it whose `Cargo.toml` has a `[workspace]` table (`"../.."` for a crate in `crates/<name>`), or `"."` if there is none. The standards profile is chosen here, at project start, and always written into the file, so a project never follows a standard by accident. Without `--profile` it writes `profile = "generic"` and says so. `--prover` is `verus` (default), `kani`, `frama-c` or `cbmc`; the language follows from it. Agent commands that start a project do the same: for a new crate, `/pdd-intent` asks the person which profile applies and calls `init`.
+`init` starts a project: it writes `open-pdd.toml` (and `intent.md` and `trusted.md` if they do not exist) in `<dir>`, default `.`. It refuses to overwrite an existing `open-pdd.toml`. A name or package that is not given comes from the other, then from the directory's name. It sets `[project] workspace` to the path from the crate to the nearest directory at or above it whose `Cargo.toml` has a `[workspace]` table (`"../.."` for a crate in `crates/<name>`), or `"."` if there is none. The standards profile is chosen here, at project start, and always written into the file, so a project never follows a standard by accident. Without `--profile` it writes `profile = "generic"` and says so. `--prover` is `verus` (default), `kani`, `frama-c` or `cbmc`; the language follows from it. Agent commands that start a project do the same: for a new crate, `/pdd-intent` asks the person which profile applies and calls `init`.
 
 `--starter` writes a small working project instead of stubs: requirements, a spec, proved code, tests, planted bugs, the trusted register, and the pinned prover version with its setup script unless a directory above has them. It passes every gate except `spec-lock`, which needs a person. It overwrites nothing: if any file is in the way, it writes nothing. There is a starter for `verus`, `kani` and `frama-c`.
 
@@ -88,7 +119,7 @@ open-pdd profiles
 ### `open-pdd doctor`
 
 ```
-open-pdd [--config <path>] doctor [--prover <prover>]
+open-pdd doctor [<dir>] [--prover <prover>]
 ```
 
 Lists what the project needs and whether it is there: the prover at its pinned version, the other tools its gates use, the files its configuration names, and the `vstd` version that goes with the pinned Verus. Each problem comes with what to do. It changes nothing. Exit 1 if there is a problem.
@@ -112,8 +143,8 @@ On a terminal the results are coloured, and a gate that runs other tools shows h
 ### `open-pdd cite`
 
 ```
-open-pdd [--config <path>] cite --req <ID> --kind <diff-run|analysis-run|proof-import>
-                                --id <record id> --path <record file> --producer <tool>
+open-pdd cite [<dir>] --req <ID> --kind <diff-run|analysis-run|proof-import>
+                    --id <record id> --path <record file> --producer <tool>
 ```
 
 Prints an `[[evidence]]` entry for a run record, with the record's SHA-256 computed, ready to review and add to `open-pdd.toml`. It never writes the configuration (a locked file). See [evidence.md](evidence.md).
@@ -129,7 +160,7 @@ Runs the known-answer suite compiled into this build (`crates/open-pdd/qualifica
 ### `open-pdd lock`
 
 ```
-open-pdd lock
+open-pdd lock [<dir>]
 ```
 
 Writes the lock file: the SHA-256 of every file listed under `[lock] files`. This is the approver's action after R2 spec review and R3 register sign-off, not the coding agent's. Protect the lock file and the locked files with branch protection and code owners; the `spec-lock` gate with `--baseline` makes any change to them visible in CI.
@@ -137,7 +168,7 @@ Writes the lock file: the SHA-256 of every file listed under `[lock] files`. Thi
 ### `open-pdd receipt`
 
 ```
-open-pdd receipt [--check] [--with-results] [--out <path>] [--json <path>]
+open-pdd receipt [<dir>] [--check] [--with-results] [--out <path>] [--json <path>]
 ```
 
 | Option | Meaning |

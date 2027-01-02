@@ -169,9 +169,6 @@ impl Backend for Verus {
             .collect();
         (!lines.is_empty()).then(|| lines.join(", "))
     }
-    fn install_hint(&self) -> String {
-        "Install the pinned Verus with scripts/setup-verus.sh and put it on PATH.".into()
-    }
 }
 
 fn self_pkg(l: &crate::config::Loaded) -> String {

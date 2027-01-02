@@ -175,7 +175,7 @@ fn glob_one(p: &str, s: &str) -> bool {
     go(&p, &s)
 }
 
-fn language_of(prover: &str) -> Result<&'static str, String> {
+pub fn language_of(prover: &str) -> Result<&'static str, String> {
     match prover {
         "verus" | "kani" => Ok("rust"),
         "frama-c" | "cbmc" => Ok("c"),

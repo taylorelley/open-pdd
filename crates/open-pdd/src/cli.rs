@@ -27,6 +27,10 @@ const fn flag(name: &'static str, value: &'static str, help: &'static str) -> Fl
     Flag { name, value, help }
 }
 
+/// For commands about one project: its directory. Without it, the project
+/// here or above, or the only one below.
+pub const DIR: &str = "[<dir>]";
+
 const PROVER: Flag = flag(
     "--prover",
     "<name>",
@@ -36,8 +40,8 @@ const PROVER: Flag = flag(
 pub const COMMANDS: &[Command] = &[
     Command {
         name: "init",
-        args: "",
-        max_args: 0,
+        args: DIR,
+        max_args: 1,
         group: "Start",
         summary: "start a project",
         details:
@@ -72,22 +76,47 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "doctor",
-        args: "",
-        max_args: 0,
+        args: DIR,
+        max_args: 1,
         group: "Start",
         summary: "say what is missing here, and how to get it",
         details: "Changes nothing. Exit code 1 means there is something to fix.",
         flags: &[PROVER],
     },
     Command {
+        name: "setup",
+        args: DIR,
+        max_args: 1,
+        group: "Start",
+        summary: "install the project's pinned prover",
+        details: "Runs the setup script for the prover that open-pdd.toml names, at the version the\n\
+                  project pins. It downloads files, and for C it may ask for your password. open-pdd\n\
+                  then finds the prover by itself: PATH needs no change.",
+        flags: &[PROVER],
+    },
+    Command {
+        name: "status",
+        args: DIR,
+        max_args: 1,
+        group: "Every day",
+        summary: "where each project is, and what to do next",
+        details: "Without a directory, shows the project here, or every project in the repository.\n\
+                  Changes nothing.",
+        flags: &[
+            flag("--all", "", "list every review, requirement group and gate"),
+            flag("--json", "", "print it as JSON"),
+        ],
+    },
+    Command {
         name: "check",
-        args: "",
-        max_args: 0,
+        args: DIR,
+        max_args: 1,
         group: "Every day",
         summary: "run the gates",
         details: "Without options, runs the five gates that need no prover.\n\
                   WAIT marks a gate that only waits for a person's approval. It is not a pass.",
         flags: &[
+            flag("--workspace", "", "check every project in the repository"),
             flag(
                 "--all",
                 "",
@@ -117,8 +146,8 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "receipt",
-        args: "",
-        max_args: 0,
+        args: DIR,
+        max_args: 1,
         group: "Every day",
         summary: "write receipt.md: each requirement and its evidence",
         details: "Commit the receipt, and write it again after each change.",
@@ -135,8 +164,8 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "lock",
-        args: "",
-        max_args: 0,
+        args: DIR,
+        max_args: 1,
         group: "Reviews",
         summary: "record the hashes of the approved files (people only)",
         details:
@@ -147,8 +176,8 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "cite",
-        args: "",
-        max_args: 0,
+        args: DIR,
+        max_args: 1,
         group: "Standards and evidence",
         summary: "print an [[evidence]] entry for an external record",
         details: "Prints the entry with the record's SHA-256, for a person to review and add to\n\
@@ -211,7 +240,7 @@ pub fn command(name: &str) -> Option<&'static Command> {
 /// The whole tool on one screen.
 pub fn overview(s: Style) -> String {
     let mut o = format!(
-        "open-pdd: verification gates, spec lock and receipts for proof-driven development\n\n{} open-pdd [--config <dir>] <command> [options]\n",
+        "open-pdd: verification gates, spec lock and receipts for proof-driven development\n\n{} open-pdd <command> [<dir>] [options]\n",
         s.bold("Usage:")
     );
     let mut group = "";
@@ -223,7 +252,7 @@ pub fn overview(s: Style) -> String {
         o.push_str(&format!("  {:<12} {}\n", c.name, c.summary));
     }
     o.push_str(
-        "\nNew here? Run `open-pdd --config my-crate init --starter`, then `doctor`.\n\
+        "\nNew here? Run `open-pdd init my-crate --starter`, then `open-pdd status`.\n\
          `open-pdd <command> --help` shows a command's options; docs/cli.md has the rest.\n\
          Exit codes: 0 pass, 1 a check failed or waits for approval, 2 usage or config error.\n",
     );
@@ -249,6 +278,9 @@ pub fn command_help(c: &Command, s: Style) -> String {
     }
     if !c.details.is_empty() {
         o.push_str(&format!("\n{}\n", c.details));
+    }
+    if c.args == DIR && c.name != "init" && c.name != "status" {
+        o.push_str("\nWithout <dir>, uses the project here or above, or the only one below.\n");
     }
     o
 }
@@ -342,8 +374,11 @@ fn fish(names: &[&str]) -> String {
     let quote = |s: &str| s.replace('\'', "\\'");
     let none = format!("not __fish_seen_subcommand_from {}", names.join(" "));
     let mut o = String::from(
-        "complete -c open-pdd -f\ncomplete -c open-pdd -l config -s c -r -F -d 'the project directory'\n",
+        "complete -c open-pdd -f\ncomplete -c open-pdd -l config -s c -r -F -d 'the project directory'\ncomplete -c open-pdd -n '__fish_seen_subcommand_from DIRS' -a '(__fish_complete_directories)'\n",
     );
+    let about_a_dir = COMMANDS.iter().filter(|c| c.args == DIR);
+    let about_a_dir: Vec<&str> = about_a_dir.map(|c| c.name).collect();
+    o = o.replace("DIRS", &about_a_dir.join(" "));
     for c in COMMANDS {
         o.push_str(&format!(
             "complete -c open-pdd -n '{none}' -a {} -d '{}'\n",

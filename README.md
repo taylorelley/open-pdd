@@ -61,16 +61,17 @@ printf '{"tool":"edit","args":{"filePath":"examples/flight-plan-validator/src/sp
 ### Start your own project
 
 ```sh
-cargo install --path crates/open-pdd --locked
+cargo install --git https://github.com/taylorelley/open-pdd open-pdd --locked
 cd /path/to/your/repo
-open-pdd --config my-crate init --starter --ci
-open-pdd --config my-crate doctor          # what is missing on this machine, and how to get it
-open-pdd --config my-crate check --all     # every gate; spec-lock waits until you approve the spec
+open-pdd init my-crate --starter --ci
+open-pdd setup                  # installs the pinned prover
+open-pdd check --all            # every gate; spec-lock waits until you approve the spec
+open-pdd status                 # where you are, and what to do next
 ```
 
 `--starter` writes a small working project (a rate limiter: requirements, spec, proved code, tests and planted bugs) for you to change into yours. Add `--prover kani` or `--prover frama-c` for the others. `--ci` writes a GitHub Actions workflow that runs every gate on every crate.
 
-To run the real loop with an agent, install the commands into your project (`python3 scripts/pdd_agents.py install /path/to/project`), then start with `/pdd-quick` for something small (one review at the start), `/pdd-intent` for the full workflow, or `/pdd-auto` in autonomous mode (see [Agent commands](#agent-commands-claude-code-opencode)). Proofs need the prover: `bash scripts/setup-verus.sh`, `setup-kani.sh` or `setup-c-tools.sh` (Linux x86_64).
+To run the real loop with an agent, install the commands into your project (`python3 scripts/pdd_agents.py install /path/to/project`), then start with `/pdd-quick` for something small (one review at the start), `/pdd-intent` for the full workflow, or `/pdd-auto` in autonomous mode (see [Agent commands](#agent-commands-claude-code-opencode)). `open-pdd setup` installs Verus on x86_64 Linux and macOS, and the other provers on x86_64 Linux.
 
 ## What's in it
 
@@ -140,7 +141,6 @@ To run the Verus examples locally:
 
 ```sh
 bash scripts/setup-verus.sh                      # pinned Verus + Rust toolchain into .verus/
-export PATH="$PWD/.verus/verus-x86-linux:$PATH"
 cargo run -q -p open-pdd -- --config examples/sector-handover check --all
 ```
 

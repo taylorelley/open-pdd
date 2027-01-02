@@ -780,9 +780,6 @@ impl Backend for Kani {
             .collect();
         (!lines.is_empty()).then(|| lines.join(", "))
     }
-    fn install_hint(&self) -> String {
-        "Install the Kani release pinned in toolchain/kani.env (see the kani job in .github/workflows/verify.yml) and put cargo-kani on PATH.".into()
-    }
 }
 
 #[cfg(test)]

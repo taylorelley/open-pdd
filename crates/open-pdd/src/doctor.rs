@@ -108,14 +108,14 @@ pub fn check(config: Option<&str>, prover: Option<&str>) -> Report {
         Err(e) if config.is_some() || Path::new(CONFIG_FILE).is_file() => {
             r.problem(
                 e,
-                "fix the configuration (docs/cli.md section 3), or start one with `open-pdd init --starter --name <text> --package <name>`",
+                "fix the configuration (docs/cli.md section 3), or start one with `open-pdd init my-crate --starter`",
             );
             None
         }
         Err(_) => {
             r.note(
                 "no open-pdd.toml here, so only the tools are checked",
-                "start a project with `open-pdd init --starter --name <text> --package <name>`",
+                "start a project with `open-pdd init my-crate --starter`",
             );
             None
         }
@@ -125,10 +125,10 @@ pub fn check(config: Option<&str>, prover: Option<&str>) -> Report {
         .map(|l| l.dir.clone())
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or_else(|| PathBuf::from("."));
-    let prover = loaded
-        .as_ref()
-        .map(|l| l.cfg.backend.prover.clone())
-        .or(prover.map(String::from))
+    // The one asked for, else the project's.
+    let prover = prover
+        .map(String::from)
+        .or(loaded.as_ref().map(|l| l.cfg.backend.prover.clone()))
         .unwrap_or_else(|| "verus".into());
     tools(&mut r, &dir, &prover, loaded.as_ref());
     if let Some(l) = &loaded {
@@ -167,15 +167,16 @@ fn tools(r: &mut Report, dir: &Path, prover: &str, l: Option<&Loaded>) {
         .as_ref()
         .and_then(|d| std::fs::read_to_string(d.join(t.pin)).ok())
         .unwrap_or_default();
-    let install = match holder(dir, t.script) {
-        Some(d) => format!(
-            "run `bash {}` and add the directory it prints to PATH",
-            d.join(t.script).display()
-        ),
-        None => format!(
-            "copy {} and {} from the open-pdd repository, then run the script (`open-pdd init --ci` writes both)",
-            t.pin, t.script
-        ),
+    let install = match l {
+        Some(l) => {
+            let other = if l.cfg.backend.prover == prover {
+                String::new()
+            } else {
+                format!(" --prover {prover}")
+            };
+            format!("run `{}{other}`", crate::find::setup_command(dir))
+        }
+        None => "start or name a project, then run `open-pdd setup` there".to_string(),
     };
     if pin_dir.is_none() {
         r.problem(
