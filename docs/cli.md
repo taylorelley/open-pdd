@@ -434,7 +434,7 @@ Any other text in the entry is for people.
 ```json
 {
   "tool": "open-pdd",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "project": "Flight plan field validator",
   "status": "pass",
   "gates": [
