@@ -21,6 +21,15 @@ pub struct Run {
 
 pub fn run_command(cmd: &[String], cwd: &Path) -> Result<Run, String> {
     let (prog, args) = cmd.split_first().ok_or("empty command")?;
+    // Starting a program in a directory that is not there fails with the same
+    // error as a program that is not there.
+    if !cwd.is_dir() {
+        return Err(format!(
+            "could not run `{}`: the directory `{}` does not exist",
+            cmd.join(" "),
+            cwd.display()
+        ));
+    }
     let out = Command::new(prog)
         .args(args)
         .current_dir(cwd)
@@ -54,6 +63,22 @@ pub(crate) fn try_save(l: &Loaded, name: &str, text: &str) -> Result<(), String>
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
+/// Whether a run failed because the prover is not installed, rather than
+/// because it rejected anything.
+fn prover_missing(run: &Result<Run, String>) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    match run {
+        Err(e) => e.contains("No such file or directory"),
+        Ok(r) if r.ok => false,
+        Ok(r) => RE
+            .get_or_init(|| {
+                Regex::new(r"(?m)^error: no such command: `(verus|kani)`|\b(verus|cargo-kani|frama-c|cbmc): (command )?not found$")
+                    .unwrap()
+            })
+            .is_match(&r.output),
+    }
+}
+
 pub fn verify(p: &Project) -> GateResult {
     let l = &p.loaded;
     let mut f = Findings::default();
@@ -85,10 +110,29 @@ pub fn verify(p: &Project) -> GateResult {
             r
         }
     });
+    if prover_missing(&first) {
+        // A command of the project's own may be what is missing: say which.
+        let why = match &first {
+            Ok(r) => {
+                save(l, "verify-output.txt", &r.output);
+                String::new()
+            }
+            Err(e) => format!("{e}. "),
+        };
+        let name = backend.display_name();
+        let hint = backend.install_hint();
+        f.error("", format!("nothing was proved. {why}{hint}"));
+        return f.into_result("verify", format!("{name} is not installed"), json!(null));
+    }
     let run = match first {
         Ok(r) => r,
         Err(e) => {
-            f.error("", format!("{e}. {}", backend.install_hint()));
+            let hint = if ws.is_dir() {
+                backend.install_hint()
+            } else {
+                "Check `workspace` under [project] in open-pdd.toml.".into()
+            };
+            f.error("", format!("{e}. {hint}"));
             return f.into_result(
                 "verify",
                 format!("{} did not run", backend.display_name()),
@@ -634,7 +678,14 @@ pub fn mutate(p: &Project) -> GateResult {
 
     let mut results = Vec::new();
     let mut outcome = || -> Result<(), String> {
-        let base = run_command(&cmd, &work)?;
+        let base = run_command(&cmd, &work);
+        if prover_missing(&base) {
+            return Err(format!(
+                "no mutant was tried: {} is not installed (see verify)",
+                p.backend.display_name()
+            ));
+        }
+        let base = base?;
         if !p.backend.baseline_run_ok(&base) {
             save(l, "mutate-baseline-output.txt", &base.output);
             return Err(format!(

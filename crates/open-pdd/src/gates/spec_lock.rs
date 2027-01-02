@@ -61,6 +61,25 @@ pub fn write(l: &Loaded) -> Result<String, String> {
     ))
 }
 
+/// Whether this project has had an approval: a review record, or a lock file
+/// in the last commit. A lock file that is missing then was lost or removed.
+fn once_locked(l: &Loaded) -> bool {
+    l.resolve("approvals.json").exists()
+        || Command::new("git")
+            .args(["cat-file", "-e", &format!("HEAD:./{}", l.cfg.lock.file)])
+            .current_dir(&l.dir)
+            .output()
+            .is_ok_and(|o| o.status.success())
+}
+
+/// Whether the project has the agent tools but no review record: writing the
+/// lock file alone then does not satisfy its approvals check.
+pub fn needs_review_records(l: &Loaded) -> bool {
+    let tool = "pdd/agent/tools/pdd_approve.py";
+    !l.resolve("approvals.json").exists()
+        && std::path::absolute(&l.dir).is_ok_and(|d| d.ancestors().any(|a| a.join(tool).is_file()))
+}
+
 pub fn run(l: &Loaded, baseline: Option<&str>) -> GateResult {
     let mut f = Findings::default();
     let cfg = &l.cfg;
@@ -125,12 +144,20 @@ pub fn run(l: &Loaded, baseline: Option<&str>) -> GateResult {
         }
     }
 
+    let mut waiting = false;
     let lock_text = match std::fs::read_to_string(l.resolve(lock_rel)) {
         Ok(t) => Some(t),
         Err(_) => {
+            // A configuration problem above, or a lock file this project had
+            // and lost, is broken, not waiting.
+            waiting = !f.has_errors() && baseline.is_none() && !once_locked(l);
             f.error(
                 lock_rel,
-                "lock file missing: run `open-pdd lock` after the spec and register are approved",
+                if waiting {
+                    "nothing is approved yet. A person reads the locked files, then approves them: /pdd-approve in the agent, or `open-pdd lock` without the agent tools"
+                } else {
+                    "lock file missing: restore it, or run `open-pdd lock` after the spec and register are approved"
+                },
             );
             None
         }
@@ -172,7 +199,9 @@ pub fn run(l: &Loaded, baseline: Option<&str>) -> GateResult {
     if !baseline_status.is_null() {
         data["baseline"] = baseline_status;
     }
-    f.into_result("spec-lock", summary, data)
+    let mut r = f.into_result("spec-lock", summary, data);
+    r.awaiting_approval = waiting;
+    r
 }
 
 /// `git show <base>:./<rel>` run in the config directory.

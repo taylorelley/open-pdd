@@ -258,14 +258,16 @@ fn project(r: &mut Report, l: &Loaded) {
     }
     if !l.resolve(&cfg.lock.file).is_file() {
         r.note(
-            format!("no {} yet, so the spec-lock gate fails", cfg.lock.file),
-            "expected until the spec is approved: the approver then runs `open-pdd lock`",
+            format!("no {} yet: nothing is approved", cfg.lock.file),
+            "expected until a person approves the spec; `open-pdd explain spec-lock` says more",
         );
     }
     if cfg.backend.language == "rust" && cfg.backend.prover == "verus" {
         vstd(r, l);
     }
-    let probe = l.resolve(&cfg.results.dir).join("verify.json");
+    // git runs in the crate, so the path is relative to it, not to where
+    // open-pdd was started.
+    let probe = Path::new(&cfg.results.dir).join("verify.json");
     let cmd = ["git", "check-ignore", "-q", &probe.display().to_string()].map(String::from);
     if run_command(&cmd, &l.dir).is_ok_and(|o| o.code == Some(1)) {
         r.note(

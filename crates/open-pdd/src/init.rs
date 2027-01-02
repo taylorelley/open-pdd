@@ -33,6 +33,35 @@ impl Default for InitOptions {
     }
 }
 
+/// The project name and Cargo package name. Each one not given comes from
+/// the other, and then from the directory's name.
+pub fn names(
+    dir: &Path,
+    name: Option<&str>,
+    package: Option<&str>,
+) -> Result<(String, String), String> {
+    let dir_name = resolve(dir)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = name.or(package).unwrap_or(&dir_name).to_string();
+    let package = match package {
+        Some(p) => p.to_string(),
+        None => name
+            .to_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join("-"),
+    };
+    if !package.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return Err(format!(
+            "cannot make a package name from {name:?}: give one with --package (letters, digits, - and _, starting with a letter)"
+        ));
+    }
+    Ok((name, package))
+}
+
 /// The path from `dir` to the Cargo workspace root that `dir` belongs to,
 /// as `"."` or `"../.."`. That is the nearest directory at or above `dir`
 /// whose `Cargo.toml` has a `[workspace]` table that does not exclude `dir`
@@ -367,6 +396,17 @@ mod tests {
             prover: "verus".into(),
             workspace: None,
         }
+    }
+
+    #[test]
+    fn names_come_from_the_directory_when_they_are_not_given() {
+        let d = Path::new("/somewhere/My Crate");
+        let ok = |n, p| names(d, n, p).unwrap();
+        assert_eq!(ok(None, None), ("My Crate".into(), "my-crate".into()));
+        assert_eq!(ok(Some("Flow rate"), None).1, "flow-rate");
+        assert_eq!(ok(None, Some("abc")), ("abc".into(), "abc".into()));
+        assert!(names(Path::new("/x/42"), None, None).is_err());
+        assert!(names(d, None, Some("")).is_err());
     }
 
     #[test]

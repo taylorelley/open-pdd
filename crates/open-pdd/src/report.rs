@@ -43,6 +43,58 @@ pub struct GateResult {
     /// so a receipt never credits a result from earlier sources.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inputs_sha256: Option<String>,
+    /// The gate fails only because a person has not approved anything yet.
+    /// Still a failure; the text report says WAIT, so it is not mistaken
+    /// for something broken.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_approval: bool,
+}
+
+/// Colour for people at a terminal, and plain text for everything else.
+#[derive(Clone, Copy)]
+pub struct Style {
+    colour: bool,
+}
+
+impl Style {
+    pub fn plain() -> Self {
+        Self { colour: false }
+    }
+
+    /// Colour when stdout is a terminal, unless NO_COLOR is set
+    /// (https://no-color.org) or the terminal cannot show it.
+    pub fn for_stdout() -> Self {
+        use std::io::IsTerminal;
+        let off = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty())
+            || std::env::var_os("TERM").is_some_and(|t| t == "dumb");
+        Self {
+            colour: !off && std::io::stdout().is_terminal(),
+        }
+    }
+
+    fn paint(self, code: &str, s: &str) -> String {
+        if self.colour {
+            format!("\x1b[{code}m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+
+    pub fn bold(self, s: &str) -> String {
+        self.paint("1", s)
+    }
+    pub fn good(self, s: &str) -> String {
+        self.paint("32", s)
+    }
+    pub fn bad(self, s: &str) -> String {
+        self.paint("1;31", s)
+    }
+    pub fn warn(self, s: &str) -> String {
+        self.paint("33", s)
+    }
+    pub fn dim(self, s: &str) -> String {
+        self.paint("2", s)
+    }
 }
 
 /// Collects findings for one gate.
@@ -84,6 +136,7 @@ impl Findings {
             data,
             config_sha256: None,
             inputs_sha256: None,
+            awaiting_approval: false,
         }
     }
 
@@ -103,19 +156,21 @@ pub fn passed(results: &[GateResult]) -> bool {
         && results.iter().any(|r| r.status == Status::Pass)
 }
 
-pub fn print_text(project: &str, results: &[GateResult]) {
+pub fn print_text(project: &str, results: &[GateResult], style: Style) {
     println!("open-pdd check: {project}");
     for r in results {
         let tag = match r.status {
-            Status::Pass => "PASS",
-            Status::Fail => "FAIL",
-            Status::Skipped => "SKIP",
+            Status::Pass => style.good("PASS"),
+            Status::Fail if r.awaiting_approval => style.warn("WAIT"),
+            Status::Fail => style.bad("FAIL"),
+            Status::Skipped => style.dim("SKIP"),
         };
         println!("  {tag}  {:<13} {}", r.gate, r.summary);
         for f in &r.findings {
             let sev = match f.severity {
-                Severity::Error => "error",
-                Severity::Warning => "warning",
+                Severity::Error if r.awaiting_approval => style.warn("waiting"),
+                Severity::Error => style.bad("error"),
+                Severity::Warning => style.warn("warning"),
             };
             if f.location.is_empty() {
                 println!("        {sev}: {}", f.message);
@@ -156,6 +211,33 @@ pub fn print_text(project: &str, results: &[GateResult]) {
             }
         );
     } else {
-        println!("Result: FAIL ({failed} of {} gates failed)", results.len());
+        let names = |waiting: bool| -> Vec<&str> {
+            results
+                .iter()
+                .filter(|r| r.status == Status::Fail && r.awaiting_approval == waiting)
+                .map(|r| r.gate.as_str())
+                .collect()
+        };
+        let (waiting, broken) = (names(true), names(false));
+        if broken.is_empty() {
+            println!(
+                "Result: {} ({}). Nothing else failed, but this is not a pass.",
+                style.warn("WAITING for a person's approval"),
+                waiting.join(", ")
+            );
+        } else {
+            println!(
+                "Result: {} ({} of {} gates failed{})",
+                style.bad("FAIL"),
+                broken.len(),
+                results.len(),
+                if waiting.is_empty() {
+                    String::new()
+                } else {
+                    format!("; waiting for approval: {}", waiting.join(", "))
+                }
+            );
+            println!("`open-pdd explain {}` says what to do.", broken[0]);
+        }
     }
 }

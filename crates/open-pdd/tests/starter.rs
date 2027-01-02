@@ -74,7 +74,7 @@ fn every_starter_passes_every_static_gate_but_the_lock() {
             );
         }
         // A person locks; the starter never claims an approval.
-        assert!(text.contains("FAIL  spec-lock"), "{prover}: {text}");
+        assert!(text.contains("WAIT  spec-lock"), "{prover}: {text}");
         assert!(!d.0.join("my-crate/pdd.lock").exists());
         assert!(!d.0.join("my-crate/approvals.json").exists());
         for f in ["open-pdd.toml", "intent.md", "trusted.md", "mutants.json"] {

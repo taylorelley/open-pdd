@@ -437,7 +437,7 @@ def crate_status(crate: pathlib.Path, root: pathlib.Path, with_receipt: bool = T
         receipt = {"present": there, "state": "unchecked" if there else "missing"}
     problems = []
     if (crate / "approvals.json").exists() or (crate / "src" / "spec.rs").exists():
-        _, problems = approvals.check(crate, allow_simulated=True)
+        _, problems = approvals.check(crate, allow_simulated=True, split_waiting=True)
     rel = os.path.relpath(crate, root)
     project = cfg.get("project", {})
     autonomous = approvals.human_mode_reason(crate) is None

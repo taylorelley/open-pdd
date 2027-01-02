@@ -5,44 +5,18 @@ use open_pdd::config::Loaded;
 use open_pdd::gates::{self, ALL_GATES, STATIC_GATES};
 use open_pdd::project::Project;
 use open_pdd::receipt;
-use open_pdd::report::GateResult;
+use open_pdd::report::{GateResult, Style};
 use serde_json::json;
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
-const USAGE: &str = "\
-open-pdd: verification gates, spec lock and receipts for proof-driven development
-
-Usage:
-  open-pdd [--config <path>] check [--gate <name>]... [--all] [--baseline <git-ref>] [--json]
-  open-pdd [--config <path>] lock
-  open-pdd [--config <dir>] init --name <text> --package <name> [--profile <profile>]
-                                [--assurance-level <AL>] [--prover <prover>] [--starter] [--ci]
-  open-pdd [--config <dir>] init --ci [--prover <prover>]
-  open-pdd [--config <path>] doctor [--prover <prover>]
-  open-pdd profiles
-  open-pdd [--config <path>] cite --req <ID> --kind <diff-run|analysis-run|proof-import>
-                                --id <record id> --path <record file> --producer <tool>
-  open-pdd qualify [--out <report.md>] [--json <report.json>]
-  open-pdd [--config <path>] receipt [--check] [--with-results] [--out <path>] [--json <path>]
-  open-pdd --version | --help
-
-New here? `open-pdd init --starter` writes a small working project to change
-into yours, and `open-pdd doctor` says what is missing on this machine.
---ci writes a GitHub Actions workflow that runs every gate.
-
-Profiles: the compliance standard a project follows, chosen at init and
-          written to open-pdd.toml. `open-pdd profiles` lists them; the
-          default is generic (no domain standard).
-
-Gates: spec-lock, trace, escape-hatch, contract, evidence (static, the default set),
-       verify, test, coverage, mutate, mutate-tested (run tools; included by --all).
-
-Exit codes: 0 pass, 1 a gate failed or the receipt is stale, 2 usage or config error.
-See docs/cli.md for the configuration file and JSON output.";
+mod cli;
 
 struct Args {
     config: Option<String>,
     command: String,
+    /// What follows the command and is not an option.
+    args: Vec<String>,
     gates: Vec<String>,
     all: bool,
     baseline: Option<String>,
@@ -66,10 +40,27 @@ struct Args {
 }
 
 fn parse_args() -> Result<Option<Args>, String> {
-    let mut it = std::env::args().skip(1);
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let style = Style::for_stdout();
+    let help = words.first().is_some_and(|w| w == "help");
+    if help || words.iter().any(|w| w == "-h" || w == "--help") {
+        let mut named = words.iter().filter(|w| !w.starts_with('-') && *w != "help");
+        match named.clone().find_map(|w| cli::command(w)) {
+            Some(c) => print!("{}", cli::command_help(c, style)),
+            None => {
+                if let (true, Some(w)) = (help, named.next()) {
+                    return Err(unknown_command(w));
+                }
+                print!("{}", cli::overview(style));
+            }
+        }
+        return Ok(None);
+    }
+    let mut it = words.into_iter();
     let mut a = Args {
         config: None,
         command: String::new(),
+        args: vec![],
         gates: vec![],
         all: false,
         baseline: None,
@@ -96,10 +87,6 @@ fn parse_args() -> Result<Option<Args>, String> {
     };
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "-h" | "--help" => {
-                println!("{USAGE}");
-                return Ok(None);
-            }
             "-V" | "--version" => {
                 println!("open-pdd {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
@@ -127,42 +114,42 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--id" => a.id = Some(value(&mut it, &arg)?),
             "--path" => a.path = Some(value(&mut it, &arg)?),
             "--producer" => a.producer = Some(value(&mut it, &arg)?),
-            s if s.starts_with('-') => return Err(format!("unknown option {s}")),
-            s if a.command.is_empty() => a.command = s.to_string(),
-            s => return Err(format!("unexpected argument {s}")),
+            s if s.starts_with('-') => {
+                let known: Vec<&str> = match cli::command(&a.command) {
+                    Some(c) => c.flags.iter().map(|f| f.name).collect(),
+                    None => vec!["--config", "--help", "--version"],
+                };
+                return Err(cli::unknown("option", s, known, &see(&a.command)));
+            }
+            s if a.command.is_empty() => {
+                if cli::command(s).is_none() {
+                    return Err(unknown_command(s));
+                }
+                a.command = s.to_string();
+            }
+            s => a.args.push(s.to_string()),
         }
     }
-    if a.command.is_empty() {
-        return Err("no command given".into());
-    }
-    let allowed: &[&str] = match a.command.as_str() {
-        "check" => &["gates", "all", "baseline", "json"],
-        "lock" => &[],
-        "receipt" => &["check", "with_results", "out", "json_out"],
-        "init" => &[
-            "name",
-            "package",
-            "profile",
-            "assurance_level",
-            "prover",
-            "starter",
-            "ci",
-        ],
-        "doctor" => &["prover"],
-        "profiles" => &[],
-        "cite" => &["req", "kind", "id", "path", "producer"],
-        "qualify" => &["out", "json_out"],
-        c => return Err(format!("unknown command {c}")),
+    let Some(command) = cli::command(&a.command) else {
+        print!("{}", cli::overview(style));
+        return Err("name a command".into());
     };
+    if a.args.len() > command.max_args {
+        return Err(format!(
+            "unexpected argument {}. {}",
+            a.args[command.max_args],
+            see(&a.command)
+        ));
+    }
     let used = [
-        ("gates", !a.gates.is_empty()),
+        ("gate", !a.gates.is_empty()),
         ("all", a.all),
         ("baseline", a.baseline.is_some()),
         ("json", a.json),
         ("check", a.check),
         ("with_results", a.with_results),
         ("out", a.out.is_some()),
-        ("json_out", a.json_out.is_some()),
+        ("json", a.json_out.is_some()),
         ("name", a.name.is_some()),
         ("package", a.package.is_some()),
         ("profile", a.profile.is_some()),
@@ -177,23 +164,43 @@ fn parse_args() -> Result<Option<Args>, String> {
         ("producer", a.producer.is_some()),
     ];
     for (name, set) in used {
-        if set && !allowed.contains(&name) {
+        let flag = format!("--{}", name.replace('_', "-"));
+        if set && !command.flags.iter().any(|f| f.name == flag) {
             return Err(format!(
-                "option --{} does not apply to {}",
-                name.replace('_', "-"),
-                a.command
+                "option {flag} does not apply to {}. {}",
+                a.command,
+                see(&a.command)
             ));
         }
     }
     for g in &a.gates {
         if !ALL_GATES.contains(&g.as_str()) {
-            return Err(format!(
-                "unknown gate {g}; gates are {}",
-                ALL_GATES.join(", ")
-            ));
+            return Err(unknown_gate(g));
         }
     }
     Ok(Some(a))
+}
+
+fn see(command: &str) -> String {
+    if command.is_empty() {
+        "Run `open-pdd --help` for the list.".into()
+    } else {
+        format!("Run `open-pdd {command} --help` for its options.")
+    }
+}
+
+fn unknown_command(word: &str) -> String {
+    cli::unknown(
+        "command",
+        word,
+        cli::COMMANDS.iter().map(|c| c.name),
+        &see(""),
+    )
+}
+
+fn unknown_gate(word: &str) -> String {
+    let all = format!("The gates are {}.", ALL_GATES.join(", "));
+    cli::unknown("gate", word, ALL_GATES.iter().copied(), &all)
 }
 
 fn main() -> ExitCode {
@@ -201,7 +208,7 @@ fn main() -> ExitCode {
         Ok(Some(a)) => a,
         Ok(None) => return ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("open-pdd: {e}\n\n{USAGE}");
+            eprintln!("open-pdd: {e}");
             return ExitCode::from(2);
         }
     };
@@ -222,11 +229,26 @@ fn run(a: Args) -> Result<bool, String> {
             return Ok(true);
         }
         "qualify" => return qualify_cmd(&a),
+        "completions" => {
+            print!("{}", cli::completions(a.args.first().map_or("", |s| s))?);
+            return Ok(true);
+        }
+        "explain" => return explain_cmd(&a),
         "init" => {
             let dir = std::path::PathBuf::from(a.config.as_deref().unwrap_or("."));
+            let only_ci = a.ci
+                && a.name.is_none()
+                && a.package.is_none()
+                && a.profile.is_none()
+                && !a.starter;
+            let (name, package) = if only_ci {
+                (String::new(), String::new())
+            } else {
+                open_pdd::init::names(&dir, a.name.as_deref(), a.package.as_deref())?
+            };
             let o = open_pdd::init::InitOptions {
-                name: a.name.clone().unwrap_or_default(),
-                package: a.package.clone().unwrap_or_default(),
+                name,
+                package,
                 profile: a
                     .profile
                     .clone()
@@ -236,7 +258,6 @@ fn run(a: Args) -> Result<bool, String> {
                 workspace: None,
             };
             let existing = Loaded::load(a.config.as_deref()).ok();
-            let only_ci = a.ci && a.name.is_none() && a.package.is_none() && !a.starter;
             if !only_ci {
                 let wrote = if a.starter {
                     open_pdd::starter::write(&dir, &o)?
@@ -275,13 +296,19 @@ fn run(a: Args) -> Result<bool, String> {
                 .map_or(String::new(), |c| format!("--config {c} "));
             println!("\nNext:");
             if a.starter {
+                let dir = a.config.as_deref().unwrap_or(".");
                 println!("  open-pdd {at}doctor        what is missing on this machine");
-                println!("  open-pdd {at}check --all   every gate; only spec-lock should fail");
+                println!(
+                    "  open-pdd {at}check --all   every gate; spec-lock waits for your approval"
+                );
                 println!("  open-pdd {at}receipt       writes receipt.md; commit it, and again after each change");
                 println!(
-                    "  Then change intent.md and the spec into yours. spec-lock passes once you"
+                    "  Then change intent.md and the spec into yours, read them, and approve them:"
                 );
-                println!("  have read the locked files and run, as approver, open-pdd {at}lock");
+                println!(
+                    "    with the agent tools  /pdd-approve {dir} ALL author=\"Name <email>\""
+                );
+                println!("    without them          open-pdd {at}lock");
             } else {
                 println!(
                     "  Write the requirements in intent.md, then the spec and code, and name the"
@@ -301,6 +328,10 @@ fn run(a: Args) -> Result<bool, String> {
     match a.command.as_str() {
         "lock" => {
             println!("open-pdd lock: {}", spec_lock::write(&loaded)?);
+            if spec_lock::needs_review_records(&loaded) {
+                println!("note: this records the files' hashes, not who approved them. This project has the");
+                println!("      agent tools, so its approvals check also needs a review: type /pdd-approve.");
+            }
             Ok(true)
         }
         "check" => check(loaded, &a),
@@ -336,8 +367,9 @@ fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
     let project = Project::load(loaded)?;
     let mut results: Vec<GateResult> = Vec::new();
     for g in selected {
-        let r =
-            gates::run_one(g, &project, a.baseline.as_deref()).expect("selected gates are known");
+        let r = with_progress(g, || {
+            gates::run_one(g, &project, a.baseline.as_deref()).expect("selected gates are known")
+        });
         save_result(&project.loaded, &r);
         results.push(r);
     }
@@ -353,9 +385,54 @@ fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
         });
         println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
     } else {
-        open_pdd::report::print_text(name, &results);
+        open_pdd::report::print_text(name, &results, Style::for_stdout());
     }
     Ok(pass)
+}
+
+/// Run a gate that starts other tools with a line on stderr saying how long
+/// it has been running. Only on a terminal, and gone when the gate ends.
+fn with_progress<T>(gate: &str, run: impl FnOnce() -> T) -> T {
+    if STATIC_GATES.contains(&gate) || !std::io::stderr().is_terminal() {
+        return run();
+    }
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            let start = std::time::Instant::now();
+            let second = std::time::Duration::from_secs(1);
+            loop {
+                eprint!("\r  running {gate} ({} s)", start.elapsed().as_secs());
+                // Anything but a timeout means the gate has ended.
+                if wait.recv_timeout(second) != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    eprint!("\r\x1b[2K");
+                    return;
+                }
+            }
+        });
+        // Dropped when the gate returns or panics, so the thread always ends.
+        let _done = done;
+        run()
+    })
+}
+
+fn explain_cmd(a: &Args) -> Result<bool, String> {
+    let style = Style::for_stdout();
+    match a.args.first() {
+        Some(g) => {
+            let text = cli::explain(g).ok_or_else(|| unknown_gate(g))?;
+            println!("{}: {text}", style.bold(g));
+        }
+        None => {
+            for g in ALL_GATES {
+                let text = cli::explain(g).unwrap_or_default();
+                let what = text.split("\n\n").next().unwrap_or_default();
+                println!("{}\n  {}\n", style.bold(g), what.replace('\n', "\n  "));
+            }
+            println!("`open-pdd explain <gate>` says why one fails and what to do.");
+        }
+    }
+    Ok(true)
 }
 
 /// Print an `[[evidence]]` entry for a record, with its SHA-256 computed,

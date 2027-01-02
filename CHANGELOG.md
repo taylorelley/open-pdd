@@ -4,6 +4,23 @@ All notable changes to open-pdd are listed here. The project has not yet had a s
 
 ## Unreleased
 
+### Changed
+
+- **Waiting is no longer reported as broken.** Before anything is approved, `spec-lock` prints `WAIT`, and `pdd_approve.py status` and the panels say which reviews are waiting instead of listing problems. It is still not a pass: exit codes and the JSON status are unchanged.
+- **A missing prover is one clear message**, not raw Cargo errors from two gates. The gates still fail.
+- **The gate runner (`pdd_gates.py`) prints one table**, then details only for gates that failed or warned. Name a gate or give `--verbose` for everything.
+- **`ALL` can follow a lock.** A person who locked the files first can still record R1, R2 and R3 in one act, as long as no locked file has changed.
+
+### Added
+
+- Help for each command, suggestions for mistyped commands, options and gates, `open-pdd explain <gate>`, shell completions, colour, and progress for slow gates.
+- `open-pdd init` takes the name and package from the directory when they are not given.
+
+### Fixed
+
+- `doctor` no longer says git does not ignore `pdd/results` when it does.
+- The agent installer no longer writes the path of your open-pdd clone into `pdd-agent.json`. You can delete `open_pdd_root` from an existing file; nothing reads it.
+
 ## 0.2.0
 
 Some projects that passed before will now fail. Each new failure is something the gates did not notice until now.

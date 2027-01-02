@@ -64,6 +64,8 @@ Gates:
 
 The table describes the Verus backend, which is the default. Under Kani and the C backends the same gates run with backend-specific rules (section 3): "Needs Verus" then means the project's prover.
 
+In the text report, `WAIT` marks a gate that fails only because a person has not approved anything yet (today only `spec-lock`, before the first approval). It is not a pass: the exit code is 1, and the JSON status is `fail` with `"awaiting_approval": true`. Once the project has been approved, a missing lock file is an ordinary `FAIL`, as it always is with `--baseline`.
+
 If there is no spec and no code yet, `check` says what to write first and exits 1.
 
 Planned gates (from architecture.md, not built yet): `dataflow` and `lint`. Spec examples and satisfiability are checked by `pdd_spec.py check` ([agents.md](agents.md)), not by a gate.
@@ -71,13 +73,13 @@ Planned gates (from architecture.md, not built yet): `dataflow` and `lint`. Spec
 ### `open-pdd init` and `open-pdd profiles`
 
 ```
-open-pdd [--config <dir>] init --name <text> --package <name> [--profile <profile>]
+open-pdd [--config <dir>] init [--name <text>] [--package <name>] [--profile <profile>]
                                [--assurance-level <AL>] [--prover <prover>] [--starter] [--ci]
 open-pdd [--config <dir>] init --ci [--prover <prover>]
 open-pdd profiles
 ```
 
-`init` starts a project: it writes `open-pdd.toml` (and `intent.md` and `trusted.md` if they do not exist) in the `--config` directory, default `.`. It refuses to overwrite an existing `open-pdd.toml`. It sets `[project] workspace` to the path from the crate to the nearest directory at or above it whose `Cargo.toml` has a `[workspace]` table (`"../.."` for a crate in `crates/<name>`), or `"."` if there is none. The standards profile is chosen here, at project start, and always written into the file, so a project never follows a standard by accident. Without `--profile` it writes `profile = "generic"` and says so. `--prover` is `verus` (default), `kani`, `frama-c` or `cbmc`; the language follows from it. Agent commands that start a project do the same: for a new crate, `/pdd-intent` asks the person which profile applies and calls `init`.
+`init` starts a project: it writes `open-pdd.toml` (and `intent.md` and `trusted.md` if they do not exist) in the `--config` directory, default `.`. It refuses to overwrite an existing `open-pdd.toml`. A name or package that is not given comes from the other, then from the directory's name. It sets `[project] workspace` to the path from the crate to the nearest directory at or above it whose `Cargo.toml` has a `[workspace]` table (`"../.."` for a crate in `crates/<name>`), or `"."` if there is none. The standards profile is chosen here, at project start, and always written into the file, so a project never follows a standard by accident. Without `--profile` it writes `profile = "generic"` and says so. `--prover` is `verus` (default), `kani`, `frama-c` or `cbmc`; the language follows from it. Agent commands that start a project do the same: for a new crate, `/pdd-intent` asks the person which profile applies and calls `init`.
 
 `--starter` writes a small working project instead of stubs: requirements, a spec, proved code, tests, planted bugs, the trusted register, and the pinned prover version with its setup script unless a directory above has them. It passes every gate except `spec-lock`, which needs a person. It overwrites nothing: if any file is in the way, it writes nothing. There is a starter for `verus`, `kani` and `frama-c`.
 
@@ -91,7 +93,21 @@ open-pdd [--config <path>] doctor [--prover <prover>]
 
 Lists what the project needs and whether it is there: the prover at its pinned version, the other tools its gates use, the files its configuration names, and the `vstd` version that goes with the pinned Verus. Each problem comes with what to do. It changes nothing. Exit 1 if there is a problem.
 
-`profiles` lists the profiles this version implements, with each one's source standard and edition, the profile data's version and verification status, its levels and the coverage criterion per level. See section 3 and [profiles.md](profiles.md).
+`open-pdd profiles` lists the profiles this version implements, with each one's source standard and edition, the profile data's version and verification status, its levels and the coverage criterion per level. See section 3 and [profiles.md](profiles.md).
+
+### `open-pdd explain`
+
+```
+open-pdd explain [<gate>]
+```
+
+Says what a gate checks, the usual reasons it fails and what to do. Without a gate, lists them all.
+
+### Help, completions and colour
+
+`open-pdd <command> --help` shows that command's options. A mistyped command, option or gate gets one line with a suggestion. `open-pdd completions bash|zsh|fish` prints a completion script.
+
+On a terminal the results are coloured, and a gate that runs other tools shows how long it has been running. Neither happens when the output goes to a file or a pipe. Set `NO_COLOR` to turn colour off.
 
 ### `open-pdd cite`
 
