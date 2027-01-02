@@ -51,6 +51,9 @@ that opts in by holding a pdd-agent.json, so it leaves other projects alone. A
 per-project install, where present, still adds the rules (AGENTS.md), the
 permission rules (opencode.json) and the project's own copy of the tools.
 
+The open-pdd command carries this installer: `open-pdd agents install [<dir>]`
+and `open-pdd agents check [<dir>]` do the same for one project, with no clone.
+
 Adding an agent means adding one render function below.
 """
 
@@ -449,7 +452,8 @@ def main() -> int:
             cfg = target / "pdd-agent.json"
             conf = json.loads(files.get("pdd-agent.json") or cfg.read_text(encoding="utf-8"))
             files["pdd-agent.json"] = json.dumps({**conf, "mode": mode}, indent=2) + "\n"
-        again = "python3 scripts/pdd_agents.py install " + args[1]
+        again = ("open-pdd agents install " if os.environ.get("OPEN_PDD_EMBEDDED")
+                 else "python3 scripts/pdd_agents.py install ") + args[1]
     if cmd == "check":
         drift = [rel for rel, text in files.items()
                  if not (target / rel).exists() or (target / rel).read_text(encoding="utf-8") != text]
@@ -484,7 +488,7 @@ def main() -> int:
     print(f"Installed open-pdd agent integrations into {target} ({len(files)} files).")
     if not paths_for(target)["in_place"]:
         print("Next, in that project:")
-        print("  open-pdd doctor        what is missing (the CLI: cargo install --path crates/open-pdd --locked)")
+        print("  open-pdd doctor        what is missing")
         print("  open-pdd init --ci     a GitHub Actions workflow that runs every gate")
         print("  then /pdd-quick for something small, or /pdd-intent for the full workflow, in your agent.")
     return 0

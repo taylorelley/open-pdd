@@ -45,7 +45,8 @@ target is R1, R2, R3 or R7 (a review), ALL (R1, R2 and R3 in one act, for a
 first approval under the generic profile), TCB-nn (sign off a trusted-register
 entry), or CR-nnn with accept or reject (decide a change request; accepting
 applies the agent's proposal, see pdd_change.py, records the approvals and
-re-locks). It works in two steps: without code=..., it records nothing and
+re-locks). `open-pdd review` (pdd_review.py) is the same act as
+a guided session in a person's own terminal. This one works in two steps: without code=..., it records nothing and
 prints what would be recorded and a confirmation code that is a hash of that
 content; run again with code=<code> to record. Keys: code, author, approver
 (default: git config user.name), note, sign (an SSH key; default
@@ -95,6 +96,7 @@ coding-agent session it can detect.
 """
 
 import argparse
+import contextlib
 import datetime
 import difflib
 import fnmatch
@@ -222,6 +224,11 @@ def cli_locked(crate: pathlib.Path) -> set[str]:
     return out
 
 
+def cli_lock_list(crate: pathlib.Path) -> set[str]:
+    """What `[lock] files` in open-pdd.toml names: everything the lock covers."""
+    return {norm(f) for f in crate_config(crate).get("lock", {}).get("files", [])}
+
+
 def crate_config(crate: pathlib.Path) -> dict:
     import tomllib
     try:
@@ -244,6 +251,14 @@ def owner_review(crate: pathlib.Path, f: str) -> str | None:
 
 
 CODE_REVIEW = "R7"
+TITLES = {"R1": "requirements review", "R2": "spec review", "R3": "trust review", CODE_REVIEW: "code review"}
+
+
+def title(review: str) -> str:
+    """A review's name for people, with its short code."""
+    return f"{TITLES[review]} ({review})"
+
+
 LANGUAGE_EXTS = {"rust": (".rs",), "c": (".c", ".h")}
 
 
@@ -840,6 +855,20 @@ def fill_decision(text: str, decision: str, approver: str, date: str, notes: str
     return "\n".join(lines) + "\n"
 
 
+def confirmation_code(crate: pathlib.Path, basis: list, who: dict, opts: dict) -> str:
+    """Covers what was shown and everything that will be recorded with it."""
+    key = who["key"]
+    return code_of(str(crate.resolve()), *basis, who["approver"], opts.get("note", ""), key or "",
+                   who["signer"] if key else "")
+
+
+def remember_author(crate: pathlib.Path, author: str) -> None:
+    """Keep the author for this clone's next approval. It is shown again before
+    anything is recorded, and the confirmation code covers it."""
+    with contextlib.suppress(OSError):
+        subprocess.run(["git", "config", "--local", "pdd.author", author], cwd=crate, capture_output=True)
+
+
 def unified(path: str, old: str, new: str) -> str:
     return "".join(difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True),
                                         f"a/{path}", f"b/{path}"))
@@ -996,7 +1025,7 @@ def tui_code_review(crate: pathlib.Path, opts: dict, who: dict):
     takes_over = rec0 and (rec0.get("simulated") or rec0.get("autonomous") and not who.get("agent"))
     if st["state"] == "current" and not takes_over and not opts.get("again"):
         raise Refuse("R7 is already recorded for these files as they are. To record a repeat review, add the word again.")
-    lines = [f"Code review R7 of {crate}: you have read these files line by line. No prover checks them.", ""]
+    lines = [f"Code review (R7) of {crate}: you have read these files line by line. No prover checks them.", ""]
     for f, h in hashes.items():
         n = len((crate / f).read_text(encoding="utf-8", errors="replace").splitlines())
         state = ("" if rec0 is None else "  (changed or new since the last R7)" if f in st["changed"]
@@ -1042,8 +1071,8 @@ def tui_all(crate: pathlib.Path, opts: dict, who: dict):
     if missing:
         raise Refuse(f"{', '.join(missing)} missing; ALL approves the requirements, spec and register together.")
     parts = [tui_review(crate, r, opts, who) for r in DEFAULT_FILES]
-    lines = [f"Reviews R1, R2 and R3 of {crate} in one act: the requirements, the formal spec and its contracts, "
-             "and what is trusted without proof.", ""]
+    lines = [f"Reviews R1, R2 and R3 of {crate} in one act: the requirements (R1), the formal spec and its contracts (R2), "
+             "and what is trusted without proof (R3).", ""]
     for p in parts:
         lines += [*p[0][:-3], ""]
     lines += [parts[0][0][-2], "Then: lock the files with open-pdd lock"]
@@ -1067,7 +1096,7 @@ def tui_review(crate: pathlib.Path, review: str, opts: dict, who: dict):
     hashes, problem = check_files(crate, review, files)
     if problem:
         raise Refuse(problem)
-    lines = [f"Review {review} of {crate}: approve these files as they are now.", ""]
+    lines = [f"{title(review).capitalize().replace('(r', '(R')} of {crate}: approve these files as they are now.", ""]
     changed = []
     for f, h in hashes.items():
         prev = latest.get(f)
@@ -1533,6 +1562,25 @@ def sign_or_refuse(crate: pathlib.Path, rec: dict, who: dict) -> None:
             raise Refuse(f"the signature would not pass the approvals check ({why}); nothing recorded.")
 
 
+def who_is(crate: pathlib.Path, opts: dict) -> tuple[dict, str | None]:
+    """The approver, with the key they sign with, and why a signature is needed (or None)."""
+    person = parse_person(opts["approver"]) if opts.get("approver") else (git_config(crate, "user.name"), None)
+    person = (person[0], person[1] or git_config(crate, "user.email").lower() or None)
+    if not (person[0] or person[1]):
+        raise Refuse("no approver: set git config user.name and user.email, or give approver=\"Name <email>\".")
+    need = signatures_required(crate)
+    key = signing_key(crate, opts.get("sign"), bool(need))
+    if need and not key:
+        raise Refuse(f"approvals for this crate must be signed ({need}): give sign=<path to your SSH key> "
+                     "or set PDD_SIGNING_KEY.")
+    who = {"approver": show(person), "person": person, "via": via_label(), "key": key,
+           "signer": opts.get("signer") or person[1] or person[0]}
+    if key and not signer_matches(who["signer"], {"approver_email": person[1]}):
+        raise Refuse(f"the signer ({who['signer']}) must be the approver ({person[1] or 'no email'}): a record "
+                     "is signed by the person it names as approver.")
+    return who, need
+
+
 TUI_KEYS = ("code", "author", "approver", "note", "sign", "signer", "signoff")
 
 
@@ -1559,21 +1607,15 @@ def cmd_tui(argv: list[str]) -> int:
     try:
         if not crate.is_dir():
             raise Refuse(f"{crate} is not a directory: name the crate directory.")
-        person = parse_person(opts["approver"]) if opts.get("approver") else (git_config(crate, "user.name"), None)
-        person = (person[0], person[1] or git_config(crate, "user.email").lower() or None)
-        if not (person[0] or person[1]):
-            raise Refuse("no approver: set git config user.name and user.email, or give approver=\"Name <email>\".")
-        approver = show(person)
-        need = signatures_required(crate)
-        key = signing_key(crate, opts.get("sign"), bool(need))
-        if need and not key:
-            raise Refuse(f"approvals for this crate must be signed ({need}): give sign=<path to your SSH key> "
-                         "or set PDD_SIGNING_KEY.")
-        who = {"approver": approver, "person": person, "via": via_label(), "key": key,
-               "signer": opts.get("signer") or person[1] or person[0]}
-        if key and not signer_matches(who["signer"], {"approver_email": person[1]}):
-            raise Refuse(f"the signer ({who['signer']}) must be the approver ({person[1] or 'no email'}): a record "
-                         "is signed by the person it names as approver.")
+        who, need = who_is(crate, opts)
+        key = who["key"]
+        remembered = False
+        if target in ("ALL", *DEFAULT_FILES, CODE_REVIEW):
+            if opts.get("author"):
+                given = opts["author"]
+            else:
+                given, remembered = git_config(crate, "pdd.author"), True
+                opts["author"] = given
         if target == "ALL":
             if extra:
                 raise Refuse(f"unexpected words after ALL: {' '.join(pos[2:])}")
@@ -1598,9 +1640,9 @@ def cmd_tui(argv: list[str]) -> int:
             lines.append(f"Note to record: {opts['note']}")
         if key:
             lines.append(f"Signing key: {key}    Signer: {who['signer']}" + (f"  (required: {need})" if need else ""))
-        # The code covers what was shown and everything that will be recorded with it.
-        code = code_of(str(crate.resolve()), *basis, who["approver"], opts.get("note", ""), key or "",
-                       who["signer"] if key else "")
+        if remembered and given:
+            lines.append("(The author is the one you gave last time; give author= to change it.)")
+        code = confirmation_code(crate, basis, who, opts)
         if "code" not in opts:
             return done(lines + ["", "Nothing is recorded yet. Read the above (expand the command output; do not "
                                  "rely on the agent's summary). To record it, run the same command again with "
@@ -1608,7 +1650,10 @@ def cmd_tui(argv: list[str]) -> int:
         if opts["code"] != code:
             raise Refuse(f"code {opts['code']} does not match what is there now ({code}); something changed since "
                          "the preview. Read the preview again before recording.")
-        return done(lines + [""] + apply(code), "RECORDED")
+        recorded = apply(code)
+        if target in ("ALL", *DEFAULT_FILES, CODE_REVIEW) and not remembered:
+            remember_author(crate, given)
+        return done(lines + [""] + recorded, "RECORDED")
     except Refuse as exc:
         return done([f"Refused: {exc}"], "NOTHING RECORDED")
     except (ConfigError, OSError, ValueError) as exc:
@@ -1784,7 +1829,7 @@ def cmd_status(args) -> int:
     print(f"Mode: {'human' if human_mode_reason(crate) else 'autonomous'}")
     print("\n".join(lines))
     for w in waiting_reviews(crate):
-        print(f"WAITING for review {w}")
+        print(f"WAITING for the {title(w[:2])}{w[2:]}")
     for e in errors:
         print(f"PROBLEM: {e}")
     return 0

@@ -35,6 +35,7 @@ struct Args {
     starter: bool,
     ci: bool,
     workspace: bool,
+    mode: Option<String>,
     req: Option<String>,
     kind: Option<String>,
     id: Option<String>,
@@ -80,6 +81,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         starter: false,
         ci: false,
         workspace: false,
+        mode: None,
         req: None,
         kind: None,
         id: None,
@@ -108,6 +110,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--out" => a.out = Some(value(&mut it, &arg)?),
             "--name" => a.name = Some(value(&mut it, &arg)?),
             "--package" => a.package = Some(value(&mut it, &arg)?),
+            "--mode" => a.mode = Some(value(&mut it, &arg)?),
             "--profile" => a.profile = Some(value(&mut it, &arg)?),
             "--assurance-level" => a.assurance_level = Some(value(&mut it, &arg)?),
             "--prover" => a.prover = Some(value(&mut it, &arg)?),
@@ -170,6 +173,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         ("json", a.json_out.is_some()),
         ("name", a.name.is_some()),
         ("package", a.package.is_some()),
+        ("mode", a.mode.is_some()),
         ("profile", a.profile.is_some()),
         ("assurance_level", a.assurance_level.is_some()),
         ("prover", a.prover.is_some()),
@@ -315,7 +319,6 @@ fn run(a: Args) -> Result<bool, String> {
                 .map_or(String::new(), |c| format!(" {c}"));
             println!("\nNext:");
             if a.starter {
-                let dir = a.config.as_deref().unwrap_or(".");
                 println!("  open-pdd setup{at}         install the prover");
                 println!(
                     "  open-pdd check{at} --all   every gate; spec-lock waits for your approval"
@@ -323,12 +326,9 @@ fn run(a: Args) -> Result<bool, String> {
                 println!("  open-pdd receipt{at}       writes receipt.md; commit it, and again after each change");
                 println!("  open-pdd status{at}        where you are, and what to do next");
                 println!(
-                    "  Then change intent.md and the spec into yours, read them, and approve them:"
+                    "  Then change intent.md and the spec into yours, and read and approve them:"
                 );
-                println!(
-                    "    with the agent tools  /pdd-approve {dir} ALL author=\"Name <email>\""
-                );
-                println!("    without them          open-pdd lock{at}");
+                println!("  open-pdd review{at}");
             } else {
                 println!(
                     "  Write the requirements in intent.md, then the spec and code, and name the"
@@ -350,6 +350,7 @@ fn run(a: Args) -> Result<bool, String> {
             return Ok(r.healthy());
         }
         "status" => return status_cmd(&a),
+        "agents" => return agents_cmd(&a),
         "check" if a.workspace => return check_workspace(&a),
         _ => {}
     }
@@ -375,6 +376,9 @@ fn run(a: Args) -> Result<bool, String> {
         }
         "check" => check(loaded, &a),
         "setup" => setup_cmd(&loaded, &a),
+        "review" => Ok(embed::Tools::unpack()?
+            .python("agents/tools/pdd_review.py", &[config_dir(&dir)?])?
+            .success()),
         "cite" => cite_cmd(&loaded, &a),
         "receipt" => receipt_cmd(loaded, &a),
         _ => unreachable!(),
@@ -528,6 +532,36 @@ fn status_cmd(a: &Args) -> Result<bool, String> {
     }
     Ok(embed::Tools::unpack()?
         .python("agents/tools/pdd_panel.py", &args)?
+        .success())
+}
+
+/// `agents`: the installer, for one project. Its `--global` mode points at a
+/// clone that stays, so it is only in the clone's own script.
+fn agents_cmd(a: &Args) -> Result<bool, String> {
+    let act = a.args.first().map_or("", |s| s.as_str());
+    if !["install", "check"].contains(&act) {
+        return Err("say `open-pdd agents install` or `open-pdd agents check`".into());
+    }
+    let dir = match (a.args.get(1), &a.config) {
+        (Some(d), None) => d.into(),
+        (None, Some(c)) => c.into(),
+        (Some(_), Some(_)) => return Err("give the project once".into()),
+        (None, None) => find::repository(Path::new(".")).unwrap_or_else(|| ".".into()),
+    };
+    if !dir.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    if dir.join("agents/workflow/steps").is_dir() && dir.join("scripts/pdd_agents.py").is_file() {
+        return Err(
+            "this is the open-pdd repository: use `python3 scripts/pdd_agents.py install .`".into(),
+        );
+    }
+    let mut args = vec![act.to_string(), dir.to_string_lossy().into_owned()];
+    if let Some(m) = &a.mode {
+        args.extend(["--mode".into(), m.clone()]);
+    }
+    Ok(embed::Tools::unpack()?
+        .python("scripts/pdd_agents.py", &args)?
         .success())
 }
 

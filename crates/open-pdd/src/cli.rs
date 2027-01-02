@@ -145,6 +145,28 @@ pub const COMMANDS: &[Command] = &[
         flags: &[],
     },
     Command {
+        name: "review",
+        args: DIR,
+        max_args: 1,
+        group: "Every day",
+        summary: "read and approve what waits for you, one question at a time",
+        details: "For people, in a terminal. Shows each requirement with its formal text, then what is\n\
+                  trusted without proof, and asks yes or no. Also decides open change requests.\n\
+                  Records your answers at the end and locks the files. Agents cannot run it.",
+        flags: &[],
+    },
+    Command {
+        name: "agents",
+        args: "install|check [<dir>]",
+        max_args: 2,
+        group: "Start",
+        summary: "add the /pdd-* commands for Claude Code and OpenCode",
+        details: "install writes the commands, the guard hook and the rules into the project (default:\n\
+                  this git repository). Run it again after updating open-pdd. check says whether they\n\
+                  are current. Files of yours are merged into, not replaced.",
+        flags: &[flag("--mode", "human|autonomous", "who makes the review decisions")],
+    },
+    Command {
         name: "receipt",
         args: DIR,
         max_args: 1,
@@ -414,7 +436,7 @@ pub fn explain(gate: &str) -> Option<&'static str> {
             "\
 The approved files still have the content that was approved.
 
-Waits:  nothing is approved yet. Read the requirements, spec and register, then approve them.
+Waits:  nothing is approved yet. Read and approve the files with `open-pdd review`.
 Fails:  an approved file changed, or is no longer listed.
 Do:     undo the change, or raise a change request (/pdd-change-request) for a person to
         decide. Locking again to make this pass would approve the change without a review."

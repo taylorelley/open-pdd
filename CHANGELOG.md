@@ -9,14 +9,20 @@ All notable changes to open-pdd are listed here. The project has not yet had a s
 - **Waiting is no longer reported as broken.** Before anything is approved, `spec-lock` prints `WAIT`, and `pdd_approve.py status` and the panels say which reviews are waiting instead of listing problems. It is still not a pass: exit codes and the JSON status are unchanged.
 - **A missing prover is one clear message**, not raw Cargo errors from two gates. The gates still fail.
 - **The gate runner (`pdd_gates.py`) prints one table**, then details only for gates that failed or warned. Name a gate or give `--verbose` for everything.
+- **Reviews are shown by name**: "requirements review (R1)", "spec review (R2)", "trust review (R3)", "code review (R7)". The codes in files and commands are unchanged.
 - **`ALL` can follow a lock.** A person who locked the files first can still record R1, R2 and R3 in one act, as long as no locked file has changed.
 
 ### Added
 
+- **`open-pdd review`**: a guided review in the terminal. One requirement at a time beside its formal text, a yes or no, then the trusted register, change requests and code review. It records at the end, with the same rules as `/pdd-approve`. Agents cannot run it.
+- **`open-pdd agents install`**: the agent commands come with the `open-pdd` command, so no clone is needed.
+- **The author is remembered** in the clone's git configuration after the first approval, and shown again before anything is recorded.
+- A [tutorial](docs/tutorial.md), a [glossary](docs/glossary.md) and a shorter README.
 - **`open-pdd status`** shows how far each project is and the exact command to type next. `/pdd-status` and the panels use the same logic.
 - **`open-pdd setup`** installs the project's pinned prover, and every command then finds it without a `PATH` change.
 - **macOS**: `scripts/setup-verus.sh` installs the pinned Verus on Apple silicon and Intel, with pinned checksums. Tested with macOS's bash version and the real archives, but not yet on a Mac.
 - **No need for `--config`**: commands find the project they are run in, or take its directory (`open-pdd check my-crate`). `check --workspace` checks every project in the repository. `--config` still works.
+- `verify` errors name the file and line.
 - Help for each command, suggestions for mistyped commands, options and gates, `open-pdd explain <gate>`, shell completions, colour, and progress for slow gates.
 - `open-pdd init` takes the name and package from the directory when they are not given.
 

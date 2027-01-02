@@ -23,11 +23,17 @@ cargo run -q -p open-pdd -- --config examples/flight-plan-validator check   # st
 
 To run the provers locally:
 
-- **Verus:** `bash scripts/setup-verus.sh`, then put `.verus/verus-x86-linux` on `PATH`.
+- **Verus:** `bash scripts/setup-verus.sh`. open-pdd finds it in `.verus/`.
 - **Kani:** `bash scripts/setup-kani.sh`, then set `RUSTUP_TOOLCHAIN` to `KANI_NIGHTLY` from `toolchain/kani.env`.
 - **Frama-C and CBMC:** `bash scripts/setup-c-tools.sh`, then put the directory it prints on `PATH`.
 
-CI (`.github/workflows/verify.yml`) runs all of the above, then every prover, on each push and pull request.
+The agent tools, workflow and installer are compiled into the `open-pdd` command (`crates/open-pdd/build.rs`), so rebuild it after changing them.
+
+## CI and pinned tools
+
+`.github/workflows/verify.yml` runs on every push and pull request: the static gates and receipt check for every example, then the prover, tests and mutation check for each, and the agent-integration tests. On pull requests it also runs change control (`spec-lock --baseline` against the base branch) for every example. Prover versions are pinned in `toolchain/`: `verus.env` and `kani.env` also pin checksums of what CI downloads, and `c-tools.env` pins the Frama-C, Alt-Ergo and OCaml versions (installed through opam) and the CBMC package with its checksum. `test-tools.env` pins cargo-llvm-cov and cargo-mutants for the coverage and tested-code mutation gates.
+
+On a pull request, any change to a locked file fails the change-control step. When the change has been reviewed and approved, a maintainer adds the `pdd-change-approved` label; only the run that labelling starts, on the head commit at the time, accepts it. See [docs/agents.md](docs/agents.md) and `agents/workflow/steps/08-change-request.md`.
 
 ## Ground rules
 

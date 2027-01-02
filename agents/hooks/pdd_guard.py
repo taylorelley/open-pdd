@@ -80,7 +80,15 @@ ALWAYS_PROTECTED = ["**/approvals.json", "**/pdd.lock", "pdd-agent.json", "pdd/a
 # the TUI entry that /pdd-approve runs, and importing it. Only a person
 # records (by typing /pdd-approve). A text check: see the module docstring.
 RECORDING = re.compile(r"pdd_approve(\.py)?['\"]?\s+tui\b|\b(import|from)\s+pdd_approve\b|"
-                       r"__import__\(\s*['\"]pdd_approve|run_(path|module)\([^)]*pdd_approve")
+                       r"__import__\(\s*['\"]pdd_approve|run_(path|module)\([^)]*pdd_approve|"
+                       # The guided review, by either name, and the author it remembers.
+                       r"(^|[;&|(]\s*|python[\d.]*\s+(-\w+\s+)*)['\"]?[^\s;&|]*pdd_review\.py\b|"
+                       r"\b(import|from)\s+pdd_review\b|run_(path|module)\([^)]*pdd_review|"
+                       # Only where it would run: a message may mention it, and
+                       # the tool itself refuses agents and non-terminals.
+                       r"(?m:^|[;&|]|-\w*c\s*['\"]|\b(?:env|exec|sudo|script|time|nohup|xargs|cargo\s+run)\b[^\n;&|]*\s)"
+                       r"\s*(\w+=\S*\s+)*(['\"]?[^\s'\"`]*/)?open-pdd['\"]?(\s+--)?(\s+(-c|--config)[\s=]\S+)*\s+review\b|"
+                       r"\bgit\b[^|;&]*\bconfig\b[^|;&]*\bpdd\.author\b")
 # The human-only TUI command. Its shell block is run by the TUI itself when a
 # person types it; the model must not invoke it (Claude Code's Skill tool).
 HUMAN_ONLY_COMMANDS = ("pdd-approve",)
@@ -296,7 +304,7 @@ def check_bash(command: str, cwd: pathlib.Path, root: pathlib.Path, cfg: dict) -
              "files with pdd_change.py.")
     if re.search(r"\bopen-pdd\b[^|;&]*\slock\b", command):
         deny("writing the lock file (open-pdd lock) is the approver's action, not an agent's.")
-    if re.search(r"\bpdd_agents\.py\b[^|;&]*\s--mode\b", command):
+    if re.search(r"\b(pdd_agents\.py|open-pdd\b[^|;&]*\sagents)\b[^|;&]*\s--mode\b", command):
         deny("only a person chooses the mode (human or autonomous).")
     if re.search(r"\bgit\b[^|;&]*\s--no-verify\b", command):
         deny("skipping git hooks is not allowed.")

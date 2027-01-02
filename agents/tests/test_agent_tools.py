@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -819,7 +820,7 @@ class IdentityAndR1Tests(Base):
         st = run([sys.executable, str(APPROVE), "status", "examples/demo"], self.root)
         self.assertNotIn("PROBLEM", st.stdout)
         for review in ("R1: intent.md", "R2: src/spec.rs, open-pdd.toml", "R3: trusted.md"):
-            self.assertIn(f"WAITING for review {review}", st.stdout)
+            self.assertRegex(st.stdout, rf"WAITING for the \w+ review \({review[:2]}\){re.escape(review[2:])}")
         # Waiting is still not approved.
         v = run([sys.executable, str(APPROVE), "verify", "examples/demo"], self.root)
         self.assertEqual(v.returncode, 1)
