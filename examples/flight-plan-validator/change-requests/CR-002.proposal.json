@@ -1,0 +1,13 @@
+{
+  "change_request": "CR-002",
+  "author": "Example Author <author@example.com>",
+  "date": "2027-01-01",
+  "files": {
+    "open-pdd.toml": {
+      "base_sha256": "2753f9e1003ea143643c5cf394c659bc1b68eb2b041763dff04a7166be471a53",
+      "sha256": "7962f9c96324195448fa4bf8c6ec41487e5f83e2e8a22bedf84f7fac2fb106e2",
+      "content": "# open-pdd gate configuration for this crate. See docs/cli.md.\n#\n# This file is gate configuration, so it is locked with the spec: a change\n# needs review and a new `open-pdd lock` by the approver.\n\n[project]\nname = \"Flight plan field validator\"\npackage = \"flight-plan-validator\"\n# Standards profile (docs/cli.md section 3). Illustrative example, no\n# safety assessment done, no domain standard claimed.\nprofile = \"generic\"\nworkspace = \"../..\"\nassurance_level = \"AL4 (illustrative example, no safety assessment done)\"\n\n[requirements]\nfile = \"intent.md\"\n\n[register]\nfile = \"trusted.md\"\nid_pattern = \"TCB-[0-9]+\"\n# Sign-offs are placeholders in this example. Set true for a real baseline.\nrequire_signoff = false\n\n[sources]\nsrc = \"src\"\nspec = [\"src/spec.rs\"]\ncore = [\"src/verified.rs\"]\ntests = [\"tests\"]\n\n[lock]\nfile = \"pdd.lock\"\nfiles = [\n    \"open-pdd.toml\",\n    \"intent.md\",\n    \"trusted.md\",\n    \"src/spec.rs\",\n    \"mutants.json\",\n    \"Cargo.toml\",\n    \"src/lib.rs\",\n    \"../../toolchain/verus.env\",\n]\n\n[results]\ndir = \"pdd/results\"\n\n[receipt]\nfile = \"receipt.md\"\n\n[verify]\ncommand = [\"cargo\", \"verus\", \"verify\", \"-p\", \"flight-plan-validator\"]\n\n[test]\ncommand = [\"cargo\", \"test\", \"-p\", \"flight-plan-validator\"]\n\n[mutate]\nfile = \"mutants.json\"\n\n# Contract bindings: each public function in the verified core states exactly\n# these clauses, each a call to a spec fn in src/spec.rs.\n\n[[contract]]\nfn = \"parse_ssr_code\"\nreq = \"FPV-01\"\nensures = [\"parse_ssr_post(s@, r)\", \"ssr_result_in_range(r)\"]\n\n[[contract]]\nfn = \"is_emergency_code\"\nreq = \"FPV-02\"\nensures = [\"emergency_post(code, r)\"]\n\n[[contract]]\nfn = \"parse_cruising_level\"\nreq = \"FPV-03\"\nensures = [\"parse_level_post(s@, r)\"]\n\n[[contract]]\nfn = \"is_valid_aircraft_id\"\nreq = \"FPV-04\"\nensures = [\"aircraft_id_post(s@, r)\"]\n"
+    }
+  },
+  "note": "Proposal drafted by a coding agent. Not applied. A person decides with /pdd-approve."
+}

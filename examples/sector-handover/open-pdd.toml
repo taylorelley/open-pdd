@@ -36,6 +36,8 @@ files = [
     "trusted.md",
     "src/spec.rs",
     "mutants.json",
+    "Cargo.toml",
+    "src/lib.rs",
     "../../toolchain/verus.env",
 ]
 

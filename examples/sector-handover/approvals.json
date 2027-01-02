@@ -1,0 +1,60 @@
+{
+  "approvals": [
+    {
+      "review": "R2",
+      "approver": "Example Approver",
+      "approver_email": "approver@example.com",
+      "author": "Example Author",
+      "author_email": "author@example.com",
+      "date": "2027-01-01",
+      "files": {
+        "open-pdd.toml": "0e441f8e5cdb9624c7b67ad2eaed2028836c3a9af6dc9da79cf9cd17a9b859d5"
+      },
+      "via": "tui:claude-code",
+      "code": "fc0b837bf3",
+      "change_request": "CR-002",
+      "note": "Example record, fictional names"
+    },
+    {
+      "review": "R2",
+      "approver": "Example Approver",
+      "approver_email": "approver@example.com",
+      "author": "Example Author",
+      "author_email": "author@example.com",
+      "date": "2027-01-01",
+      "files": {
+        "open-pdd.toml": "0e441f8e5cdb9624c7b67ad2eaed2028836c3a9af6dc9da79cf9cd17a9b859d5"
+      },
+      "via": "shell",
+      "simulated": true,
+      "note": "Stand-in approval for a demo or workflow test. Not a review and not evidence."
+    }
+  ],
+  "decisions": [
+    {
+      "change_request": "CR-001",
+      "decision": "accepted",
+      "approver": "Example Approver",
+      "approver_email": "approver@example.com",
+      "date": "2027-01-01",
+      "via": "tui:claude-code",
+      "code": "a69eb311c1",
+      "author": "Example Author",
+      "author_email": "author@example.com",
+      "note": "Example record, fictional names"
+    },
+    {
+      "change_request": "CR-002",
+      "decision": "accepted",
+      "approver": "Example Approver",
+      "approver_email": "approver@example.com",
+      "date": "2027-01-01",
+      "via": "tui:claude-code",
+      "code": "fc0b837bf3",
+      "author": "Example Author",
+      "author_email": "author@example.com",
+      "proposal_sha256": "5e8b178d6f70a3751af5d61430805ddefa5545972e237de4462d455b15ea97a4",
+      "note": "Example record, fictional names"
+    }
+  ]
+}
