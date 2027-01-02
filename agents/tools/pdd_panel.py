@@ -53,6 +53,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 import tomllib
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -280,17 +281,29 @@ def last_changed(crate: pathlib.Path, cfg: dict) -> float:
 CLI_STATUS = {"pass": "passed", "fail": "FAILED", "skipped": "skipped"}
 
 
-def gate_results(crate: pathlib.Path, cfg: dict) -> dict | None:
-    """The newest result of each gate: what a panel kept, or what `open-pdd
-    check` left in the results directory since. A CLI result older than the
-    files it was about says nothing about them, so it is left out."""
-    cache = gate_cache(crate, cfg)
-    try:
-        ran = datetime.datetime.fromisoformat((cache or {}).get("ran_at", "")).timestamp()
+def when_ran(g: dict, cache: dict) -> tuple[float, float]:
+    """When the run that gave a kept result started and ended."""
+    if "started" in g and "ended" in g:
+        return g["started"], g["ended"]
+    try:  # kept by an older version: a whole second, and only the end
+        at = datetime.datetime.fromisoformat(g.get("earlier") or cache.get("ran_at") or "").timestamp() + 1
     except ValueError:
-        ran = 0.0
-    changed = last_changed(crate, cfg)
-    found = {g["gate"]: g for g in (cache or {}).get("gates", []) if "gate" in g}
+        at = 0.0
+    return at, at
+
+
+def gate_results(crate: pathlib.Path, cfg: dict, stale: bool = False) -> dict | None:
+    """The newest result of each gate: what a panel kept, or what `open-pdd
+    check` left in the results directory since. A result older than the files
+    it was about says nothing about them, so it is left out, unless `stale`
+    asks for it (to read what the last run said)."""
+    cache = gate_cache(crate, cfg)
+    changed = 0.0 if stale else last_changed(crate, cfg)
+    found, ended = {}, {}
+    for g in (cache or {}).get("gates", []):
+        start, end = when_ran(g, cache)
+        if "gate" in g and start >= changed:
+            found[g["gate"]], ended[g["gate"]] = g, end
     newest = 0.0
     for gate in gates.CLI:
         p = results_dir(crate, cfg) / f"{gate}.json"
@@ -298,13 +311,14 @@ def gate_results(crate: pathlib.Path, cfg: dict) -> dict | None:
             when, r = p.stat().st_mtime, json.loads(read(p))
         except (OSError, ValueError):
             continue
-        if when <= max(changed, ran) or r.get("awaiting_approval") or r.get("status") not in CLI_STATUS:
+        if when <= max(changed, ended.get(gate, 0.0)) or r.get("awaiting_approval") or r.get("status") not in CLI_STATUS:
             continue
         newest = max(newest, when)
         found[gate] = {"gate": gate, "status": CLI_STATUS[r["status"]], "why": r.get("summary", ""),
                        "summary": r.get("summary", ""), "findings": r.get("findings", [])}
-    if not newest:
-        return cache
+    if not found:
+        return None
+    newest = max([newest, *ended.values()])
     at = datetime.datetime.fromtimestamp(newest).astimezone().isoformat(timespec="seconds")
     rows = sorted(found.values(), key=lambda g: gates.ORDER.index(g["gate"]) if g["gate"] in gates.ORDER else 99)
     return {**(cache or {"crate": crate.name}), "gates": rows, "ran_at": at,
@@ -498,7 +512,8 @@ def crate_status(crate: pathlib.Path, root: pathlib.Path, with_receipt: bool = T
                  or approvals.signatures_required(crate)) and gates.stage_files(crate)["src/spec.rs"] and \
         approvals.stage_reached(crate, "trusted.md")
     st = stage(crate, cfg, revs, crs, lock, cache, receipt, autonomous, r7)
-    if lock["present"] and not data.get("approvals") and not tools_installed(root):
+    lock_only = lock["present"] and not data.get("approvals") and not tools_installed(root)
+    if lock_only:
         # `open-pdd lock` without the agent tools: the lock is the approval, and it names nobody.
         locked = [dict(r, state="approved") if r["state"] == "pending" else r for r in revs]
         st = stage(crate, cfg, locked, crs, lock, cache, receipt, autonomous, None)
@@ -514,6 +529,7 @@ def crate_status(crate: pathlib.Path, root: pathlib.Path, with_receipt: bool = T
         "reviews": revs,
         "code_review": {k: r7[k] for k in ("state", "files", "changed")},
         "lock": lock,
+        "lock_only": lock_only,
         "requirements": requirements(crate, cfg),
         "register": reg,
         "change_requests": crs,
@@ -595,7 +611,7 @@ def steps(c: dict) -> list[tuple[str, str]]:
     for r in c["reviews"]:
         mark = {"approved": DONE, "simulated": DONE, "agent-approved": DONE, "changed": BROKEN,
                 "pending": WAITS}.get(r["state"], TODO)
-        if mark == WAITS and locked and c["stage"]["id"] not in ("R1", "R2", "R3"):
+        if mark == WAITS and locked and c["lock_only"]:
             mark = DONE  # locked without the agent tools: see crate_status
         out.append((REVIEW_NAMES[r["review"]], mark))
     marks = {"passed": DONE, "FAILED": BROKEN}
@@ -696,6 +712,7 @@ def run_gates(crate: pathlib.Path, root: pathlib.Path, which: list[str]) -> dict
             return {"error": f"unknown gate {n}; choose from fast, all, {', '.join(gates.ORDER)}"}
     cmd = [sys.executable, str(HERE / "pdd_gates.py"), os.path.relpath(crate, root), *names, "--json"]
     limit = float(os.environ.get("PDD_PANEL_TIMEOUT", "3600"))
+    started = time.time()
     proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                             start_new_session=(os.name == "posix"))
 
@@ -721,6 +738,8 @@ def run_gates(crate: pathlib.Path, root: pathlib.Path, which: list[str]) -> dict
         return {"error": "the gate runner did not print JSON", "output": (proc.stdout + proc.stderr)[-4000:]}
     res["ran_at"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
     res["ran"] = which
+    for g in res.get("gates", []):
+        g.update(started=started, ended=time.time())
     # Keep earlier results for gates this run did not cover (say mutate after a fast run).
     cfg = config(crate)
     d = results_dir(crate, cfg)
@@ -794,7 +813,7 @@ def show(crate: pathlib.Path, root: pathlib.Path, item: str) -> str:
         return read(crate / "receipt.md") or "(no receipt.md yet)"
     if item.lower().startswith("gate:"):
         name = item.split(":", 1)[1]
-        for g in (gate_results(crate, cfg) or {}).get("gates", []):
+        for g in (gate_results(crate, cfg, stale=True) or {}).get("gates", []):
             if g.get("gate") == name:
                 lines = [f"{name}: {g.get('status')} ({g.get('why', '')})", g.get("summary") or ""]
                 lines += [f"- {f.get('severity')}: {f.get('location') or ''} {f.get('message')}"

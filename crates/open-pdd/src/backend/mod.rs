@@ -202,7 +202,12 @@ pub trait Backend {
     /// Best-effort tool identification for the receipt.
     fn tool_version(&self, cwd: &Path) -> Option<String>;
     /// Help shown when the prover binary is missing.
-    fn install_hint(&self) -> String;
+    fn install_hint(&self, project: &Path) -> String {
+        format!(
+            "Run `{}` to install the version this project pins.",
+            crate::find::setup_command(project)
+        )
+    }
 }
 
 /// Select the backend named in `[backend]`. Validation has already run, so

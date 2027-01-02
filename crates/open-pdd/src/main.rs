@@ -448,8 +448,11 @@ fn check(loaded: Loaded, a: &Args) -> Result<bool, String> {
 /// cannot be read fails the run, and the others are still checked.
 fn check_workspace(a: &Args) -> Result<bool, String> {
     let root = find::repository(Path::new(".")).unwrap_or_else(|| ".".into());
-    let dirs = find::projects_below(&root);
-    if dirs.is_empty() {
+    let find::Found {
+        projects: dirs,
+        unread,
+    } = find::projects_below(&root);
+    if dirs.is_empty() && unread.is_empty() {
         return Err("no open-pdd.toml in this repository".into());
     }
     let style = Style::for_stdout();
@@ -494,6 +497,14 @@ fn check_workspace(a: &Args) -> Result<bool, String> {
         report["path"] = json!(path);
         reports.push(report);
         lines.push(format!("  {path:<36} {verdict}"));
+    }
+    // A project there would go unchecked, so this is not a pass.
+    for (dir, why) in &unread {
+        all_pass = false;
+        let path = find::tidy(dir);
+        let e = format!("cannot look for projects here: {why}");
+        lines.push(format!("  {path:<36} {}  {e}", style.bad("FAIL")));
+        reports.push(json!({"path": path, "status": "fail", "error": e}));
     }
     if a.json {
         let out = json!({
@@ -551,6 +562,7 @@ fn config_dir(config: &str) -> Result<String, String> {
 /// `setup`: run the setup script of the project's prover.
 fn setup_cmd(loaded: &Loaded, a: &Args) -> Result<bool, String> {
     let prover = a.prover.as_deref().unwrap_or(&loaded.cfg.backend.prover);
+    open_pdd::init::language_of(prover)?;
     let (script, wrote) = open_pdd::starter::setup_script(&loaded.dir, prover)?;
     for w in wrote {
         println!("open-pdd setup: wrote {w}");
@@ -566,7 +578,7 @@ fn setup_cmd(loaded: &Loaded, a: &Args) -> Result<bool, String> {
     }
     find::use_installed_tools(&loaded.dir);
     let dir = loaded.dir.to_string_lossy();
-    let r = open_pdd::doctor::check(Some(&dir), None);
+    let r = open_pdd::doctor::check(Some(&dir), Some(prover));
     print!("\nopen-pdd doctor:\n{}", r.text());
     Ok(r.healthy())
 }

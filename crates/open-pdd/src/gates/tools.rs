@@ -120,7 +120,7 @@ pub fn verify(p: &Project) -> GateResult {
             Err(e) => format!("{e}. "),
         };
         let name = backend.display_name();
-        let hint = backend.install_hint();
+        let hint = backend.install_hint(&l.dir);
         f.error("", format!("nothing was proved. {why}{hint}"));
         return f.into_result("verify", format!("{name} is not installed"), json!(null));
     }
@@ -128,7 +128,7 @@ pub fn verify(p: &Project) -> GateResult {
         Ok(r) => r,
         Err(e) => {
             let hint = if ws.is_dir() {
-                backend.install_hint()
+                backend.install_hint(&l.dir)
             } else {
                 "Check `workspace` under [project] in open-pdd.toml.".into()
             };

@@ -266,3 +266,20 @@ fn a_missing_workspace_is_not_a_missing_prover() {
     assert!(out.contains("`workspace`"), "{out}");
     assert!(!out.contains("not installed"), "{out}");
 }
+
+#[test]
+fn setup_and_doctor_are_about_the_prover_and_project_named() {
+    let root = two_projects("setup");
+    // A typo installs nothing and writes nothing.
+    let out = open_pdd_in(&root, &["setup", "a", "--prover", "kanii"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(text(&out.stderr).contains("kanii"), "{out:?}");
+    assert!(!text(&out.stdout).contains("running"), "{out:?}");
+    // The advice works from here, where there are two projects.
+    let out = text(&open_pdd_in(&root, &["doctor", "a", "--prover", "cbmc"]).stdout);
+    assert!(out.contains("cbmc") && !out.contains("verus "), "{out}");
+    if out.contains("open-pdd setup") {
+        assert!(out.contains("`open-pdd setup a --prover cbmc`"), "{out}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

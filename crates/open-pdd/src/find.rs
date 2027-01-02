@@ -9,37 +9,51 @@ use std::sync::OnceLock;
 /// Directories that never hold a project of their own.
 const SKIP: &[&str] = &["target", "node_modules", "pdd"];
 
+/// What a search for projects found.
+#[derive(Default)]
+pub struct Found {
+    pub projects: Vec<PathBuf>,
+    /// Directories that could not be read, and why. There may be a project
+    /// in them, so a command that promises every project must not ignore them.
+    pub unread: Vec<(PathBuf, String)>,
+}
+
 /// Every project at or below `root`, in path order. Hidden directories,
 /// build output and links are not followed.
-pub fn projects_below(root: &Path) -> Vec<PathBuf> {
-    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+pub fn projects_below(root: &Path) -> Found {
+    fn walk(dir: &Path, out: &mut Found) {
         if dir.join(CONFIG_FILE).is_file() {
-            out.push(dir.to_path_buf());
+            out.projects.push(dir.to_path_buf());
         }
         // The templates hold an unfilled open-pdd.toml.
-        if depth == 0 || dir.ends_with("agents/workflow") {
+        if dir.ends_with("agents/workflow") {
             return;
         }
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut dirs: Vec<PathBuf> = entries
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .filter(|e| {
+        let mut dirs = Vec::new();
+        let read = std::fs::read_dir(dir).and_then(|entries| {
+            for e in entries {
+                let e = e?;
                 let name = e.file_name();
                 let name = name.to_string_lossy();
-                !name.starts_with('.') && !SKIP.contains(&name.as_ref())
-            })
-            .map(|e| e.path())
-            .collect();
+                if name.starts_with('.') || SKIP.contains(&name.as_ref()) {
+                    continue;
+                }
+                if e.file_type()?.is_dir() {
+                    dirs.push(e.path());
+                }
+            }
+            Ok(())
+        });
+        if let Err(e) = read {
+            out.unread.push((dir.to_path_buf(), e.to_string()));
+        }
         dirs.sort();
         for d in dirs {
-            walk(&d, depth - 1, out);
+            walk(&d, out);
         }
     }
-    let mut out = Vec::new();
-    walk(root, 8, &mut out);
+    let mut out = Found::default();
+    walk(root, &mut out);
     out
 }
 
@@ -77,7 +91,7 @@ pub fn project(cwd: &Path) -> Result<PathBuf, String> {
     if let Some(d) = project_at_or_above(cwd) {
         return Ok(d);
     }
-    let all = projects_below(cwd);
+    let all = projects_below(cwd).projects;
     match all.as_slice() {
         [one] => Ok(one.clone()),
         [] => Err(format!(
@@ -101,6 +115,16 @@ pub fn tidy(p: &Path) -> String {
         ".".into()
     } else {
         t
+    }
+}
+
+/// The command that installs the prover of the project in `dir`, as it works
+/// from here: a bare `open-pdd setup` cannot choose between several projects.
+pub fn setup_command(dir: &Path) -> String {
+    match tidy(dir).as_str() {
+        "." => "open-pdd setup".into(),
+        d if d.contains(char::is_whitespace) => format!("open-pdd setup \"{d}\""),
+        d => format!("open-pdd setup {d}"),
     }
 }
 
@@ -177,6 +201,20 @@ mod tests {
         // The project above the checkout is somebody else's.
         std::fs::create_dir_all(d.join("repo/docs")).unwrap();
         assert!(project(&d.join("repo/docs")).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn no_project_is_left_out_silently() {
+        let deep = "repo/a/b/c/d/e/f/g/h/i/j";
+        let d = tree("deep", &["repo/a", deep]);
+        let found = projects_below(&d.join("repo"));
+        assert_eq!(found.projects, [d.join("repo/a"), d.join(deep)]);
+        assert!(found.unread.is_empty());
+        // What cannot be read is reported.
+        let found = projects_below(&d.join("not-there"));
+        assert!(found.projects.is_empty());
+        assert_eq!(found.unread[0].0, d.join("not-there"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
