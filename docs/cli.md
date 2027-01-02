@@ -98,7 +98,7 @@ open-pdd check [<dir> | --workspace] [--gate <name>]... [--all] [--baseline <git
 | Option | Meaning |
 |---|---|
 | (none) | Run the static gates: `spec-lock`, `trace`, `escape-hatch`, `contract`, `evidence`. These need no Verus and take well under a second. |
-| `--workspace` | Check every project in the git repository, then list them with their results. Fails if any project fails or cannot be read. With `--json`, each report is an entry of `projects`. |
+| `--workspace` | Check every project in the git repository, then list them with their results. Fails if any project fails or cannot be read, or if a directory cannot be searched for projects. With `--json`, each report is an entry of `projects`. |
 | `--gate <name>` | Run only the named gate. Repeat to run several. |
 | `--all` | Run every gate: the static gates, then `verify`, `test`, `coverage`, `mutate` and `mutate-tested`. |
 | `--baseline <git-ref>` | Also fail `spec-lock` if the lock file differs from the one at `<git-ref>` (for example the pull request's base branch), or was moved from the path the baseline's own configuration names. Use in CI to flag any change to approved files. |

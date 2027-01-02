@@ -138,10 +138,6 @@ impl Backend for Cbmc {
         let r = run_command(&["cbmc".into(), "--version".into()], cwd).ok()?;
         r.output.lines().next().map(|l| l.trim().to_string())
     }
-
-    fn install_hint(&self) -> String {
-        "Run `open-pdd setup` to install the version this project pins.".into()
-    }
 }
 
 #[cfg(test)]

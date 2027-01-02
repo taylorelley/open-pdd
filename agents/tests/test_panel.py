@@ -91,6 +91,44 @@ class PanelTests(Base):
         os.utime(self.crate / "intent.md", (later + 5, later + 5))
         self.assertIsNone(pdd_panel.gate_status(pdd_panel.gate_results(self.crate, cfg), "test"))
 
+    def kept(self, gate, at):
+        """A panel's kept result of `gate`, from a run at `at`."""
+        cfg = tomllib.loads((self.crate / "open-pdd.toml").read_text())
+        d = pdd_panel.results_dir(self.crate, cfg)
+        d.mkdir(parents=True, exist_ok=True)
+        pdd_panel.merge_cache(self.crate, cfg, d, {
+            "ran_at": pdd_panel.datetime.datetime.fromtimestamp(at).astimezone().isoformat(timespec="seconds"),
+            "gates": [{"gate": gate, "status": "passed", "started": at, "ended": at}]})
+        return cfg, d
+
+    def test_a_panel_run_of_one_gate_does_not_hide_a_check_of_another(self):
+        now = time.time()
+        cfg, d = self.kept("verify", now + 5)
+        (d / "verify.json").write_text(json.dumps({"gate": "verify", "status": "fail", "summary": "newer"}))
+        os.utime(d / "verify.json", (now + 10, now + 10))
+        self.kept("spec", now + 15)
+        got = pdd_panel.gate_results(self.crate, cfg)
+        self.assertEqual(pdd_panel.gate_status(got, "verify"), "FAILED")
+        self.assertEqual(pdd_panel.gate_status(got, "spec"), "passed")
+
+    def test_a_kept_panel_result_counts_until_a_file_changes(self):
+        now = time.time()
+        cfg, _ = self.kept("verify", now + 5)
+        self.assertEqual(pdd_panel.gate_status(pdd_panel.gate_results(self.crate, cfg), "verify"), "passed")
+        os.utime(self.crate / "src" / "spec.rs", (now + 10, now + 10))
+        self.assertIsNone(pdd_panel.gate_results(self.crate, cfg))
+        self.assertIn("passed", pdd_panel.show(self.crate, self.root, "gate:verify"))  # still there to read
+
+    def test_waiting_reviews_stay_waiting_when_a_change_request_opens(self):
+        (self.crate / "trusted.md").write_text("# Register\n")
+        (self.crate / "pdd.lock").write_text("".join(
+            f"{pdd_panel.sha256(self.crate / f)}  {f}\n" for f in ("intent.md", "src/spec.rs", "trusted.md")))
+        (self.crate / "change-requests").mkdir()
+        (self.crate / "change-requests" / "CR-001.md").write_text(CR_MD)
+        c = self.status()
+        self.assertEqual(c["stage"]["id"], "decision")
+        self.assertEqual([m for _, m in pdd_panel.steps(c)[:3]], [pdd_panel.WAITS] * 3)
+
     def test_an_approved_file_that_is_gone_does_not_count_as_approved(self):
         self.assertEqual(self.approve("R1").returncode, 0)
         (self.crate / "intent.md").unlink()

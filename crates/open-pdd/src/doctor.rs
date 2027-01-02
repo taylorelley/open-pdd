@@ -125,10 +125,10 @@ pub fn check(config: Option<&str>, prover: Option<&str>) -> Report {
         .map(|l| l.dir.clone())
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or_else(|| PathBuf::from("."));
-    let prover = loaded
-        .as_ref()
-        .map(|l| l.cfg.backend.prover.clone())
-        .or(prover.map(String::from))
+    // The one asked for, else the project's.
+    let prover = prover
+        .map(String::from)
+        .or(loaded.as_ref().map(|l| l.cfg.backend.prover.clone()))
         .unwrap_or_else(|| "verus".into());
     tools(&mut r, &dir, &prover, loaded.as_ref());
     if let Some(l) = &loaded {
@@ -168,7 +168,14 @@ fn tools(r: &mut Report, dir: &Path, prover: &str, l: Option<&Loaded>) {
         .and_then(|d| std::fs::read_to_string(d.join(t.pin)).ok())
         .unwrap_or_default();
     let install = match l {
-        Some(_) => "run `open-pdd setup`".to_string(),
+        Some(l) => {
+            let other = if l.cfg.backend.prover == prover {
+                String::new()
+            } else {
+                format!(" --prover {prover}")
+            };
+            format!("run `{}{other}`", crate::find::setup_command(dir))
+        }
         None => "start or name a project, then run `open-pdd setup` there".to_string(),
     };
     if pin_dir.is_none() {

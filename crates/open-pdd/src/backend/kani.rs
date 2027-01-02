@@ -780,9 +780,6 @@ impl Backend for Kani {
             .collect();
         (!lines.is_empty()).then(|| lines.join(", "))
     }
-    fn install_hint(&self) -> String {
-        "Run `open-pdd setup` to install the version this project pins.".into()
-    }
 }
 
 #[cfg(test)]

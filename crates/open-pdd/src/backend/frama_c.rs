@@ -180,10 +180,6 @@ impl Backend for FramaC {
         let r = run_command(&["frama-c".into(), "--version".into()], cwd).ok()?;
         r.output.lines().next().map(|l| l.trim().to_string())
     }
-
-    fn install_hint(&self) -> String {
-        "Run `open-pdd setup` to install the version this project pins.".into()
-    }
 }
 
 #[cfg(test)]
