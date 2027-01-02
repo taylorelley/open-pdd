@@ -263,22 +263,21 @@ pub fn write(dir: &Path, o: &InitOptions) -> Result<Vec<String>, String> {
     write_all(&files)
 }
 
-/// The setup script of `prover` for the project in `dir`: the project's own,
-/// or a copy written beside its pin file (or into `dir`, with the pin, when it
-/// has neither). Also returns what was written.
+/// The setup script of `prover` for the project in `dir`, and what was
+/// written to have one. A script installs the version pinned beside it, so it
+/// must be the one next to the project's pin: the nearest, as `doctor` reads
+/// it. Whichever of the two is missing is written there.
 pub fn setup_script(dir: &Path, prover: &str) -> Result<(PathBuf, Vec<String>), String> {
     let t = toolchain(prover);
-    let at = |rel: &str| levels_up(dir, rel).map(|n| dir.join("../".repeat(n)));
-    if let Some(d) = at(t.script) {
-        return Ok((d.join(t.script), vec![]));
-    }
-    let pinned = at(t.pin);
-    let home = pinned.clone().unwrap_or_else(|| dir.to_path_buf());
-    let mut files = vec![(home.join(t.script), t.script_text.to_string())];
-    if pinned.is_none() {
-        files.push((home.join(t.pin), t.pin_text.to_string()));
-    }
-    Ok((home.join(t.script), write_all(&files)?))
+    let home = levels_up(dir, t.pin)
+        .or_else(|| levels_up(dir, t.script))
+        .map_or_else(|| dir.to_path_buf(), |n| dir.join("../".repeat(n)));
+    let missing: Vec<(PathBuf, String)> = [(t.script, t.script_text), (t.pin, t.pin_text)]
+        .into_iter()
+        .map(|(rel, text)| (home.join(rel), text.to_string()))
+        .filter(|(p, _)| !p.exists())
+        .collect();
+    Ok((home.join(t.script), write_all(&missing)?))
 }
 
 /// Write `.github/workflows/open-pdd.yml` at the root of the git checkout
@@ -350,6 +349,35 @@ fn write_all(files: &[(PathBuf, String)]) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_uses_the_script_beside_the_nearest_pin() {
+        let root = std::env::temp_dir().join(format!("open-pdd-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let krate = root.join("crates/a");
+        let put = |p: &Path, text: &str| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        put(&root.join("scripts/setup-verus.sh"), "root script");
+        std::fs::create_dir_all(&krate).unwrap();
+        // The script has no pin beside it: that is written, not the script.
+        let (script, wrote) = setup_script(&krate, "verus").unwrap();
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), "root script");
+        assert_eq!(wrote.len(), 1);
+        assert!(root.join("toolchain/verus.env").is_file());
+        // The crate has a pin of its own, so the root's script is the wrong one.
+        put(&krate.join("toolchain/verus.env"), "own pin");
+        let (script, wrote) = setup_script(&krate, "verus").unwrap();
+        assert_eq!(script, krate.join("scripts/setup-verus.sh"));
+        assert_eq!(wrote.len(), 1);
+        let pin = std::fs::read_to_string(krate.join("toolchain/verus.env")).unwrap();
+        assert_eq!(pin, "own pin");
+        // With both in place nothing is written.
+        assert!(setup_script(&krate, "verus").unwrap().1.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn vstd_matches_this_repository() {
